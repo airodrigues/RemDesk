@@ -24,7 +24,7 @@ O acesso é feito tanto por computador quanto pelo Galaxy S25 Ultra do dono. O l
 
 | Fase | O que entrega | Situação |
 |---|---|---|
-| 1 | Ligar o desktop de fora de casa | Design e plano aprovados em 2026-12-08; Tarefas 1 a 8 de 10 concluídas (mais o vigia, com plano próprio, entre a 9 e a 10); todos os riscos de aparelho (R1 a R4, R7, R8) validados em 2026-12-09; o agente já roda como serviço no S22 e serve a página pelo Tailscale; próxima é a Tarefa 9 |
+| 1 | Ligar o desktop de fora de casa | Design e plano aprovados em 2026-12-08; Tarefas 1 a 8 de 10 concluídas; faltam a Tarefa 9, o vigia (plano próprio, ainda não construído) e a Tarefa 10; todos os riscos de aparelho (R1 a R4, R7, R8) validados em 2026-12-09; o agente já roda como serviço no S22 e serve a página pelo Tailscale; próxima é a Tarefa 9 |
 | 2 | Ver a tela e controlar mouse e teclado | Não iniciada |
 | Depois | Som, arquivos, área de transferência | Não iniciada |
 | Depois | Demais funcionalidades do RustDesk | Não iniciada |

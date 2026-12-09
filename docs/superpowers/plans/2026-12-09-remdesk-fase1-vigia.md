@@ -34,6 +34,9 @@
 - **As recusas são uma sequência, não um total.** O número de recusas volta a zero quando o serviço nasce, por qualquer caminho. Assim a linha "o Android recusou…" some sozinha quando o problema acaba.
 - **Para pedir nova tentativa** ao serviço vivo, o vigia usa `context.startService(...)`: cai no `onStartCommand`, que já tenta de novo pela thread de trabalho.
 - **"Serviço vivo"** é `AgentService.state != State.Stopped`; "núcleo parado por erro" é `AgentService.state is State.Failed`. Não há sinal novo.
+- **"Vigia: ativo" só aparece com prova de que o alarme está tocando:** app fora da economia de bateria, alarme exato armado e um toque nos últimos 3 minutos. Para isso o app guarda a hora do último toque e se o último alarme armado foi exato. Fora disso a tela mostra um destes avisos (textos novos, que o design não tinha): `Vigia: sem alarme exato, o agente pode levar mais de 10 minutos para voltar se cair.`, `Vigia: sem sinal do alarme há mais de 3 minutos.` ou, antes do primeiro toque, `Vigia: armado, à espera do primeiro sinal (até 2 minutos).`
+- **Limite conhecido: se o alarme sumir com o serviço vivo, ninguém o rearma até a tela do app ser aberta.** A tela mostra o aviso "sem sinal". Não há rearme automático nesse caso porque o design não prevê; se o passo 9.4 da Tarefa 2 mostrar que isso acontece na prática, levar ao dono.
+- **Limite conhecido: queda que o próprio Android conserta não entra no contador.** Se o Android recriar o serviço por conta própria (na Tarefa 8 ele não fez isso), o pedido chega sem a marca do vigia. Fica só no registro, como `serviço recriado pelo Android`.
 - O toque sem novidade só é registrado se o registro em nível de depuração estiver ligado: `adb shell setprop log.tag.RemDesk DEBUG` (volta ao normal quando o aparelho reinicia).
 
 ## Review Focus
@@ -45,6 +48,7 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
 3. **Alarme armado de vários lugares** (serviço, toque, início do aparelho, tela): tem de existir um alarme só. → Tarefa 2, passo 8.
 4. **Motivo de recusa comprido ou com quebras de linha** (é texto do sistema): vira uma linha só. → Tarefa 2, teste `recusa_nao_conta_como_religamento`.
 5. **Atualizar o app** pode apagar o alarme: ele tem de voltar sem ninguém abrir o app. → Tarefa 2, passo 8.
+6. **O alarme para de tocar com o serviço vivo** (por exemplo, o Android o apaga quando a dispensa de bateria é retirada): a tela não pode continuar dizendo "ativo". → Tarefa 2, teste `texto_da_tela_sem_prova_de_alarme` e passo 9.4.
 
 ---
 
@@ -142,12 +146,21 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
       fun born(byWatchdog: Boolean, nowMillis: Long): WatchdogRecord
       fun refused(reason: String): WatchdogRecord
   }
-  fun watchdogText(exempt: Boolean, record: WatchdogRecord, date: (Long) -> String): String
+  const val WATCHDOG_SILENCE_MS = 180_000L
+  /** `tickAgeMillis`: há quanto tempo foi o último toque; nulo se nunca houve. */
+  fun watchdogText(
+      exempt: Boolean, armedExact: Boolean, tickAgeMillis: Long?,
+      record: WatchdogRecord, date: (Long) -> String,
+  ): String
 
   // WatchdogStore.kt
   class WatchdogStore(context: Context) {          // SharedPreferences "vigia"
       fun load(): WatchdogRecord
       fun update(change: (WatchdogRecord) -> WatchdogRecord): WatchdogRecord   // lê, muda e grava; sincronizado
+      fun armed(exact: Boolean)                    // guarda se o último alarme armado foi exato
+      fun armedExact(): Boolean                    // falso se nunca armou
+      fun tick(nowMillis: Long)                    // guarda a hora (do relógio) do último toque
+      fun lastTickMillis(): Long                   // 0 = nunca
   }
   ```
 
@@ -169,28 +182,44 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
       // O motivo é texto do sistema: quebras de linha e espaços repetidos viram um espaço.
       assertEquals(WatchdogRecord(0, 0, 2, "b c"), WatchdogRecord().refused("a").refused(" b\n   c "))
   }
+  // Com tudo em ordem: fora da economia de bateria, alarme exato, toque há 30 s.
+  private fun texto(record: WatchdogRecord) = watchdogText(true, true, 30_000, record, data)
+
   @Test fun texto_da_tela() {
-      assertEquals("Vigia: ativo\nO vigia ainda não precisou agir.", watchdogText(true, WatchdogRecord(), data))
-      assertEquals(
-          "Vigia: ativo\nO vigia religou o agente 1 vez. Última: 12/12/2026, 03:14",
-          watchdogText(true, WatchdogRecord(1, 7), data),
-      )
-      assertEquals(
-          "Vigia: ativo\nO vigia religou o agente 2 vezes. Última: 12/12/2026, 03:14",
-          watchdogText(true, WatchdogRecord(2, 7), data),
-      )
+      assertEquals("Vigia: ativo\nO vigia ainda não precisou agir.", texto(WatchdogRecord()))
+      assertEquals("Vigia: ativo\nO vigia religou o agente 1 vez. Última: 12/12/2026, 03:14", texto(WatchdogRecord(1, 7)))
+      assertEquals("Vigia: ativo\nO vigia religou o agente 2 vezes. Última: 12/12/2026, 03:14", texto(WatchdogRecord(2, 7)))
       assertEquals(
           "Vigia: o Android recusou religar o agente 1 vez. Motivo: m\nO vigia ainda não precisou agir.",
-          watchdogText(true, WatchdogRecord(refusals = 1, lastRefusal = "m"), data),
+          texto(WatchdogRecord(refusals = 1, lastRefusal = "m")),
       )
       assertEquals(
           "Vigia: o Android recusou religar o agente 14 vezes. Motivo: m\nO vigia religou o agente 2 vezes. Última: 12/12/2026, 03:14",
-          watchdogText(true, WatchdogRecord(2, 7, 14, "m"), data),
+          texto(WatchdogRecord(2, 7, 14, "m")),
       )
-      // Sem a dispensa, o aviso da dispensa vence o das recusas: é a causa.
+  }
+  @Test fun texto_da_tela_sem_prova_de_alarme() {
+      val nada = "\nO vigia ainda não precisou agir."
+      val r = WatchdogRecord()
+      // No limite ainda vale; passou dele, não.
+      assertEquals("Vigia: ativo$nada", watchdogText(true, true, WATCHDOG_SILENCE_MS, r, data))
       assertEquals(
-          "$WATCHDOG_NO_EXEMPTION\nO vigia ainda não precisou agir.",
-          watchdogText(false, WatchdogRecord(refusals = 4, lastRefusal = "m"), data),
+          "Vigia: sem sinal do alarme há mais de 3 minutos.$nada",
+          watchdogText(true, true, WATCHDOG_SILENCE_MS + 1, r, data),
+      )
+      assertEquals(
+          "Vigia: armado, à espera do primeiro sinal (até 2 minutos).$nada",
+          watchdogText(true, true, null, r, data),
+      )
+      assertEquals(
+          "Vigia: sem alarme exato, o agente pode levar mais de 10 minutos para voltar se cair.$nada",
+          watchdogText(true, false, 30_000, r, data),
+      )
+      // A ordem dos avisos: dispensa, alarme exato, recusas, sinal.
+      assertEquals("$WATCHDOG_NO_EXEMPTION$nada", watchdogText(false, false, null, WatchdogRecord(refusals = 4, lastRefusal = "m"), data))
+      assertEquals(
+          "Vigia: o Android recusou religar o agente 4 vezes. Motivo: m$nada",
+          watchdogText(true, true, null, WatchdogRecord(refusals = 4, lastRefusal = "m"), data),
       )
   }
   ```
@@ -200,8 +229,9 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
 - [ ] **Step 3: Implementar** `WatchdogRecord`, `watchdogText` e a constante em `Watchdog.kt`. Rodar e ver passar.
 
 - [ ] **Step 4: Implementar `WatchdogStore`** e usá-lo:
+  - `WatchdogReceiver.arm`: passa a gravar o resultado com `store.armed(exact)`. `onReceive`, logo depois de armar: `store.tick(System.currentTimeMillis())`.
   - `WatchdogReceiver`, no `catch` do `START_SERVICE`: `store.update { it.refused(e.message ?: e.toString()) }`.
-  - `AgentService`: um campo `justCreated = true`, ligado no `onCreate`. No **primeiro** `onStartCommand` depois do `onCreate`: desligar o campo e `store.update { it.born(intent?.getBooleanExtra(EXTRA_FROM_WATCHDOG, false) == true, System.currentTimeMillis()) }`; se foi pelo vigia, registrar `serviço nasceu por pedido do vigia; religamentos: N`. Os `onStartCommand` seguintes (nova tentativa, toque na tela) não mexem no contador. Quando o Android recria o serviço por conta própria o `intent` vem nulo: não conta como vigia.
+  - `AgentService`: um campo `justCreated = true`, ligado no `onCreate`. No **primeiro** `onStartCommand` depois do `onCreate`: desligar o campo e `store.update { it.born(intent?.getBooleanExtra(EXTRA_FROM_WATCHDOG, false) == true, System.currentTimeMillis()) }`; se foi pelo vigia, registrar `serviço nasceu por pedido do vigia; religamentos: N`. Os `onStartCommand` seguintes (nova tentativa, toque na tela) não mexem no contador. Quando o Android recria o serviço por conta própria o `intent` vem nulo: não conta como vigia; registrar `serviço recriado pelo Android`.
 
 - [ ] **Step 5: Aviso na notificação.** Em `AgentService.notification()`: se `!WatchdogReceiver.isExempt(this)`, acrescentar `WATCHDOG_NO_EXEMPTION` ao texto de detalhe, em uma linha a mais (depois do "Sem Wi-Fi…" ou do erro, se houver). No `onStartCommand`, republicar a notificação, para o aviso sumir logo depois de o dono conceder a dispensa.
 
@@ -209,7 +239,7 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
   - `BootReceiver`: chamar `WatchdogReceiver.arm(context)` **antes** de iniciar o serviço, nas duas ações.
   - `MainActivity.onResume`: `WatchdogReceiver.arm(this)` e `startForegroundService(Intent(this, AgentService::class.java))`. Cobre a volta de um "forçar parada" e a volta da tela de dispensa de bateria. Fora da thread da tela não é preciso: nenhuma das duas chamadas espera pela rede.
 
-- [ ] **Step 7: Linhas na tela.** Em `activity_main.xml`, logo abaixo do estado do serviço, um `TextView` com id `watchdog`. Na mesma rotina que atualiza a tela a cada 2 s: `watchdogText(WatchdogReceiver.isExempt(this), WatchdogStore(this).load(), ::dataHora)`, onde `dataHora` formata na hora local como `dd/MM/yyyy, HH:mm`. Rodar `testDebugUnitTest`, `assembleDebug` e instalar.
+- [ ] **Step 7: Linhas na tela.** Em `activity_main.xml`, logo abaixo do estado do serviço, um `TextView` com id `watchdog`. Na mesma rotina que atualiza a tela a cada 2 s: `watchdogText(WatchdogReceiver.isExempt(this), store.armedExact(), idade, store.load(), ::dataHora)`, onde `idade` é nulo se `store.lastTickMillis()` é 0 e, senão, a hora de agora menos a do último toque (nunca negativa), e `dataHora` formata na hora local como `dd/MM/yyyy, HH:mm`. Rodar `testDebugUnitTest`, `assembleDebug` e instalar.
 
 - [ ] **Step 8: Conferir no S22, um alarme só e a volta depois de atualizar.** Abrir e fechar o app três vezes; `adb shell dumpsys alarm | grep -c "com.remdesk.agent/.WatchdogReceiver"` não pode crescer com as aberturas (anotar o número com uma abertura e com três; o `dumpsys` cita cada alarme mais de uma vez, o que importa é não crescer). Depois `install -r` com a tela apagada e sem abrir o app: em até 2 minutos o registro mostra `núcleo iniciado` e `vigia armado`.
 
@@ -217,7 +247,12 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
   1. **Religar (itens 2 e 6):** matar o processo com a tela apagada, esperar 3 minutos sem mandar nada. O registro mostra a volta em até 2 minutos; a tela mostra `O vigia religou o agente 1 vez. Última: <hoje>`.
   2. **Travar (item 3):** `am crash`; o agente volta; o contador vai a 2.
   3. **Porta ocupada (item 5 e Review Focus 2):** `adb shell 'run-as com.remdesk.agent kill -9 $(pidof com.remdesk.agent); nohup nc -L -p 8765 cat >/dev/null 2>&1 &'`. Esperar 4 minutos: a tela mostra `Parado: … Address already in use …`, o contador subiu **1** (não 1 por minuto) e o registro tem `vigia: núcleo parado por erro; tentando de novo` a cada minuto. Liberar a porta (`adb shell 'kill $(pgrep -x nc)'`), esperar 2 minutos sem mandar nada: `núcleo iniciado`, sem toque em "Iniciar serviço".
-  4. **Sem a dispensa (item 4):** avisar o dono antes, porque mexe em um ajuste que ele fez. `adb shell dumpsys deviceidle whitelist -com.remdesk.agent`; abrir o app: a tela e a notificação mostram `Vigia: sem a dispensa de bateria, o agente não volta sozinho se cair.` Matar o processo, esperar 3 minutos, abrir o app: não há `FATAL EXCEPTION` do RemDesk no registro. Anotar o que aconteceu com o religamento (recusado, com a linha de recusas na tela, ou aceito). **Se foi aceito sem a dispensa, o aviso da tela está errado: levar ao dono.** Devolver a dispensa (`whitelist +com.remdesk.agent`), conferir na lista e que o aviso sumiu.
+  4. **Sem a dispensa (item 4):** avisar o dono antes, porque mexe em um ajuste que ele fez. Sem a dispensa o alarme é folgado e pode levar mais de 10 minutos, então as esperas aqui são longas e rodam em segundo plano. **Não abrir o app antes de ler**, porque abrir a tela rearma o alarme e inicia o serviço, e isso esconderia o resultado.
+     - `adb shell dumpsys deviceidle whitelist -com.remdesk.agent` e, em seguida, `adb shell dumpsys alarm | grep -B2 -A6 WatchdogReceiver`: anotar se o alarme continua agendado ou se o Android o apagou. Esperar 3 minutos e ler o registro: os toques continuam?
+     - **Se o alarme sumiu com o serviço vivo,** é o limite conhecido deste plano acontecendo: anotar e levar ao dono a proposta de o serviço vivo rearmar o alarme.
+     - Matar o processo, esperar 15 minutos sem mandar nada e ler `adb logcat -d -v time -s RemDesk`. Anotar o que aconteceu: nenhum toque; toque com início recusado (`vigia: o Android recusou o início: …`); ou o agente voltou. Conferir que não há `FATAL EXCEPTION` do RemDesk (`adb logcat -d | grep -A5 "FATAL EXCEPTION"`). **Se o agente voltou sem a dispensa, o aviso da tela está errado: levar ao dono.**
+     - Só agora abrir o app: a tela e a notificação mostram `Vigia: sem a dispensa de bateria, o agente não volta sozinho se cair.`
+     - Devolver a dispensa (`whitelist +com.remdesk.agent`), conferir na lista. Sem abrir o app, ler `dumpsys alarm` e esperar 15 minutos: anotar em quanto tempo o registro volta a mostrar toques de minuto em minuto. Depois abrir o app: o aviso sumiu e a linha é `Vigia: ativo`.
   5. **Forçar parada (item 7):** `adb shell am force-stop com.remdesk.agent`, esperar 3 minutos: o agente **não** volta. Abrir o app: o agente volta e `dumpsys alarm` mostra o alarme de novo.
 
 - [ ] **Step 10: Atualizar o `AGENTS.md`**: "Estado atual" (o que o vigia faz, tempos medidos, o que não foi conferido), "Próximos passos" (tirar o item do vigia; lembrar que a Tarefa 10 confere o vigia depois do reinício e lê o contador no fim dos sete dias), "Registro de decisões" (as decisões deste plano e os `Ruling:` que o dono pode notar) e "Onde ficam as coisas" (`Watchdog.kt`, `WatchdogReceiver.kt`, `WatchdogStore.kt`).
