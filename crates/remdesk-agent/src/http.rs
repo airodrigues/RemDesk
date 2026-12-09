@@ -574,6 +574,45 @@ mod tests {
         bind(porta).await.expect("a porta continuou ocupada");
     }
 
+    /// O navegador deixa a conexão aberta entre uma consulta e outra. Parar o
+    /// agente não pode ficar esperando por ela.
+    #[tokio::test]
+    async fn serve_para_mesmo_com_conexao_ociosa_aberta() {
+        let mut config = AgentConfig::from_json(r#"{"broadcast":"192.0.2.255"}"#).unwrap();
+        config.allow_loopback = true;
+        let (agent, _probe, _waker) = agente(config);
+        let listeners = bind(0).await.unwrap();
+        let porta = listeners.local_addr().unwrap().port();
+        let parar = Arc::new(tokio::sync::Notify::new());
+        let sinal = parar.clone();
+        let servidor = tokio::spawn(serve(
+            agent,
+            listeners,
+            async move { sinal.notified().await },
+        ));
+
+        // Um pedido sem "Connection: close": a conexão continua aberta.
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", porta))
+            .await
+            .unwrap();
+        let pedido = format!("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{porta}\r\n\r\n");
+        stream.write_all(pedido.as_bytes()).await.unwrap();
+        let mut inicio = [0u8; 12];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut inicio))
+            .await
+            .expect("o servidor não respondeu")
+            .unwrap();
+        assert_eq!(&inicio, b"HTTP/1.1 200");
+
+        parar.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), servidor)
+            .await
+            .expect("o servidor ficou esperando a conexão ociosa")
+            .unwrap()
+            .unwrap();
+        drop(stream);
+    }
+
     fn maquina_tem_ipv6() -> bool {
         std::net::TcpListener::bind("[::1]:0").is_ok()
     }
