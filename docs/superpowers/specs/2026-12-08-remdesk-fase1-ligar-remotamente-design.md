@@ -204,7 +204,7 @@ Os testes 1, 2 e 5 e o risco R6 desligam o desktop, que é a máquina de desenvo
 
 ## 13. Decisões minhas, para o dono conferir
 
-Estas não foram ditas pelo dono; eram propostas minhas. O dono aprovou o documento inteiro em 2026-12-08, o que as inclui. A decisão 12 não teve resposta explícita além dessa aprovação.
+Estas não foram ditas pelo dono; eram propostas minhas. O dono aprovou o documento inteiro em 2026-12-08, o que as inclui; as decisões 11 e 12 ele confirmou explicitamente.
 
 1. **Núcleo em Rust com casca mínima em Kotlin.** Tudo em Kotlin seria menos código para a fase 1, mas o projeto é em Rust e o núcleo será reaproveitado.
 2. **A página é HTML e JavaScript simples**, embutida no agente. Não usa Rust no navegador nesta fase.
@@ -217,7 +217,7 @@ Estas não foram ditas pelo dono; eram propostas minhas. O dono aprovou o docume
 9. **O núcleo também vira um programa de PC.**
 10. **O Flutter, que está instalado, não é usado** na fase 1: o agente quase não tem tela.
 11. **Remover o bloqueio de tela do S22.** **Confirmado pelo dono em 2026-12-08: o bloqueio será removido.** Era uma decisão de segurança dele. Com bloqueio (PIN, senha ou digital), depois de reiniciar o Android espera alguém desbloquear antes de iniciar os apps, então o S22 não volta sozinho após uma queda longa de energia. Proponho remover, porque o aparelho fica em casa e só serve a isto. A alternativa é manter o bloqueio e aceitar um desbloqueio manual depois de cada reinício; quem pegar o S22 desbloqueado tem acesso à rede privada do Tailscale.
-12. **O desktop a ser ligado é este mesmo**, onde o desenvolvimento acontece. O dono deu a entender, mas não confirmou.
+12. **O desktop a ser ligado é este mesmo**, onde o desenvolvimento acontece. **Confirmado pelo dono em 2026-12-08.**
 
 ## 14. O que o dono precisa fazer
 
@@ -246,4 +246,4 @@ Nada disto é construído agora; fica registrado para não se perder.
 - O navegador exige página segura (HTTPS) para decodificar vídeo. Será preciso resolver isso no desktop; o Tailscale no Windows oferece certificado.
 - O próprio programa do desktop avisará que está no ar, substituindo a sonda por ping.
 - O Tailscale precisará estar ativo no desktop antes do login.
-- **Login automático do Windows (autologon): questão em aberto para a fase 2.** O dono perguntou se será necessário. A fase 1 não precisa dele. Na fase 2 há dois caminhos: (a) o programa do desktop roda como serviço e mostra a tela de login, e o dono digita a senha remotamente, como faz o RustDesk; (b) login automático, que dispensa essa peça difícil mas deixa o computador aberto, sem senha, para quem o ligar fisicamente. Um meio-termo é começar por (b) para ver a tela funcionando cedo e construir (a) depois. A decisão é do dono, no design da fase 2.
+- **Login automático do Windows (autologon): questão em aberto para a fase 2.** O dono perguntou se será necessário. A fase 1 não precisa dele. Na fase 2 há dois caminhos: (a) o programa do desktop roda como serviço e mostra a tela de login, e o dono digita a senha remotamente, como faz o RustDesk; (b) login automático, que dispensa essa peça difícil mas deixa o computador aberto, sem senha, para quem o ligar fisicamente. Um meio-termo é começar por (b) para ver a tela funcionando cedo e construir (a) depois. A decisão é do dono, no design da fase 2. Dado relevante que ele informou em 2026-12-08: mora sozinho, só a família visita de vez em quando, e não vê problema em o desktop e o celular ficarem fisicamente acessíveis. Isso pesa a favor do caminho (b).

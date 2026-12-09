@@ -24,7 +24,7 @@ O acesso é feito tanto por computador quanto pelo Galaxy S25 Ultra do dono. O l
 
 | Fase | O que entrega | Situação |
 |---|---|---|
-| 1 | Ligar o desktop de fora de casa | Design aprovado em 2026-12-08; plano de implementação em elaboração |
+| 1 | Ligar o desktop de fora de casa | Design aprovado em 2026-12-08; plano escrito, aguardando confirmação do dono; nenhum código ainda |
 | 2 | Ver a tela e controlar mouse e teclado | Não iniciada |
 | Depois | Som, arquivos, área de transferência | Não iniciada |
 | Depois | Demais funcionalidades do RustDesk | Não iniciada |
@@ -34,18 +34,22 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 ## Estado atual (atualizado em 2026-12-08)
 
 - **Nenhum código foi escrito.** A pasta contém só documentação.
-- **O repositório git ainda não foi criado.** Será criado quando o design da fase 1 for aprovado, com o documento como primeiro commit.
+- **Repositório git criado**, ramo `main`, sem remoto. O código da fase 1 será feito no ramo `fase1-ligar`.
 - **Nada foi instalado** por causa do projeto.
+- **Plano de implementação da fase 1 escrito:** `docs/superpowers/plans/2026-12-08-remdesk-fase1-ligar-remotamente.md`. Aguardando o dono ler e confirmar. São 10 tarefas, com caixas de marcação; marcar cada passo concluído no próprio arquivo.
+- **Execução:** nativa (o próprio agente implementa, tarefa por tarefa), por regra do dono. As Tarefas 1 e 2 não dependem do aparelho; da Tarefa 3 em diante é preciso o "Portão A" do plano respondido (teste de ligar pela rede e ping, feitos pelo dono) e o S22 conectado por USB.
+- **O S22 não aparecia no `adb devices`** em 2026-12-08: precisa ser conectado por cabo e ter a depuração autorizada.
 - **Design da fase 1 aprovado pelo dono em 2026-12-08:** `docs/superpowers/specs/2026-12-08-remdesk-fase1-ligar-remotamente-design.md`.
 - **Revisão independente concluída** sem perguntas pendentes. Cinco ajustes de uma segunda revisão já foram aplicados ao documento: filtro de origem para IPv4 e IPv6 do Tailscale; sonda por ping tratada como risco não testado (R7 e R8); bloqueio de tela do S22 como decisão do dono; testes que desligam o desktop marcados como feitos pelo dono; fase 1 declarada sem alerta.
-- **As decisões da seção 13 do design foram aprovadas junto com o documento.** A decisão 12 (o desktop a ligar é o mesmo de desenvolvimento) não teve resposta explícita além da aprovação geral; confirmar com o dono antes dos testes que desligam a máquina.
-- **Questão em aberto para a fase 2: login automático do Windows.** O dono perguntou se será necessário. A fase 1 não precisa. Na fase 2 a alternativa é o programa do desktop rodar como serviço e mostrar a tela de login. Detalhes na seção 16 do design da fase 1; decidir no design da fase 2.
+- **As decisões da seção 13 do design foram aprovadas junto com o documento.** O dono confirmou explicitamente que o desktop a ligar é o mesmo de desenvolvimento; por isso os testes que desligam a máquina são feitos por ele.
+- **Contexto de segurança física informado pelo dono:** mora sozinho, só a família visita de vez em quando, e não vê problema em o desktop e o S22 ficarem fisicamente acessíveis.
+- **Questão em aberto para a fase 2: login automático do Windows.** O dono perguntou se será necessário. A fase 1 não precisa. Na fase 2 a alternativa é o programa do desktop rodar como serviço e mostrar a tela de login. Detalhes na seção 16 do design da fase 1; decidir no design da fase 2. O contexto de segurança física abaixo pesa a favor do login automático.
 
 ## Próximos passos
 
-1. Obter a aprovação do dono para o design, com as correções que ele pedir.
-2. Depois da aprovação: `git init`, commit do design e deste arquivo, e escrever o plano de implementação em `docs/superpowers/plans/`.
-3. Executar o plano começando pelos riscos da seção 11 do design (protótipos descartáveis), antes do produto. Isso depende do teste de ligar pela rede feito pelo dono.
+1. Obter do dono a confirmação de que o plano de implementação reflete o que ele quer.
+2. Executar o plano a partir da Tarefa 1 (núcleo em Rust, testável no PC), no ramo `fase1-ligar`.
+3. Antes da Tarefa 3: resultado do Portão A, autorização do dono para instalar NDK, alvo Android do Rust e `cargo-ndk`, e S22 no cabo.
 
 ### Pendências do dono
 
@@ -67,6 +71,8 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 | 2026-12-08 | O Android que fica em casa é o Galaxy S22 | Dono | É o aparelho antigo mais inteiro |
 | 2026-12-08 | A conexão de fora para dentro de casa usa Tailscale | Dono | Uso pessoal, menos código, nada exposto na internet. Antes ele havia escolhido servidor próprio; a Cloudflare foi a primeira recomendação do agente |
 | 2026-12-08 | O bloqueio de tela do S22 será removido | Dono | Para o aparelho voltar a funcionar sozinho depois de reiniciar |
+| 2026-12-08 | O desktop a ser ligado é o mesmo de desenvolvimento (Windows 11, ASUS B550M) | Dono | Confirmação explícita |
+| 2026-12-08 | Design da fase 1 aprovado | Dono | — |
 | 2026-12-08 | O agente do S22 é app nativo: núcleo em Rust e casca mínima em Kotlin | Agente (proposta, a confirmar na aprovação do design) | Uma página não envia o pacote de ligar nem fica viva em segundo plano |
 
 As demais propostas do agente, ainda não confirmadas pelo dono, estão na seção 13 do design.
@@ -92,6 +98,7 @@ As demais propostas do agente, ainda não confirmadas pelo dono, estão na seç�
 
 - **Instaladas:** Rust 1.100.1 (só o alvo `x86_64-pc-windows-msvc`), Flutter (`D:\src\flutter`), Java 21, Node, git, gh, SDK do Android em `%LOCALAPPDATA%\Android\Sdk` (plataformas 33 e 36, build-tools, platform-tools).
 - **Faltam:** NDK do Android, alvo `aarch64-linux-android` no Rust, `cargo-ndk`. O `adb` existe no SDK mas não está no PATH.
+- **Gradle:** não está no PATH e não há Android Studio. Há distribuições em cache em `%USERPROFILE%\.gradle\wrapper\dists` (8.13 e 8.14.3), usadas pelo plano para gerar o wrapper.
 
 ### Aparelhos do dono
 
@@ -113,4 +120,4 @@ Registrados caso a escolha de conexão seja reaberta.
 | `AGENTS.md` | Este arquivo |
 | `CLAUDE.md` | Só aponta para este arquivo, para o Claude Code lê-lo |
 | `docs/superpowers/specs/` | Documentos de design, um por fase |
-| `docs/superpowers/plans/` | Planos de implementação (ainda não existe) |
+| `docs/superpowers/plans/` | Planos de implementação, um por fase |
