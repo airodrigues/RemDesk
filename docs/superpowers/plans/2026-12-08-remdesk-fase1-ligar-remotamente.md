@@ -526,7 +526,7 @@ Regras HTTP:
 
 **Uma sonda perdida não derruba o estado "ligado".** Um único ping sem resposta é comum em Wi-Fi. O `Agent` só repassa "não respondeu" ao `MachineState` de uma máquina `On` depois de `2` sondas seguidas sem resposta. Para os outros estados, cada sonda vale.
 
-- [ ] **Step 1: Escrever os testes que falham.** Dublês: `FakeProbe` (resposta ajustável por IP) e `CountingWaker` (conta chamadas; pode ser mandado falhar). Os pedidos HTTP usam `tower::ServiceExt::oneshot` com a extensão `ConnectInfo` preenchida à mão.
+- [x] **Step 1: Escrever os testes que falham.** Dublês: `FakeProbe` (resposta ajustável por IP) e `CountingWaker` (conta chamadas; pode ser mandado falhar). Os pedidos HTTP usam `tower::ServiceExt::oneshot` com a extensão `ConnectInfo` preenchida à mão.
 
   ```rust
   // agent.rs
@@ -566,10 +566,10 @@ Regras HTTP:
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent`
-- [ ] **Step 3: Implementar** `agent.rs` e `http.rs`.
-- [ ] **Step 4: Rodar e ver passar.**
-- [ ] **Step 5: Commit.** `git commit -am "feat: Agent e interface HTTP"`
+- [x] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent`
+- [x] **Step 3: Implementar** `agent.rs` e `http.rs`.
+- [x] **Step 4: Rodar e ver passar.**
+- [x] **Step 5: Commit.** `git commit -am "feat: Agent e interface HTTP"`
 
 ---
 
