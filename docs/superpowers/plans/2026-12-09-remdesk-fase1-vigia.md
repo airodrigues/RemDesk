@@ -164,7 +164,7 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
   }
   ```
 
-- [ ] **Step 1: Escrever os testes que falham** em `WatchdogTest.kt`:
+- [x] **Step 1: Escrever os testes que falham** em `WatchdogTest.kt`:
 
   ```kotlin
   private val data = { _: Long -> "12/12/2026, 03:14" }
@@ -224,26 +224,26 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar** (erro de compilação).
+- [x] **Step 2: Rodar e ver falhar** (erro de compilação).
 
-- [ ] **Step 3: Implementar** `WatchdogRecord`, `watchdogText` e a constante em `Watchdog.kt`. Rodar e ver passar.
+- [x] **Step 3: Implementar** `WatchdogRecord`, `watchdogText` e a constante em `Watchdog.kt`. Rodar e ver passar.
 
-- [ ] **Step 4: Implementar `WatchdogStore`** e usá-lo:
+- [x] **Step 4: Implementar `WatchdogStore`** e usá-lo:
   - `WatchdogReceiver.arm`: passa a gravar o resultado com `store.armed(exact)`. `onReceive`, logo depois de armar: `store.tick(System.currentTimeMillis())`.
   - `WatchdogReceiver`, no `catch` do `START_SERVICE`: `store.update { it.refused(e.message ?: e.toString()) }`.
   - `AgentService`: um campo `justCreated = true`, ligado no `onCreate`. No **primeiro** `onStartCommand` depois do `onCreate`: desligar o campo e `store.update { it.born(intent?.getBooleanExtra(EXTRA_FROM_WATCHDOG, false) == true, System.currentTimeMillis()) }`; se foi pelo vigia, registrar `serviço nasceu por pedido do vigia; religamentos: N`. Os `onStartCommand` seguintes (nova tentativa, toque na tela) não mexem no contador. Quando o Android recria o serviço por conta própria o `intent` vem nulo: não conta como vigia; registrar `serviço recriado pelo Android`.
 
-- [ ] **Step 5: Aviso na notificação.** Em `AgentService.notification()`: se `!WatchdogReceiver.isExempt(this)`, acrescentar `WATCHDOG_NO_EXEMPTION` ao texto de detalhe, em uma linha a mais (depois do "Sem Wi-Fi…" ou do erro, se houver). No `onStartCommand`, republicar a notificação, para o aviso sumir logo depois de o dono conceder a dispensa.
+- [x] **Step 5: Aviso na notificação.** Em `AgentService.notification()`: se `!WatchdogReceiver.isExempt(this)`, acrescentar `WATCHDOG_NO_EXEMPTION` ao texto de detalhe, em uma linha a mais (depois do "Sem Wi-Fi…" ou do erro, se houver). No `onStartCommand`, republicar a notificação, para o aviso sumir logo depois de o dono conceder a dispensa.
 
-- [ ] **Step 6: Armar em todos os pontos.**
+- [x] **Step 6: Armar em todos os pontos.**
   - `BootReceiver`: chamar `WatchdogReceiver.arm(context)` **antes** de iniciar o serviço, nas duas ações.
   - `MainActivity.onResume`: `WatchdogReceiver.arm(this)` e `startForegroundService(Intent(this, AgentService::class.java))`. Cobre a volta de um "forçar parada" e a volta da tela de dispensa de bateria. Fora da thread da tela não é preciso: nenhuma das duas chamadas espera pela rede.
 
-- [ ] **Step 7: Linhas na tela.** Em `activity_main.xml`, logo abaixo do estado do serviço, um `TextView` com id `watchdog`. Na mesma rotina que atualiza a tela a cada 2 s: `watchdogText(WatchdogReceiver.isExempt(this), store.armedExact(), idade, store.load(), ::dataHora)`, onde `idade` é nulo se `store.lastTickMillis()` é 0 e, senão, a hora de agora menos a do último toque (nunca negativa), e `dataHora` formata na hora local como `dd/MM/yyyy, HH:mm`. Rodar `testDebugUnitTest`, `assembleDebug` e instalar.
+- [x] **Step 7: Linhas na tela.** Em `activity_main.xml`, logo abaixo do estado do serviço, um `TextView` com id `watchdog`. Na mesma rotina que atualiza a tela a cada 2 s: `watchdogText(WatchdogReceiver.isExempt(this), store.armedExact(), idade, store.load(), ::dataHora)`, onde `idade` é nulo se `store.lastTickMillis()` é 0 e, senão, a hora de agora menos a do último toque (nunca negativa), e `dataHora` formata na hora local como `dd/MM/yyyy, HH:mm`. Rodar `testDebugUnitTest`, `assembleDebug` e instalar.
 
-- [ ] **Step 8: Conferir no S22, um alarme só e a volta depois de atualizar.** Abrir e fechar o app três vezes; `adb shell dumpsys alarm | grep -c "com.remdesk.agent/.WatchdogReceiver"` não pode crescer com as aberturas (anotar o número com uma abertura e com três; o `dumpsys` cita cada alarme mais de uma vez, o que importa é não crescer). Depois `install -r` com a tela apagada e sem abrir o app: em até 2 minutos o registro mostra `núcleo iniciado` e `vigia armado`.
+- [x] **Step 8: Conferir no S22, um alarme só e a volta depois de atualizar.** Abrir e fechar o app três vezes; `adb shell dumpsys alarm | grep -c "com.remdesk.agent/.WatchdogReceiver"` não pode crescer com as aberturas (anotar o número com uma abertura e com três; o `dumpsys` cita cada alarme mais de uma vez, o que importa é não crescer). Depois `install -r` com a tela apagada e sem abrir o app: em até 2 minutos o registro mostra `núcleo iniciado` e `vigia armado`.
 
-- [ ] **Step 9: Aceite do design, seção 10, no S22.** Ler a tela com `adb shell uiautomator dump /sdcard/ui.xml` (apagar o arquivo antes) e a notificação com `adb shell dumpsys notification --noredact`.
+- [x] **Step 9: Aceite do design, seção 10, no S22.** Ler a tela com `adb shell uiautomator dump /sdcard/ui.xml` (apagar o arquivo antes) e a notificação com `adb shell dumpsys notification --noredact`.
   1. **Religar (itens 2 e 6):** matar o processo com a tela apagada, esperar 3 minutos sem mandar nada. O registro mostra a volta em até 2 minutos; a tela mostra `O vigia religou o agente 1 vez. Última: <hoje>`.
   2. **Travar (item 3):** `am crash`; o agente volta; o contador vai a 2.
   3. **Porta ocupada (item 5 e Review Focus 2):** `adb shell 'run-as com.remdesk.agent kill -9 $(pidof com.remdesk.agent); nohup nc -L -p 8765 cat >/dev/null 2>&1 &'`. Esperar 4 minutos: a tela mostra `Parado: … Address already in use …`, o contador subiu **1** (não 1 por minuto) e o registro tem `vigia: núcleo parado por erro; tentando de novo` a cada minuto. Liberar a porta (`adb shell 'kill $(pgrep -x nc)'`), esperar 2 minutos sem mandar nada: `núcleo iniciado`, sem toque em "Iniciar serviço".
@@ -255,9 +255,9 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
      - Devolver a dispensa (`whitelist +com.remdesk.agent`), conferir na lista. Sem abrir o app, ler `dumpsys alarm` e esperar 15 minutos: anotar em quanto tempo o registro volta a mostrar toques de minuto em minuto. Depois abrir o app: o aviso sumiu e a linha é `Vigia: ativo`.
   5. **Forçar parada (item 7):** `adb shell am force-stop com.remdesk.agent`, esperar 3 minutos: o agente **não** volta. Abrir o app: o agente volta e `dumpsys alarm` mostra o alarme de novo.
 
-- [ ] **Step 10: Atualizar o `AGENTS.md`**: "Estado atual" (o que o vigia faz, tempos medidos, o que não foi conferido), "Próximos passos" (tirar o item do vigia; lembrar que a Tarefa 10 confere o vigia depois do reinício e lê o contador no fim dos sete dias), "Registro de decisões" (as decisões deste plano e os `Ruling:` que o dono pode notar) e "Onde ficam as coisas" (`Watchdog.kt`, `WatchdogReceiver.kt`, `WatchdogStore.kt`).
+- [x] **Step 10: Atualizar o `AGENTS.md`**: "Estado atual" (o que o vigia faz, tempos medidos, o que não foi conferido), "Próximos passos" (tirar o item do vigia; lembrar que a Tarefa 10 confere o vigia depois do reinício e lê o contador no fim dos sete dias), "Registro de decisões" (as decisões deste plano e os `Ruling:` que o dono pode notar) e "Onde ficam as coisas" (`Watchdog.kt`, `WatchdogReceiver.kt`, `WatchdogStore.kt`).
 
-- [ ] **Step 11: Commit.**
+- [x] **Step 11: Commit.**
   ```bash
   git add android/app/src/main/java/com/remdesk/agent/Watchdog.kt android/app/src/main/java/com/remdesk/agent/WatchdogReceiver.kt android/app/src/main/java/com/remdesk/agent/WatchdogStore.kt android/app/src/main/java/com/remdesk/agent/AgentService.kt android/app/src/main/java/com/remdesk/agent/BootReceiver.kt android/app/src/main/java/com/remdesk/agent/MainActivity.kt android/app/src/main/res/layout/activity_main.xml android/app/src/test/java/com/remdesk/agent/WatchdogTest.kt AGENTS.md
   git commit -m "feat: contador e avisos do vigia na tela e na notificacao"

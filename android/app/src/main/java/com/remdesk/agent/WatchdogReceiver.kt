@@ -21,6 +21,9 @@ class WatchdogReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         // Primeiro o próximo alarme: a corrente não quebra se o resto falhar.
         arm(context)
+        val store = WatchdogStore(context)
+        // A hora do toque é a prova, para a tela, de que o alarme está tocando.
+        store.tick(System.currentTimeMillis())
         if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "vigia: toque")
 
         val state = AgentService.state
@@ -36,8 +39,10 @@ class WatchdogReceiver : BroadcastReceiver() {
                         Intent(context, AgentService::class.java).putExtra(EXTRA_FROM_WATCHDOG, true),
                     )
                 } catch (e: RuntimeException) {
-                    // O Android pode recusar um início vindo do segundo plano. Sem travar.
-                    Log.w(TAG, "vigia: o Android recusou o início: ${e.message ?: e}")
+                    // O Android pode recusar um início vindo do segundo plano. Sem travar,
+                    // e sem contar como religamento: a recusa fica guardada à parte.
+                    val refused = store.update { it.refused(e.message ?: e.toString()) }
+                    Log.w(TAG, "vigia: o Android recusou o início: ${refused.lastRefusal}")
                 }
             }
             WatchdogAction.RETRY_CORE -> {
@@ -70,6 +75,16 @@ class WatchdogReceiver : BroadcastReceiver() {
          * minutos ou mais. Nunca lança.
          */
         fun arm(context: Context): Boolean {
+            val exact = setAlarm(context)
+            try {
+                WatchdogStore(context).armed(exact)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "vigia: não foi possível guardar o estado do alarme: ${e.message ?: e}")
+            }
+            return exact
+        }
+
+        private fun setAlarm(context: Context): Boolean {
             return try {
                 val alarms = context.getSystemService(AlarmManager::class.java)
                 val tick = PendingIntent.getBroadcast(

@@ -82,6 +82,9 @@ class AgentService : Service() {
     /** A lista de máquinas que a tela guarda. Lida na thread `worker`. */
     private lateinit var store: ConfigStore
 
+    /** Verdadeiro do `onCreate` até o primeiro pedido de início: é aí que o vigia conta um religamento. */
+    private var justCreated = false
+
     private lateinit var connectivity: ConnectivityManager
     private var wifiLock: WifiManager.WifiLock? = null
     private var cpuLock: PowerManager.WakeLock? = null
@@ -104,6 +107,7 @@ class AgentService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        justCreated = true
         state = State.Starting
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Agente", NotificationManager.IMPORTANCE_LOW),
@@ -131,8 +135,32 @@ class AgentService : Service() {
      * novo depois de um erro, e o reinicia se a lista de máquinas mudou.
      */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (justCreated) {
+            justCreated = false
+            countBirth(intent)
+        }
+        // De novo a cada pedido: o aviso de falta da dispensa de bateria some
+        // logo depois de o dono concedê-la e voltar para a tela do app.
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
         onWorker { apply() }
         return START_STICKY
+    }
+
+    /**
+     * Anota como o serviço nasceu. Só o pedido marcado pelo vigia conta como
+     * religamento; os pedidos seguintes (nova tentativa, a tela aparecendo)
+     * não passam por aqui. Quando é o Android que recria o serviço por conta
+     * própria, o pedido vem vazio: não é do vigia e fica só no registro.
+     */
+    private fun countBirth(intent: Intent?) {
+        val byWatchdog = intent?.getBooleanExtra(WatchdogReceiver.EXTRA_FROM_WATCHDOG, false) == true
+        if (intent == null) Log.i(TAG, "serviço recriado pelo Android")
+        try {
+            val record = WatchdogStore(this).update { it.born(byWatchdog, System.currentTimeMillis()) }
+            if (byWatchdog) Log.i(TAG, "serviço nasceu por pedido do vigia; religamentos: ${record.revivals}")
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "vigia: não foi possível guardar o registro: ${e.message ?: e}")
+        }
     }
 
     override fun onDestroy() {
@@ -279,12 +307,15 @@ class AgentService : Service() {
             is State.Failed -> "RemDesk parado: ${current.error}"
             else -> "RemDesk iniciando…"
         }
-        val detail = when (current) {
+        val about = when (current) {
             is State.Active -> if (current.wifi) null else NO_WIFI
             // O erro pode ser comprido: expandindo a notificação ele aparece inteiro.
             is State.Failed -> current.error
             else -> null
         }
+        // Sem a dispensa de bateria o vigia não funciona: o aviso vai em uma linha a mais.
+        val warning = if (WatchdogReceiver.isExempt(this)) null else WATCHDOG_NO_EXEMPTION
+        val detail = listOfNotNull(about, warning).joinToString("\n").ifEmpty { null }
         val openApp = PendingIntent.getActivity(
             this,
             0,

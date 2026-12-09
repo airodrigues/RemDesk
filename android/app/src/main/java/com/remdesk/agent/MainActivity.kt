@@ -24,7 +24,9 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -44,7 +46,9 @@ class MainActivity : Activity() {
     private class Note(val text: String, val isError: Boolean)
 
     private lateinit var store: ConfigStore
+    private lateinit var watchdogStore: WatchdogStore
     private lateinit var status: TextView
+    private lateinit var watchdog: TextView
     private lateinit var start: Button
     private lateinit var battery: View
     private lateinit var address: TextView
@@ -78,6 +82,7 @@ class MainActivity : Activity() {
             window.insetsController?.setSystemBarsAppearance(light, light)
         }
         status = findViewById(R.id.status)
+        watchdog = findViewById(R.id.watchdog)
         start = findViewById(R.id.start)
         battery = findViewById(R.id.battery)
         address = findViewById(R.id.address)
@@ -93,6 +98,7 @@ class MainActivity : Activity() {
         // O arquivo é minúsculo: ler aqui mesmo garante que nenhum toque
         // chega antes de a lista estar na tela.
         store = ConfigStore(filesDir)
+        watchdogStore = WatchdogStore(this)
         machines = store.load()
         showMachines()
 
@@ -102,7 +108,10 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // Inicia o serviço e, se o núcleo parou por erro, tenta de novo.
+        // Arma o vigia (depois de um "forçar parada" ou de o dono conceder a
+        // dispensa de bateria, só aqui ele volta) e inicia o serviço; se o
+        // núcleo parou por erro, é também como se tenta de novo.
+        WatchdogReceiver.arm(this)
         startService()
         battery.visibility = if (isBatteryExempt()) View.GONE else View.VISIBLE
         refresh(++round)
@@ -134,6 +143,7 @@ class MainActivity : Activity() {
         status.text = service.label()
         val running = service is AgentService.State.Active || service is AgentService.State.Starting
         start.visibility = if (running) View.GONE else View.VISIBLE
+        watchdog.text = watchdogLines()
         inBackground {
             val tailscale = TailscaleAddr.find()
             val states = machineStateTexts(
@@ -151,6 +161,23 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    /** As linhas do vigia: como ele está e quantas vezes já religou o agente. */
+    private fun watchdogLines(): String {
+        val lastTick = watchdogStore.lastTickMillis()
+        // Nunca negativa: o relógio do aparelho pode ter sido acertado para trás.
+        val age = if (lastTick == 0L) null else (System.currentTimeMillis() - lastTick).coerceAtLeast(0)
+        return watchdogText(
+            WatchdogReceiver.isExempt(this),
+            watchdogStore.armedExact(),
+            age,
+            watchdogStore.load(),
+            ::dateTime,
+        )
+    }
+
+    private fun dateTime(millis: Long): String =
+        Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(DATE_TIME)
 
     private fun inBackground(task: () -> Unit) {
         try {
@@ -361,5 +388,6 @@ class MainActivity : Activity() {
     private companion object {
         const val REFRESH_MS = 2000L
         const val ERROR_COLOR = 0xFFB3261E.toInt()
+        val DATE_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy, HH:mm")
     }
 }

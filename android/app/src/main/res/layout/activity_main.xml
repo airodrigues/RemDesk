@@ -31,6 +31,15 @@
                 android:textIsSelectable="true"
                 android:textSize="20sp" />
 
+            <!-- O vigia: como está e quantas vezes já religou o agente -->
+            <TextView
+                android:id="@+id/watchdog"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textIsSelectable="true"
+                android:textSize="15sp" />
+
             <Button
                 android:id="@+id/start"
                 android:layout_width="match_parent"
