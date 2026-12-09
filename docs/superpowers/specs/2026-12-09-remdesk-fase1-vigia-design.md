@@ -40,7 +40,7 @@ Na documentação do Android (lida em 2026-12-09):
 - Um app em segundo plano só pode iniciar um serviço em primeiro plano em algumas situações. Uma delas: **o app estar fora da economia de bateria**.
 - Um app fora da economia de bateria pode agendar alarmes exatos sem pedir outra permissão.
 - Alarmes "folgados" têm a folga esticada para 10 minutos. O agendador de tarefas tem intervalo mínimo de 15 minutos.
-- O alarme "de despertador" (`setAlarmClock`) pode iniciar serviço em primeiro plano a partir do segundo plano, mas exige a permissão `SCHEDULE_EXACT_ALARM` e mostra um ícone de alarme.
+- O alarme "de despertador" (`setAlarmClock`) pode iniciar serviço em primeiro plano a partir do segundo plano, mas exige a permissão `SCHEDULE_EXACT_ALARM` e mostra um ícone de alarme. Do Android 14 em diante essa permissão vem negada em apps recém-instalados: o dono teria de concedê-la à mão nas configurações ("Alarmes e lembretes").
 
 Medido no S22 em 2026-12-09, só leitura (`dumpsys deviceidle`, `dumpsys alarm`):
 
@@ -58,7 +58,7 @@ Medido na Tarefa 8: sem o processo, a trava do processador some e o S22 suspende
 | B. Alarme folgado | 10 minutos ou mais | Não cumpre o alvo |
 | C. Agendador de tarefas do Android | 15 minutos ou mais | Não cumpre o alvo |
 | D. Segundo processo vigiando o primeiro | segundos | Bem mais complexo; o Samsung costuma encerrar o app inteiro |
-| E. Alarme "de despertador" | cerca de 1 minuto | **Reserva.** Ícone de alarme na barra e uma permissão a mais; só com o aval do dono |
+| E. Alarme "de despertador" | cerca de 1 minuto | **Reserva, não testada no S22.** Ícone de alarme na barra e uma permissão que o dono concede à mão; só com o aval do dono |
 
 O dono escolheu o resultado (até 2 minutos). A técnica A é escolha do agente.
 
@@ -69,7 +69,7 @@ Uma peça nova, o `WatchdogReceiver`, é chamada pelo alarme. O Android guarda o
 A cada toque, nesta ordem:
 
 1. **Arma o próximo alarme** (60 s adiante). Vem primeiro para a corrente não quebrar se o resto falhar.
-2. Se o serviço **não está vivo** neste processo: anota a ocorrência (contador e data) e inicia o serviço. Se o Android recusar, guarda o motivo e não trava.
+2. Se o serviço **não está vivo** neste processo: pede ao Android para iniciar o serviço, marcando o pedido como vindo do vigia. Se o Android recusar, soma uma recusa, guarda o motivo e não trava.
 3. Se o serviço está vivo mas o **núcleo está parado por erro**: pede ao serviço para tentar de novo, por dentro do app.
 4. Se está tudo bem: não faz mais nada.
 
@@ -79,8 +79,10 @@ Detalhes fixados:
 - "Serviço vivo" é um sinal do próprio processo, que o serviço liga ao nascer e desliga ao ser encerrado. Em um processo recém-criado ele começa desligado.
 - **Onde o alarme é armado:** quando o serviço nasce; a cada toque; no `BootReceiver` (ao ligar o aparelho e ao atualizar o app), mesmo que o serviço não consiga iniciar; e quando a tela do app é aberta (cobre o caso depois de um "forçar parada" e depois de o dono conceder a dispensa).
 - **Sem a dispensa de bateria:** o alarme exato não é permitido. O vigia arma um alarme folgado no lugar (sem travar), e a tela e a notificação mostram o aviso da seção 8. Nesse estado o vigia não cumpre o alvo.
+- **O contador de "religou" só sobe quando o serviço nasce de fato** a partir de um pedido do vigia (quem conta é o serviço, ao nascer com essa marca). Pedido recusado conta à parte, como recusa. Assim um agente morto, com o Android recusando o início a cada minuto, nunca aparece como "religado".
+- O `WatchdogReceiver` roda na thread principal do app. O "tentar de novo" do passo 3 passa pela thread de trabalho do serviço; o vigia nunca chama o `NativeAgent` direto.
 - A regra do passo 2 a 4 é uma função pura (entra "serviço vivo?" e o estado do núcleo; sai "nada", "iniciar serviço" ou "tentar de novo"), com teste que roda no PC.
-- O contador, a data da última ocorrência e o último motivo de recusa ficam guardados no aparelho e sobrevivem a reinícios.
+- O contador de religamentos, a data do último, o número de recusas e o último motivo de recusa ficam guardados no aparelho e sobrevivem a reinícios.
 - Cada ocorrência (religou, recusado, tentou de novo) vai para o registro do Android com a marca `RemDesk`. Toque sem novidade não é registrado, a não ser durante o teste da seção 9.
 
 ## 8. O que o dono vê
@@ -98,14 +100,21 @@ ou, sem a dispensa de bateria:
 Vigia: sem a dispensa de bateria, o agente não volta sozinho se cair.
 ```
 
-A notificação ganha essa mesma frase de aviso quando falta a dispensa. Com zero ocorrências, a segunda linha é "O vigia ainda não precisou agir."
+ou, quando o Android recusou o religamento:
+
+```
+Vigia: o Android recusou religar o agente 14 vezes. Motivo: <texto do sistema>
+```
+
+A notificação ganha a frase de aviso quando falta a dispensa. Com zero religamentos, a segunda linha é "O vigia ainda não precisou agir."
 
 ## 9. Riscos a tirar do caminho primeiro
 
-O primeiro passo do plano é um teste no S22, com o mínimo de código, antes de construir o resto. É medido pelo registro (`adb logcat -s RemDesk`), **nunca abrindo a página**: um pedido de fora acorda o aparelho e esconderia um alarme que não acorda.
+O primeiro passo do plano é um teste no S22, com o mínimo de código, antes de construir o resto. **Como medir:** dar o comando (matar ou travar), **não mandar mais nada ao aparelho durante a espera** (nem página, nem `adb shell`, nem `adb logcat` aberto) e só depois ler o registro de uma vez (`adb logcat -d -s RemDesk`). Qualquer pedido de fora acorda o aparelho e esconderia um alarme que não acorda.
 
 | Risco | Como testar | Se falhar |
 |---|---|---|
+| V0. Mesmo com a dispensa, o Android não deixa o app agendar alarme exato | Conceder a dispensa e ler o que `canScheduleExactAlarms()` devolve | Parar e levar ao dono: ele concederia "Alarmes e lembretes" à mão |
 | V1. O alarme não consegue iniciar o serviço a partir do segundo plano, mesmo com a dispensa | Conceder a dispensa; com a tela apagada, matar o processo (`run-as … kill -9`) e, em outra rodada, travar o app (`am crash`); conferir que o alarme continua agendado (`dumpsys alarm`) e que o serviço volta | Parar e levar ao dono a reserva E |
 | V2. O alarme não toca de minuto em minuto com a tela apagada | Deixar 30 minutos com a tela apagada e ler os horários dos toques | Se o intervalo real passar de 2 minutos, parar e levar ao dono |
 | V3. Depois de duas travadas seguidas o Android deixa de entregar o alarme ao app | Travar duas vezes em seguida e esperar | Registrar como limite conhecido |
@@ -119,7 +128,7 @@ Na Tarefa 8, a dispensa de bateria sozinha não fez o Android religar o serviço
 3. Travar o app (`am crash`): o agente volta.
 4. Sem a dispensa: a tela e a notificação mostram o aviso e o app não trava.
 5. Com outro programa segurando a porta 8765: liberada a porta, o agente volta sozinho em até 2 minutos, sem toque em "Iniciar serviço".
-6. A tela mostra o contador e a data depois de uma ocorrência.
+6. A tela mostra o contador e a data depois de um religamento. Um pedido recusado não aumenta o contador de religamentos.
 7. Depois de "forçar parada" o agente **não** volta (limite conhecido); abrir o app rearma o vigia.
 8. O teste de reinício do aparelho (aceite 4 da Tarefa 10) confere também que o vigia está armado. O teste de sete dias (aceite 6) lê o contador no fim.
 
