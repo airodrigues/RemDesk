@@ -24,7 +24,7 @@ O acesso é feito tanto por computador quanto pelo Galaxy S25 Ultra do dono. O l
 
 | Fase | O que entrega | Situação |
 |---|---|---|
-| 1 | Ligar o desktop de fora de casa | Design aprovado em 2026-12-08; plano escrito, aguardando confirmação do dono; nenhum código ainda |
+| 1 | Ligar o desktop de fora de casa | Design e plano aprovados em 2026-12-08; Tarefas 1 e 2 de 10 concluídas; parada no Portão A, aguardando testes do dono |
 | 2 | Ver a tela e controlar mouse e teclado | Não iniciada |
 | Depois | Som, arquivos, área de transferência | Não iniciada |
 | Depois | Demais funcionalidades do RustDesk | Não iniciada |
@@ -38,7 +38,7 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
   - Tarefa 1 (MacAddr e pacote mágico): **concluída**.
   - Tarefa 2 (sonda por ping): **concluída**. O núcleo tem 13 testes passando.
   - **Portão A: aguardando o dono.** Sem ele a Tarefa 3 não começa.
-  - Tarefas 3 a 10: pendentes. As Tarefas 4 a 7 são só Rust e não precisam do celular, mas o plano manda tirar os riscos no aparelho (Tarefa 3) antes; só pular essa ordem com o aval do dono.
+  - Tarefas 3 a 10: pendentes. As Tarefas 4 a 7 são só Rust e não precisam do celular, mas **o dono decidiu em 2026-12-08 esperar os testes do Portão A antes de adiantá-las.** Não começar nenhuma delas sem o resultado dos testes.
 - **Como conferir:** `cargo test --workspace` na raiz.
 - **Nada foi instalado no sistema** por causa do projeto; só bibliotecas Rust baixadas pelo Cargo.
 - **Licença do código: não definida.** O dono ainda não escolheu; não declarar licença nos `Cargo.toml` sem perguntar.
@@ -58,10 +58,11 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 
 ### Pendências do dono
 
-- **BIOS:** em Advanced → APM Configuration, deixar *Power On By PCI-E* em Enabled e *ErP Ready* em Disabled. Os nomes podem variar conforme a versão da BIOS. Em 2026-12-08 o dono disse que já achou onde ativar; falta ele confirmar que ativou e o resultado do teste abaixo.
+- **BIOS:** ajustada pelo dono em 2026-12-08 (opção de ligar pela rede ativada). Falta o resultado do teste abaixo.
 - **Teste barato:** com um app pronto de Wake-on-LAN no S22, no Wi-Fi de casa, usando o MAC `58-11-22-4B-38-6C`, tentar ligar o desktop a partir de suspenso e a partir de desligado. Aproveitar para fazer ping do S22 para `192.168.31.200`. **Este teste trava a construção** (não trava a aprovação do design).
-- **Tailscale:** já instalado no S22 e no S25 Ultra (informado pelo dono em 2026-12-08). Falta instalar nos computadores de onde ele vai controlar; não está instalado no desktop.
-- **S22:** proteção de bateria já configurada para carregar no máximo até 80% (feito pelo dono em 2026-12-08). Faltam: VPN sempre ligada para o Tailscale, remover o bloqueio de tela (o dono já decidiu remover), tirar o app do Tailscale da economia de bateria ("Não restrito") e conectar o aparelho por USB com a depuração autorizada.
+- **Tailscale:** instalado no S22, no S25 Ultra e neste desktop (versão 1.106.4). **No desktop o serviço roda mas estava deslogado** ("Logged out") em 2026-12-08: falta o dono entrar com a mesma conta dos celulares. Conferir com `tailscale status`, que deve listar os três aparelhos.
+- **Tailscale, ajustes a fazer pelo dono:** mesma conta nos três; no painel web, desativar a expiração de chave do S22 (senão ele é deslogado sozinho depois de alguns meses) e dar a ele um nome curto como `s22`; no S22, VPN sempre ativada, **sem** marcar "Bloquear conexões sem VPN" (isso cortaria o acesso à rede de casa e impediria o pacote de ligar), e bateria do app em "Não restrito".
+- **S22:** proteção de bateria já configurada para carregar no máximo até 80% (feito pelo dono em 2026-12-08). Faltam: os ajustes do Tailscale acima, remover o bloqueio de tela (o dono já decidiu remover; orientado em 2026-12-08), tempo limite de tela curto com Always On Display desligado, e conectar o aparelho por USB com a depuração autorizada.
 - **Testes que desligam o desktop** (seção 12 do design) são feitos pelo dono, porque o desktop é a máquina onde o agente de IA trabalha.
 - **Roteador:** reservar o IP `192.168.31.200` para o desktop.
 
@@ -78,9 +79,11 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 | 2026-12-08 | O bloqueio de tela do S22 será removido | Dono | Para o aparelho voltar a funcionar sozinho depois de reiniciar |
 | 2026-12-08 | O desktop a ser ligado é o mesmo de desenvolvimento (Windows 11, ASUS B550M) | Dono | Confirmação explícita |
 | 2026-12-08 | Design da fase 1 aprovado | Dono | — |
-| 2026-12-08 | O agente do S22 é app nativo: núcleo em Rust e casca mínima em Kotlin | Agente (proposta, a confirmar na aprovação do design) | Uma página não envia o pacote de ligar nem fica viva em segundo plano |
+| 2026-12-08 | O agente do S22 é app nativo: núcleo em Rust e casca mínima em Kotlin | Agente, aprovado pelo dono junto com o design | Uma página não envia o pacote de ligar nem fica viva em segundo plano |
+| 2026-12-08 | Plano de implementação da fase 1 confirmado; execução nativa | Dono | — |
+| 2026-12-08 | Esperar os testes do Portão A antes de adiantar as Tarefas 4 a 7 | Dono | Preferiu não construir antes de validar o aparelho |
 
-As demais propostas do agente, ainda não confirmadas pelo dono, estão na seção 13 do design.
+As demais propostas do agente, aprovadas pelo dono junto com o design, estão na seção 13 do design.
 
 ## O que foi descoberto
 
@@ -97,7 +100,7 @@ As demais propostas do agente, ainda não confirmadas pelo dono, estão na seç�
 - "Wake on Magic Packet" e "Shutdown Wake-On-Lan" ligados no driver. Inicialização Rápida desligada. A placa está autorizada a acordar a máquina.
 - Regra de resposta a ping (eco ICMPv4) ativa no perfil Público. Ainda não testada de verdade a partir do S22.
 - O link de rede está em 100 Mbps, embora a placa seja de 2.5 Gbps. Provável cabo ou porta do roteador. Não afeta a fase 1.
-- Este desktop é, ao que tudo indica, tanto a máquina de desenvolvimento quanto a máquina a ser ligada remotamente.
+- Este desktop é tanto a máquina de desenvolvimento quanto a máquina a ser ligada remotamente (confirmado pelo dono).
 
 ### Ferramentas de desenvolvimento neste desktop
 
@@ -108,7 +111,7 @@ As demais propostas do agente, ainda não confirmadas pelo dono, estão na seç�
 ### Aparelhos do dono
 
 - **Controle:** Galaxy S25 Ultra (Android 17, Tailscale instalado) e computadores.
-- **Fica em casa:** Galaxy S22, com depuração USB e Tailscale instalado. Estava com Android 14 em 2026-12-08 e sendo atualizado; conferir a versão final antes de fixar as regras de serviço em segundo plano.
+- **Fica em casa:** Galaxy S22, com depuração USB e Tailscale instalado. Em 2026-12-08 estava no **Android 15 com One UI 7.0**, com as atualizações pausadas pelo dono; pode subir de versão depois. Conferir a versão no aparelho antes de fixar as regras de serviço em segundo plano.
 - **Outros antigos disponíveis:** Galaxy S10+, S20 FE e S23 Ultra (tela com defeito).
 
 ### Custos e limites conferidos na documentação (2026-12-08)
