@@ -100,7 +100,7 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 | 2026-12-08 | Plano de implementação da fase 1 confirmado; execução nativa | Dono | — |
 | 2026-12-08 | Esperar os testes do Portão A antes de adiantar as Tarefas 4 a 7 | Dono | Preferiu não construir antes de validar o aparelho |
 | 2026-12-09 | Construir o app de teste da Tarefa 3 antes do teste com app pronto; o botão "Enviar pacote" substituiu o item A1 do Portão A | Dono, por sugestão do agente | O S22 já estava conectado e as ferramentas instaladas; o teste foi feito pelo próprio app e passou |
-| 2026-12-09 | Máquina que responde depois de já ter dado "não ligou" passa a "ligada", mas o último comando continua registrado como "tempo esgotado" | Agente, a confirmar com o dono | Nem o plano nem o design dizem; a resposta veio fora do prazo daquele pedido. Para mudar: `on_probe` em `machine.rs` e o teste `falhou_continua_falhou_ate_responder_ou_novo_pedido` |
+| 2026-12-09 | Máquina que responde depois de já ter dado "não ligou" passa a "ligada", mas o último comando continua registrado como "tempo esgotado" | Agente; confirmada pelo dono em 2026-12-09 | Nem o plano nem o design diziam; a resposta veio fora do prazo daquele pedido. Para mudar: `on_probe` em `machine.rs` e o teste `falhou_continua_falhou_ate_responder_ou_novo_pedido` |
 | 2026-12-09 | O cabeçalho `Host` com nome sem ponto é aceito sempre, inclusive `localhost` com a chave de teste desligada | Agente, seguindo a regra do plano | O plano aceita "nome sem ponto" (nome curto do Tailscale); o filtro de origem continua barrando quem não vem do Tailscale |
 
 As demais propostas do agente, aprovadas pelo dono junto com o design, estão na seção 13 do design.
