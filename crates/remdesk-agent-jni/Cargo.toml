@@ -1,0 +1,15 @@
+[package]
+name = "remdesk-agent-jni"
+description = "Ponte entre o núcleo do agente RemDesk e o app Android"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "remdesk_agent_jni"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+axum = "0.8.9"
+jni = "0.22.4"
+remdesk-agent = { path = "../remdesk-agent" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "macros", "time"] }

@@ -244,7 +244,7 @@ Código provisório, marcado como tal, substituído nas Tarefas 8 e 9. O objetiv
 - Consumes: `send_magic_packet`, `WolRoute`, `MacAddr`, `PingProbe` (Tarefas 1 e 2).
 - Produces (provisório): em `com.remdesk.agent.NativeAgent`, `spikeServe(port: Int): String`, `spikeWake(mac: String, bindIp: String, broadcast: String): String`, `spikePing(ip: String): Boolean`. Texto vazio significa sucesso; senão é a mensagem de erro.
 
-- [ ] **Step 1: Pedir autorização ao dono e instalar as ferramentas.** Depois do sim:
+- [x] **Step 1: Pedir autorização ao dono e instalar as ferramentas.** Depois do sim:
   ```powershell
   rustup target add aarch64-linux-android
   ```
@@ -256,20 +256,20 @@ Código provisório, marcado como tal, substituído nas Tarefas 8 e 9. O objetiv
   ```
   Instalar o NDK estável mais recente da lista com `sdkmanager "ndk;<versão>"` e definir `ANDROID_NDK_HOME` só para a sessão. Verificação: `cargo ndk --version` responde.
 
-- [ ] **Step 2: Criar o projeto Gradle.** Não há Gradle no PATH nem Android Studio. Gerar o wrapper com a distribuição já em cache: executar `gradle.bat wrapper --gradle-version 8.14.3` a partir de `%USERPROFILE%\.gradle\wrapper\dists\gradle-8.14.3-all\<hash>\gradle-8.14.3\bin\`, dentro de `android/`. Usar o Android Gradle Plugin 8.x mais novo compatível com Gradle 8.14.3 (conferir a tabela de compatibilidade na documentação do Android) e o Kotlin estável atual. `namespace` e `applicationId`: `com.remdesk.agent`. `minSdk 29`, `compileSdk 36`, `targetSdk 36`, `abiFilters += "arm64-v8a"`. Escrever `android/local.properties` com `sdk.dir`.
+- [x] **Step 2: Criar o projeto Gradle.** Não há Gradle no PATH nem Android Studio. Gerar o wrapper com a distribuição já em cache: executar `gradle.bat wrapper --gradle-version 8.14.3` a partir de `%USERPROFILE%\.gradle\wrapper\dists\gradle-8.14.3-all\<hash>\gradle-8.14.3\bin\`, dentro de `android/`. Usar o Android Gradle Plugin 8.x mais novo compatível com Gradle 8.14.3 (conferir a tabela de compatibilidade na documentação do Android) e o Kotlin estável atual. `namespace` e `applicationId`: `com.remdesk.agent`. `minSdk 29`, `compileSdk 36`, `targetSdk 36`, `abiFilters += "arm64-v8a"`. Escrever `android/local.properties` com `sdk.dir`.
 
-- [ ] **Step 3: Ligar o Cargo ao Gradle.** Em `app/build.gradle.kts`, uma tarefa `cargoNdk` do tipo `Exec`, da qual `preBuild` depende, que roda na raiz do repositório:
+- [x] **Step 3: Ligar o Cargo ao Gradle.** Em `app/build.gradle.kts`, uma tarefa `cargoNdk` do tipo `Exec`, da qual `preBuild` depende, que roda na raiz do repositório:
   `cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release -p remdesk-agent-jni`
 
-- [ ] **Step 4: Escrever a ponte provisória** em `remdesk-agent-jni` (`crate-type = ["cdylib", "rlib"]`, nome da biblioteca `remdesk_agent_jni`). `spikeServe` sobe um runtime tokio em uma thread e um servidor axum em `0.0.0.0:<port>` e `[::]:<port>` cuja rota `/` responde `RemDesk (teste). Você chegou de <endereço de origem>`. `spikeWake` e `spikePing` chamam o núcleo.
+- [x] **Step 4: Escrever a ponte provisória** em `remdesk-agent-jni` (`crate-type = ["cdylib", "rlib"]`, nome da biblioteca `remdesk_agent_jni`). `spikeServe` sobe um runtime tokio em uma thread e um servidor axum em `0.0.0.0:<port>` e `[::]:<port>` cuja rota `/` responde `RemDesk (teste). Você chegou de <endereço de origem>`. `spikeWake` e `spikePing` chamam o núcleo.
 
-- [ ] **Step 5: Escrever a tela provisória.** `MainActivity` com três botões e uma área de texto: "Servir na 8765", "Ping" (campo de IP) e "Enviar pacote" (campos de MAC; o IP e a difusão do Wi-Fi vêm de `ConnectivityManager`/`LinkProperties`). Permissões no manifesto: `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`.
+- [x] **Step 5: Escrever a tela provisória.** `MainActivity` com três botões e uma área de texto: "Servir na 8765", "Ping" (campo de IP) e "Enviar pacote" (campos de MAC; o IP e a difusão do Wi-Fi vêm de `ConnectivityManager`/`LinkProperties`). Permissões no manifesto: `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`.
 
-- [ ] **Step 6: Compilar e instalar.** Com o S22 no cabo: `android\gradlew.bat -p android installDebug`. Esperado: `BUILD SUCCESSFUL` e o app aparece no S22. Se `adb devices` não listar o aparelho, pedir ao dono para conectar e autorizar a depuração.
+- [x] **Step 6: Compilar e instalar.** Com o S22 no cabo: `android\gradlew.bat -p android installDebug`. Esperado: `BUILD SUCCESSFUL` e o app aparece no S22. Se `adb devices` não listar o aparelho, pedir ao dono para conectar e autorizar a depuração.
 
-- [ ] **Step 7: Validar R3.** No S22, tocar "Servir na 8765". No S25 Ultra em 4G/5G (Wi-Fi desligado), abrir `http://<IP Tailscale do S22>:8765/`. Passa se a página abre e mostra um endereço de origem que começa com `100.` ou `fd7a:`. Anotar qual apareceu. **Se não abrir: parar.** É o caso previsto na seção 11 do design; reabrir a escolha de conexão com o dono.
+- [x] **Step 7: Validar R3.** No S22, tocar "Servir na 8765". No S25 Ultra em 4G/5G (Wi-Fi desligado), abrir `http://<IP Tailscale do S22>:8765/`. Passa se a página abre e mostra um endereço de origem que começa com `100.` ou `fd7a:`. Anotar qual apareceu. **Feito em 2026-12-09 a partir do desktop, pelo Tailscale (origem `100.111.150.85` e, por IPv6, `fd7a:115c:a1e0::...`); falta repetir do S25 em 4G/5G por garantia.** **Se não abrir: parar.** É o caso previsto na seção 11 do design; reabrir a escolha de conexão com o dono.
 
-- [ ] **Step 8: Validar R8.** Tocar "Ping" com o IP do desktop (ligado): deve dizer que respondeu. Com `192.0.2.1`: deve dizer que não respondeu.
+- [x] **Step 8: Validar R8.** Tocar "Ping" com o IP do desktop (ligado): deve dizer que respondeu. Com `192.0.2.1`: deve dizer que não respondeu.
 
 - [ ] **Step 9: Validar R4 (com o dono).** Com o Tailscale conectado no S22, o dono suspende o desktop e toca "Enviar pacote". Passa se o desktop acorda. **Se não acordar** e o app pronto do Portão A acordava: o pacote está saindo pela VPN. Trocar a forma de amarrar o soquete: em vez de ligá-lo ao IP do Wi-Fi, a casca Kotlin passa o identificador da rede Wi-Fi (`Network.getNetworkHandle()`) e o núcleo amarra o soquete a essa rede com `android_setsocknetwork` do NDK. Repetir o teste. Se mudar, ajustar `WolRoute` e as Tarefas 6 e 8 para carregar esse identificador.
 

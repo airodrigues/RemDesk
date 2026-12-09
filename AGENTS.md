@@ -24,7 +24,7 @@ O acesso é feito tanto por computador quanto pelo Galaxy S25 Ultra do dono. O l
 
 | Fase | O que entrega | Situação |
 |---|---|---|
-| 1 | Ligar o desktop de fora de casa | Design e plano aprovados em 2026-12-08; Tarefas 1 e 2 de 10 concluídas; parada no Portão A, aguardando testes do dono |
+| 1 | Ligar o desktop de fora de casa | Design e plano aprovados em 2026-12-08; Tarefas 1 e 2 de 10 concluídas; Tarefa 3 (app de teste no S22) feita até o passo 8; falta o dono testar o botão "Enviar pacote" (passo 9) |
 | 2 | Ver a tela e controlar mouse e teclado | Não iniciada |
 | Depois | Som, arquivos, área de transferência | Não iniciada |
 | Depois | Demais funcionalidades do RustDesk | Não iniciada |
@@ -37,16 +37,26 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 - **Progresso das tarefas do plano** (`docs/superpowers/plans/2026-12-08-remdesk-fase1-ligar-remotamente.md`, confirmado pelo dono em 2026-12-08):
   - Tarefa 1 (MacAddr e pacote mágico): **concluída**.
   - Tarefa 2 (sonda por ping): **concluída**. O núcleo tem 13 testes passando.
-  - **Portão A: aguardando o dono.** Sem ele a Tarefa 3 não começa.
-  - Tarefas 3 a 10: pendentes. As Tarefas 4 a 7 são só Rust e não precisam do celular, mas **o dono decidiu em 2026-12-08 esperar os testes do Portão A antes de adiantá-las.** Não começar nenhuma delas sem o resultado dos testes.
+  - **Portão A:** o ping (A2) passou. O teste de ligar com um app pronto (A1) foi **substituído, com o aval do dono em 2026-12-09, pelo botão "Enviar pacote" do nosso app de teste** (passo 9 da Tarefa 3).
+  - Tarefa 3 (esqueleto no Android): **passos 1 a 8 concluídos em 2026-12-09; passo 9 aguardando o dono.** O app de teste `com.remdesk.agent` ("RemDesk (teste)") está instalado no S22. Resultados:
+    - **R3 validado:** um app Android recebe conexões vindas pelo Tailscale. Do desktop, `http://galaxy-s22:8765/` abriu e o app viu a origem `100.111.150.85`; pelo IPv6 do Tailscale viu `fd7a:115c:a1e0::...`. Falta só repetir do S25 Ultra em 4G/5G, por garantia.
+    - **R8 validado:** o ping feito de dentro do app (sem root) respondeu para o desktop e não respondeu para `192.0.2.1`.
+    - **R4 (o pacote sai pelo Wi-Fi com a VPN ligada) e R1/R2 (a placa liga; o roteador repassa): pendentes.** É o teste do dono: suspender o desktop e tocar "Enviar pacote"; depois repetir com o desktop desligado. Se não acordar, seguir o passo 9 do plano (amarrar o soquete à rede Wi-Fi com `android_setsocknetwork`) e conferir BIOS/roteador.
+  - Tarefas 4 a 10: pendentes. **Não começar a Tarefa 4 sem o resultado do passo 9 da Tarefa 3** (o dono decidiu esperar a validação no aparelho antes de construir o resto).
 - **Como conferir:** `cargo test --workspace` na raiz.
-- **Instalado neste desktop em 2026-12-09, com autorização do dono:** alvo `aarch64-linux-android` do Rust, `cargo-ndk` 4.1.2 e o NDK do Android `30.0.16248370` (em `%LOCALAPPDATA%\Android\Sdk\ndk\30.0.16248370`). Para compilar para o Android é preciso definir `ANDROID_NDK_HOME` apontando para essa pasta, só na sessão do terminal. **Conferido:** `cargo ndk -t arm64-v8a build -p remdesk-agent` compila o núcleo para o Android. Ainda não foi testada a geração da biblioteca `.so` final (isso exercita o ligador do NDK e acontece na Tarefa 3).
+- **Instalado neste desktop em 2026-12-09, com autorização do dono:** alvo `aarch64-linux-android` do Rust, `cargo-ndk` 4.1.2 e o NDK do Android `30.0.16248370` (em `%LOCALAPPDATA%\Android\Sdk\ndk\30.0.16248370`). Para compilar para o Android é preciso definir `ANDROID_NDK_HOME` apontando para essa pasta, só na sessão do terminal. **Conferido:** `cargo ndk -t arm64-v8a build -p remdesk-agent` compila o núcleo para o Android. A biblioteca `.so` e o APK também são gerados sem erro.
 - **Licença do código: não definida.** O dono ainda não escolheu; não declarar licença nos `Cargo.toml` sem perguntar.
 - **Como executar o plano em qualquer agente:** seguir as tarefas na ordem, um passo por vez, escrevendo o teste antes do código e marcando as caixas no arquivo. As menções a "superpowers" no cabeçalho e no último passo do plano são habilidades do Claude Code; em outro agente, ignorá-las e, no fim, perguntar ao dono como juntar o ramo ao `main`.
 - **Execução:** nativa (o próprio agente implementa, tarefa por tarefa), por regra do dono. As Tarefas 1 e 2 não dependem do aparelho; da Tarefa 3 em diante é preciso o "Portão A" do plano respondido (teste de ligar pela rede e ping, feitos pelo dono) e o S22 conectado por USB.
 - **Depuração por Wi-Fi com o S22 funcionando (2026-12-09).** Este desktop está pareado com o S22 e conectou com `adb connect 192.168.31.245:34101`. A porta muda cada vez que a depuração sem fio é religada (ela se desliga quando o aparelho reinicia ou troca de Wi-Fi): para achar a porta atual, rodar `adb mdns services` e procurar a linha `_adb-tls-connect` do aparelho `adb-RXCW105W9NF`. O pareamento não precisa ser refeito. O S25 Ultra (`192.168.31.67`) também anuncia depuração sem fio, mas não é alvo: não conectar nele.
 - **Medido no S22 em 2026-12-09:** modelo SM-S901E, Android 15 (API 35), One UI 7.0, `arm64-v8a`. Bloqueio de tela desativado, tempo limite de tela em 30 s, "permanecer ativo" desligado, Tailscale fora da economia de bateria e com VPN sempre ativada.
 - **Risco R7 validado:** `ping` do S22 para `192.168.31.200` respondeu (3 de 3). O `/system/bin/ping` existe e funciona no S22 pelo shell de depuração; falta confirmar que funciona de dentro de um app (R8, Tarefa 3).
+- **Como compilar e instalar o app no S22:** `android\gradlew.bat -p android assembleDebug` (roda o `cargo ndk` sozinho e gera `android/app/build/outputs/apk/debug/app-debug.apk`) e depois `adb -s <ip:porta> install -r <apk>`. Usar `-s` porque o S22 aparece duas vezes na lista do `adb`. Para abrir o app já com os campos preenchidos e o servidor ligado: `adb shell am start -S -n com.remdesk.agent/.MainActivity --es ip <IP> --es mac <MAC> --ez serve true`.
+- **Versões fixadas no projeto Android:** Gradle 8.14.3 (wrapper), Android Gradle Plugin 8.13.2, Kotlin 2.2.21, `jni` 0.22.4, `axum` 0.8.9. A tela de teste não usa bibliotecas AndroidX.
+- **Achados técnicos da Tarefa 3, para as Tarefas 5, 6 e 8:**
+  - A biblioteca `jni` 0.22 mudou a API: as funções nativas recebem `EnvUnowned` e usam `with_env(...).resolve::<ThrowRuntimeExAndDefault>()`; `jboolean` é `bool`. O plano foi escrito pensando na API antiga; seguir o modelo de `crates/remdesk-agent-jni/src/lib.rs`.
+  - No Android, escutar em `[::]:8765` atende IPv4 e IPv6 de uma vez, e abrir `0.0.0.0:8765` junto falharia. O servidor tenta `[::]` e só cai para `0.0.0.0` se der erro. Conexões IPv4 chegam como `::ffff:a.b.c.d`: **usar `IpAddr::to_canonical()` antes de aplicar o filtro de origem do Tailscale** (Tarefa 5/6).
+  - Para achar o IP do Wi-Fi no Kotlin, percorrer todas as redes e pegar a que tem transporte Wi-Fi; a "rede ativa" é a VPN do Tailscale.
 - **`adb` fica em** `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe` (não está no PATH).
 - **Design da fase 1 aprovado pelo dono em 2026-12-08:** `docs/superpowers/specs/2026-12-08-remdesk-fase1-ligar-remotamente-design.md`.
 - **Revisão independente concluída** sem perguntas pendentes. Cinco ajustes de uma segunda revisão já foram aplicados ao documento: filtro de origem para IPv4 e IPv6 do Tailscale; sonda por ping tratada como risco não testado (R7 e R8); bloqueio de tela do S22 como decisão do dono; testes que desligam o desktop marcados como feitos pelo dono; fase 1 declarada sem alerta.
@@ -56,13 +66,13 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 
 ## Próximos passos
 
-1. Continuar o plano na primeira tarefa pendente da lista acima, no ramo `fase1-ligar`.
-2. Antes da Tarefa 3: resultado do Portão A, autorização do dono para instalar NDK, alvo Android do Rust e `cargo-ndk`, e S22 no cabo.
+1. Receber do dono o resultado do botão "Enviar pacote" (desktop suspenso e desktop desligado) e registrar R4 na Tarefa 3; fechar a Tarefa 3.
+2. Seguir para a Tarefa 4 em diante, no ramo `fase1-ligar`, uma tarefa por vez.
 
 ### Pendências do dono
 
 - **BIOS:** ajustada pelo dono em 2026-12-08 (opção de ligar pela rede ativada). Falta o resultado do teste abaixo.
-- **Teste barato (Portão A, item A1):** com um app pronto de Wake-on-LAN no S22, no Wi-Fi de casa e com o Tailscale conectado, usando o MAC `58-11-22-4B-38-6C`, tentar ligar o desktop a partir de suspenso e a partir de desligado. **Este teste trava a construção.** O ping (item A2) já foi feito pelo agente e passou.
+- **Teste que trava a construção (passo 9 da Tarefa 3):** no S22, abrir o app "RemDesk (teste)", conferir o MAC `58:11:22:4B:38:6C` no campo e, com o Tailscale conectado: (1) suspender o desktop e tocar "Enviar pacote"; (2) desligar o desktop de verdade e tocar "Enviar pacote". Contar se ligou nos dois casos. O MAC e o IP ficam guardados só no aparelho, não no código.
 - **Tailscale, conferido em 2026-12-08 com `tailscale status` neste desktop:** o desktop (`desktop-air`, `100.111.150.85`) e o S22 (`galaxy-s22`, `100.69.211.78`) estão na mesma rede e se falam (ping pelo Tailscale respondeu, com caminho direto pela rede de casa). O MagicDNS está ligado, então o endereço do agente será `http://galaxy-s22:8765`. A chave do S22 já está sem expiração. O S25 Ultra entrou na rede em seguida (`s25-ultra-de-alexandre`, `100.99.115.48`): **os três aparelhos estão na mesma rede do Tailscale.**
 - **Dúvida do dono já esclarecida (2026-12-09):** o S22 serve só para ligar o desktop. Ele precisa do Tailscale porque é ele quem recebe o comando vindo de fora e é nele que mora a página com o botão "Ligar". O cabo USB é só para instalar o app durante o desenvolvimento. Na fase 2, a tela vai direto entre o aparelho que controla e o desktop, sem passar pelo S22.
 - **S22 pronto do lado do Tailscale (conferido pelo `adb` em 2026-12-09):** VPN sempre ativada ligada para o Tailscale, "Bloquear conexões sem VPN" desligado, app fora da economia de bateria, bloqueio de tela removido.
