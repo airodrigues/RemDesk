@@ -79,6 +79,9 @@ class AgentService : Service() {
     /** A configuração com que o núcleo está rodando; nulo se ele não está. */
     private var applied: String? = null
 
+    /** A lista de máquinas que a tela guarda. Lida na thread `worker`. */
+    private lateinit var store: ConfigStore
+
     private lateinit var connectivity: ConnectivityManager
     private var wifiLock: WifiManager.WifiLock? = null
     private var cpuLock: PowerManager.WakeLock? = null
@@ -107,6 +110,7 @@ class AgentService : Service() {
         )
         showInForeground()
 
+        store = ConfigStore(filesDir)
         connectivity = getSystemService(ConnectivityManager::class.java)
         keepCpuAwake()
         keepWifiAwake()
@@ -119,12 +123,13 @@ class AgentService : Service() {
     }
 
     /**
-     * Chamado a cada pedido de início (o botão da tela, o aparelho ligando, o
-     * Android recriando o serviço). Inicia o núcleo se ele não está rodando;
-     * é também o jeito de tentar de novo depois de um erro.
+     * Chamado a cada pedido de início (a tela aparecendo, a lista de máquinas
+     * mudando, o aparelho ligando, o Android recriando o serviço). Inicia o
+     * núcleo se ele não está rodando, o que é também o jeito de tentar de
+     * novo depois de um erro, e o reinicia se a lista de máquinas mudou.
      */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        onWorker { if (applied == null) apply() }
+        onWorker { apply() }
         return START_STICKY
     }
 
@@ -224,7 +229,7 @@ class AgentService : Service() {
     }
 
     /**
-     * Põe o núcleo para rodar com a rede de agora.
+     * Põe o núcleo para rodar com a rede e a lista de máquinas de agora.
      *
      * O Android avisa várias vezes ao conectar e em mudanças que não importam;
      * se a configuração resultante é a mesma que já está rodando, não faz
@@ -232,8 +237,8 @@ class AgentService : Service() {
      */
     private fun apply() {
         val wifi = currentWifi()
-        // A lista de máquinas vem do ConfigStore na Tarefa 9.
-        val config = agentConfigJson(PORT, wifi, "[]")
+        val machines = store.load()
+        val config = agentConfigJson(PORT, wifi, machinesJson(machines))
         if (config == applied) return
         val error = try {
             NativeAgent.start(config)
@@ -241,7 +246,7 @@ class AgentService : Service() {
             e.toString()
         }
         if (error.isEmpty()) {
-            Log.i(TAG, "núcleo iniciado; Wi-Fi: ${wifi ?: "não há"}")
+            Log.i(TAG, "núcleo iniciado; Wi-Fi: ${wifi ?: "não há"}; máquinas: ${machines.size}")
             applied = config
             state = State.Active(wifi != null)
         } else {

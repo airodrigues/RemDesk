@@ -734,7 +734,7 @@ Ao salvar qualquer mudança, o serviço reinicia o núcleo com a lista nova. Na 
 
 `newId`: nome em minúsculas, sem acentos, com tudo que não for `a-z0-9` trocado por `-`, sem `-` repetido nem nas pontas; vazio vira `maquina`; se já existir, acrescenta `-2`, `-3`…
 
-- [ ] **Step 1: Escrever os testes que falham:**
+- [x] **Step 1: Escrever os testes que falham:**
 
   ```kotlin
   // MachineFormTest.kt
@@ -772,11 +772,12 @@ Ao salvar qualquer mudança, o serviço reinicia o núcleo com a lista nova. Na 
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.** `android\gradlew.bat -p android testDebugUnitTest`
-- [ ] **Step 3: Implementar** `ConfigStore`, `MachineForm` e `TailscaleAddr`.
-- [ ] **Step 4: Rodar e ver passar.**
-- [ ] **Step 5: Implementar a tela** e ligar o `AgentService` ao `ConfigStore`.
+- [x] **Step 2: Rodar e ver falhar.** `android\gradlew.bat -p android testDebugUnitTest`
+- [x] **Step 3: Implementar** `ConfigStore`, `MachineForm` e `TailscaleAddr`.
+- [x] **Step 4: Rodar e ver passar.**
+- [x] **Step 5: Implementar a tela** e ligar o `AgentService` ao `ConfigStore`.
 - [ ] **Step 6: Conferir no aparelho.** `installDebug`. Adicionar o desktop pela tela (o dono informa MAC e IP, ou digita ele mesmo). Conferir: MAC errado mostra a mensagem; a máquina aparece como "ligado"; a página pelo Tailscale mostra o mesmo cartão; "Testar ligar" com o desktop ligado não muda o estado; excluir pede confirmação.
+  - *Em 2026-12-09 o agente conferiu pelo `adb`, com uma máquina fictícia (`AA:BB:CC:DD:EE:FF`, `192.0.2.10`, já apagada): as três mensagens de erro, adicionar, editar, "Testar ligar", o mesmo cartão na página e excluir com confirmação. Falta a parte do dono: cadastrar o desktop de verdade e vê-lo como "ligado", conceder a dispensa de bateria e o teste sem Wi-Fi (ver `AGENTS.md`).*
 - [ ] **Step 7: Commit.** `git add -A && git commit -m "feat: tela do app e lista de maquinas"`
 
 ---
