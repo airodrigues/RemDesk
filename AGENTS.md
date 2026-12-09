@@ -33,10 +33,13 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 
 ## Estado atual (atualizado em 2026-12-08)
 
-- **Nenhum código foi escrito.** A pasta contém só documentação.
-- **Repositório git criado**, ramo `main`, sem remoto. O código da fase 1 será feito no ramo `fase1-ligar`.
-- **Nada foi instalado** por causa do projeto.
-- **Plano de implementação da fase 1 escrito:** `docs/superpowers/plans/2026-12-08-remdesk-fase1-ligar-remotamente.md`. Aguardando o dono ler e confirmar. São 10 tarefas, com caixas de marcação; marcar cada passo concluído no próprio arquivo.
+- **Execução do plano em andamento**, no ramo `fase1-ligar` (o `main` só tem documentação). Repositório sem remoto.
+- **Progresso das tarefas do plano** (`docs/superpowers/plans/2026-12-08-remdesk-fase1-ligar-remotamente.md`, confirmado pelo dono em 2026-12-08):
+  - Tarefa 1 (MacAddr e pacote mágico): **concluída**, 8 testes passando.
+  - Tarefas 2 a 10: pendentes.
+- **Como conferir:** `cargo test --workspace` na raiz.
+- **Nada foi instalado no sistema** por causa do projeto; só bibliotecas Rust baixadas pelo Cargo.
+- **Licença do código: não definida.** O dono ainda não escolheu; não declarar licença nos `Cargo.toml` sem perguntar.
 - **Como executar o plano em qualquer agente:** seguir as tarefas na ordem, um passo por vez, escrevendo o teste antes do código e marcando as caixas no arquivo. As menções a "superpowers" no cabeçalho e no último passo do plano são habilidades do Claude Code; em outro agente, ignorá-las e, no fim, perguntar ao dono como juntar o ramo ao `main`.
 - **Execução:** nativa (o próprio agente implementa, tarefa por tarefa), por regra do dono. As Tarefas 1 e 2 não dependem do aparelho; da Tarefa 3 em diante é preciso o "Portão A" do plano respondido (teste de ligar pela rede e ping, feitos pelo dono) e o S22 conectado por USB.
 - **O S22 não aparecia no `adb devices`** em 2026-12-08: precisa ser conectado por cabo e ter a depuração autorizada.
@@ -48,9 +51,8 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 
 ## Próximos passos
 
-1. Obter do dono a confirmação de que o plano de implementação reflete o que ele quer.
-2. Executar o plano a partir da Tarefa 1 (núcleo em Rust, testável no PC), no ramo `fase1-ligar`.
-3. Antes da Tarefa 3: resultado do Portão A, autorização do dono para instalar NDK, alvo Android do Rust e `cargo-ndk`, e S22 no cabo.
+1. Continuar o plano na primeira tarefa pendente da lista acima, no ramo `fase1-ligar`.
+2. Antes da Tarefa 3: resultado do Portão A, autorização do dono para instalar NDK, alvo Android do Rust e `cargo-ndk`, e S22 no cabo.
 
 ### Pendências do dono
 
