@@ -114,9 +114,9 @@ Não há código aqui. As Tarefas 1 e 2 podem ser feitas antes; **a Tarefa 3 em 
   pub async fn send_magic_packet(mac: MacAddr, route: &WolRoute) -> io::Result<()>;
   ```
 
-- [ ] **Step 1: Criar o ramo e o esqueleto.** `git switch -c fase1-ligar`. Espaço de trabalho com `members = ["crates/*"]`, `resolver = "2"`. `.gitignore` com `target/`, `android/.gradle/`, `android/build/`, `android/app/build/`, `android/local.properties`, `android/app/src/main/jniLibs/`.
+- [x] **Step 1: Criar o ramo e o esqueleto.** `git switch -c fase1-ligar`. Espaço de trabalho com `members = ["crates/*"]`, `resolver = "2"`. `.gitignore` com `target/`, `android/.gradle/`, `android/build/`, `android/app/build/`, `android/local.properties`, `android/app/src/main/jniLibs/`.
 
-- [ ] **Step 2: Escrever os testes que falham** em `mac.rs` e `wol.rs`:
+- [x] **Step 2: Escrever os testes que falham** em `mac.rs` e `wol.rs`:
 
   ```rust
   // mac.rs
@@ -166,13 +166,13 @@ Não há código aqui. As Tarefas 1 e 2 podem ser feitas antes; **a Tarefa 3 em 
   }
   ```
 
-- [ ] **Step 3: Rodar e ver falhar.** `cargo test -p remdesk-agent` → falha de compilação por símbolos ausentes.
+- [x] **Step 3: Rodar e ver falhar.** `cargo test -p remdesk-agent` → falha de compilação por símbolos ausentes.
 
-- [ ] **Step 4: Implementar** `mac.rs` e `wol.rs`. `send_rounds` cria um soquete UDP ligado a `bind_ip:0` (ou `0.0.0.0:0`), ativa `SO_BROADCAST` e envia cada rodada a todos os alvos. `send_magic_packet` chama `send_rounds` com `3` rodadas e `100` ms.
+- [x] **Step 4: Implementar** `mac.rs` e `wol.rs`. `send_rounds` cria um soquete UDP ligado a `bind_ip:0` (ou `0.0.0.0:0`), ativa `SO_BROADCAST` e envia cada rodada a todos os alvos. `send_magic_packet` chama `send_rounds` com `3` rodadas e `100` ms.
 
-- [ ] **Step 5: Rodar e ver passar.** `cargo test -p remdesk-agent` → 8 testes passam.
+- [x] **Step 5: Rodar e ver passar.** `cargo test -p remdesk-agent` → 8 testes passam.
 
-- [ ] **Step 6: Commit.** `git add -A && git commit -m "feat: MacAddr e pacote magico"`
+- [x] **Step 6: Commit.** `git add -A && git commit -m "feat: MacAddr e pacote magico"`
 
 ---
 
@@ -193,7 +193,7 @@ Não há código aqui. As Tarefas 1 e 2 podem ser feitas antes; **a Tarefa 3 em 
   pub fn ping_succeeded(flavor: PingFlavor, exit_ok: bool, stdout: &str) -> bool;
   ```
 
-- [ ] **Step 1: Escrever os testes que falham:**
+- [x] **Step 1: Escrever os testes que falham:**
 
   ```rust
   #[test] fn comando_por_sistema() {
@@ -220,13 +220,13 @@ Não há código aqui. As Tarefas 1 e 2 podem ser feitas antes; **a Tarefa 3 em 
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent probe`
+- [x] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent probe`
 
-- [ ] **Step 3: Implementar.** `PingProbe::is_up` executa o comando com `tokio::process::Command`, sem janela, com limite total de 3 s (`tokio::time::timeout`); qualquer erro ao executar conta como "não respondeu". O sabor é escolhido por `cfg!(target_os = ...)`. Argumentos do Android: `-c 1 -W 1 <ip>`.
+- [x] **Step 3: Implementar.** `PingProbe::is_up` executa o comando com `tokio::process::Command`, sem janela, com limite total de 3 s (`tokio::time::timeout`); qualquer erro ao executar conta como "não respondeu". O sabor é escolhido por `cfg!(target_os = ...)`. Argumentos do Android: `-c 1 -W 1 <ip>`.
 
-- [ ] **Step 4: Rodar e ver passar.** `cargo test -p remdesk-agent` → tudo verde.
+- [x] **Step 4: Rodar e ver passar.** `cargo test -p remdesk-agent` → tudo verde.
 
-- [ ] **Step 5: Commit.** `git commit -am "feat: sonda por ping"`
+- [x] **Step 5: Commit.** `git commit -am "feat: sonda por ping"`
 
 **Nota (se A2 ou R8 falharem):** acrescentar `pub struct TcpProbe { pub port: u16 }`, que considera "respondeu" tanto conexão aceita quanto recusada dentro de 1 s, e usá-la no lugar de `PingProbe`. Avisar o dono antes, porque isso depende de o firewall do Windows não descartar a tentativa em silêncio.
 

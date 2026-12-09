@@ -35,8 +35,10 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 
 - **Execução do plano em andamento**, no ramo `fase1-ligar` (o `main` só tem documentação). Repositório sem remoto.
 - **Progresso das tarefas do plano** (`docs/superpowers/plans/2026-12-08-remdesk-fase1-ligar-remotamente.md`, confirmado pelo dono em 2026-12-08):
-  - Tarefa 1 (MacAddr e pacote mágico): **concluída**, 8 testes passando.
-  - Tarefas 2 a 10: pendentes.
+  - Tarefa 1 (MacAddr e pacote mágico): **concluída**.
+  - Tarefa 2 (sonda por ping): **concluída**. O núcleo tem 13 testes passando.
+  - **Portão A: aguardando o dono.** Sem ele a Tarefa 3 não começa.
+  - Tarefas 3 a 10: pendentes. As Tarefas 4 a 7 são só Rust e não precisam do celular, mas o plano manda tirar os riscos no aparelho (Tarefa 3) antes; só pular essa ordem com o aval do dono.
 - **Como conferir:** `cargo test --workspace` na raiz.
 - **Nada foi instalado no sistema** por causa do projeto; só bibliotecas Rust baixadas pelo Cargo.
 - **Licença do código: não definida.** O dono ainda não escolheu; não declarar licença nos `Cargo.toml` sem perguntar.
