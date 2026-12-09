@@ -60,8 +60,8 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 
 - **BIOS:** ajustada pelo dono em 2026-12-08 (opção de ligar pela rede ativada). Falta o resultado do teste abaixo.
 - **Teste barato:** com um app pronto de Wake-on-LAN no S22, no Wi-Fi de casa, usando o MAC `58-11-22-4B-38-6C`, tentar ligar o desktop a partir de suspenso e a partir de desligado. Aproveitar para fazer ping do S22 para `192.168.31.200`. **Este teste trava a construção** (não trava a aprovação do design).
-- **Tailscale:** instalado no S22, no S25 Ultra e neste desktop (versão 1.106.4). **No desktop o serviço roda mas estava deslogado** ("Logged out") em 2026-12-08: falta o dono entrar com a mesma conta dos celulares. Conferir com `tailscale status`, que deve listar os três aparelhos.
-- **Tailscale, ajustes a fazer pelo dono:** mesma conta nos três; no painel web, desativar a expiração de chave do S22 (senão ele é deslogado sozinho depois de alguns meses) e dar a ele um nome curto como `s22`; no S22, VPN sempre ativada, **sem** marcar "Bloquear conexões sem VPN" (isso cortaria o acesso à rede de casa e impediria o pacote de ligar), e bateria do app em "Não restrito".
+- **Tailscale, conferido em 2026-12-08 com `tailscale status` neste desktop:** o desktop (`desktop-air`, `100.111.150.85`) e o S22 (`galaxy-s22`, `100.69.211.78`) estão na mesma rede e se falam (ping pelo Tailscale respondeu, com caminho direto pela rede de casa). O MagicDNS está ligado, então o endereço do agente será `http://galaxy-s22:8765`. A chave do S22 já está sem expiração. **O S25 Ultra não aparece na rede:** falta o dono entrar nele com a mesma conta.
+- **Tailscale, ainda a conferir pelo dono no S22:** VPN sempre ativada, **sem** marcar "Bloquear conexões sem VPN" (isso cortaria o acesso à rede de casa e impediria o pacote de ligar), e bateria do app em "Não restrito". Para a fase 2, desativar também a expiração da chave do desktop (hoje expira em 2027-06-07).
 - **S22:** proteção de bateria já configurada para carregar no máximo até 80% (feito pelo dono em 2026-12-08). Faltam: os ajustes do Tailscale acima, remover o bloqueio de tela (o dono já decidiu remover; orientado em 2026-12-08), tempo limite de tela curto com Always On Display desligado, e conectar o aparelho por USB com a depuração autorizada.
 - **Testes que desligam o desktop** (seção 12 do design) são feitos pelo dono, porque o desktop é a máquina onde o agente de IA trabalha.
 - **Roteador:** reservar o IP `192.168.31.200` para o desktop.
@@ -111,7 +111,7 @@ As demais propostas do agente, aprovadas pelo dono junto com o design, estão na
 ### Aparelhos do dono
 
 - **Controle:** Galaxy S25 Ultra (Android 17, Tailscale instalado) e computadores.
-- **Fica em casa:** Galaxy S22, com depuração USB e Tailscale instalado. Em 2026-12-08 estava no **Android 15 com One UI 7.0**, com as atualizações pausadas pelo dono; pode subir de versão depois. Conferir a versão no aparelho antes de fixar as regras de serviço em segundo plano.
+- **Fica em casa:** Galaxy S22, com depuração USB e Tailscale instalado. No Wi-Fi de casa tinha o IP `192.168.31.245` em 2026-12-08, na mesma rede do desktop. Em 2026-12-08 estava no **Android 15 com One UI 7.0**, com as atualizações pausadas pelo dono; pode subir de versão depois. Conferir a versão no aparelho antes de fixar as regras de serviço em segundo plano.
 - **Outros antigos disponíveis:** Galaxy S10+, S20 FE e S23 Ultra (tela com defeito).
 
 ### Custos e limites conferidos na documentação (2026-12-08)
