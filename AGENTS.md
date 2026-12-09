@@ -37,6 +37,7 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 - **Repositório git criado**, ramo `main`, sem remoto. O código da fase 1 será feito no ramo `fase1-ligar`.
 - **Nada foi instalado** por causa do projeto.
 - **Plano de implementação da fase 1 escrito:** `docs/superpowers/plans/2026-12-08-remdesk-fase1-ligar-remotamente.md`. Aguardando o dono ler e confirmar. São 10 tarefas, com caixas de marcação; marcar cada passo concluído no próprio arquivo.
+- **Como executar o plano em qualquer agente:** seguir as tarefas na ordem, um passo por vez, escrevendo o teste antes do código e marcando as caixas no arquivo. As menções a "superpowers" no cabeçalho e no último passo do plano são habilidades do Claude Code; em outro agente, ignorá-las e, no fim, perguntar ao dono como juntar o ramo ao `main`.
 - **Execução:** nativa (o próprio agente implementa, tarefa por tarefa), por regra do dono. As Tarefas 1 e 2 não dependem do aparelho; da Tarefa 3 em diante é preciso o "Portão A" do plano respondido (teste de ligar pela rede e ping, feitos pelo dono) e o S22 conectado por USB.
 - **O S22 não aparecia no `adb devices`** em 2026-12-08: precisa ser conectado por cabo e ter a depuração autorizada.
 - **Design da fase 1 aprovado pelo dono em 2026-12-08:** `docs/superpowers/specs/2026-12-08-remdesk-fase1-ligar-remotamente-design.md`.
@@ -56,7 +57,7 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 - **BIOS:** em Advanced → APM Configuration, deixar *Power On By PCI-E* em Enabled e *ErP Ready* em Disabled. Os nomes podem variar conforme a versão da BIOS. Em 2026-12-08 o dono disse que já achou onde ativar; falta ele confirmar que ativou e o resultado do teste abaixo.
 - **Teste barato:** com um app pronto de Wake-on-LAN no S22, no Wi-Fi de casa, usando o MAC `58-11-22-4B-38-6C`, tentar ligar o desktop a partir de suspenso e a partir de desligado. Aproveitar para fazer ping do S22 para `192.168.31.200`. **Este teste trava a construção** (não trava a aprovação do design).
 - **Tailscale:** já instalado no S22 e no S25 Ultra (informado pelo dono em 2026-12-08). Falta instalar nos computadores de onde ele vai controlar; não está instalado no desktop.
-- **S22:** proteção de bateria já configurada para carregar no máximo até 80% (feito pelo dono em 2026-12-08). Faltam: VPN sempre ligada para o Tailscale e remover o bloqueio de tela (o dono já decidiu remover).
+- **S22:** proteção de bateria já configurada para carregar no máximo até 80% (feito pelo dono em 2026-12-08). Faltam: VPN sempre ligada para o Tailscale, remover o bloqueio de tela (o dono já decidiu remover), tirar o app do Tailscale da economia de bateria ("Não restrito") e conectar o aparelho por USB com a depuração autorizada.
 - **Testes que desligam o desktop** (seção 12 do design) são feitos pelo dono, porque o desktop é a máquina onde o agente de IA trabalha.
 - **Roteador:** reservar o IP `192.168.31.200` para o desktop.
 

@@ -271,7 +271,7 @@ Código provisório, marcado como tal, substituído nas Tarefas 8 e 9. O objetiv
 
 - [ ] **Step 8: Validar R8.** Tocar "Ping" com o IP do desktop (ligado): deve dizer que respondeu. Com `192.0.2.1`: deve dizer que não respondeu.
 
-- [ ] **Step 9: Validar R4 (com o dono).** Com o Tailscale conectado no S22, o dono suspende o desktop e toca "Enviar pacote". Passa se o desktop acorda.
+- [ ] **Step 9: Validar R4 (com o dono).** Com o Tailscale conectado no S22, o dono suspende o desktop e toca "Enviar pacote". Passa se o desktop acorda. **Se não acordar** e o app pronto do Portão A acordava: o pacote está saindo pela VPN. Trocar a forma de amarrar o soquete: em vez de ligá-lo ao IP do Wi-Fi, a casca Kotlin passa o identificador da rede Wi-Fi (`Network.getNetworkHandle()`) e o núcleo amarra o soquete a essa rede com `android_setsocknetwork` do NDK. Repetir o teste. Se mudar, ajustar `WolRoute` e as Tarefas 6 e 8 para carregar esse identificador.
 
 - [ ] **Step 10: Registrar e commitar.** Anotar os três resultados na tabela de riscos do `AGENTS.md`. `git add -A && git commit -m "spike: esqueleto Android valida R3, R4 e R8"`
 
@@ -500,8 +500,15 @@ Regras:
   }
   // http.rs
   pub fn router(agent: Agent) -> axum::Router;                  // exige ConnectInfo<SocketAddr>
-  pub async fn serve(agent: Agent, shutdown: impl Future<Output = ()> + Send + 'static) -> io::Result<()>;
+  pub struct Listeners { /* IPv4 obrigatório, IPv6 opcional */ }
+  /// Abre as portas. Erro aqui significa que nada está escutando.
+  pub async fn bind(port: u16) -> io::Result<Listeners>;
+  /// Serve até `shutdown` completar. Só é chamada com as portas já abertas.
+  pub async fn serve(agent: Agent, listeners: Listeners,
+                     shutdown: impl Future<Output = ()> + Send + 'static) -> io::Result<()>;
   ```
+
+`bind` e `serve` são separadas de propósito: quem inicia o núcleo (Tarefas 7 e 8) precisa saber que a porta abriu, ou receber o erro, antes de considerar o agente no ar.
 
 Regras HTTP:
 
@@ -515,7 +522,9 @@ Regras HTTP:
 | `POST …/wake`, tudo certo | `202`, `MachineStatus` atualizado |
 | Qualquer resposta | cabeçalho `Cache-Control: no-store` |
 
-`Agent::wake` consulta `on_wake_requested` e a chamada ao `Waker` sob a mesma trava por máquina, para que dois pedidos simultâneos resultem em um envio só. Se o envio falhar, o estado anterior é restaurado. `serve` escuta em `0.0.0.0:<porta>` e em `[::]:<porta>` (só IPv6); falha ao abrir o IPv6 é registrada e ignorada, falha no IPv4 é devolvida como erro.
+`Agent::wake` consulta `on_wake_requested` e a chamada ao `Waker` sob a mesma trava por máquina, para que dois pedidos simultâneos resultem em um envio só. Se o envio falhar, o estado anterior é restaurado. `bind` abre `0.0.0.0:<porta>` e `[::]:<porta>` (só IPv6); falha ao abrir o IPv6 é registrada e ignorada, falha no IPv4 é devolvida como erro.
+
+**Uma sonda perdida não derruba o estado "ligado".** Um único ping sem resposta é comum em Wi-Fi. O `Agent` só repassa "não respondeu" ao `MachineState` de uma máquina `On` depois de `2` sondas seguidas sem resposta. Para os outros estados, cada sonda vale.
 
 - [ ] **Step 1: Escrever os testes que falham.** Dublês: `FakeProbe` (resposta ajustável por IP) e `CountingWaker` (conta chamadas; pode ser mandado falhar). Os pedidos HTTP usam `tower::ServiceExt::oneshot` com a extensão `ConnectInfo` preenchida à mão.
 
@@ -529,7 +538,11 @@ Regras HTTP:
   #[tokio::test] async fn falha_no_envio_nao_vira_ligando() {
       /* waker falha → Err(SendFailed(_)), status().machines[0].state != Waking, last_wake None */
   }
-  #[tokio::test] async fn sonda_atualiza_o_estado() { /* probe up → probe_once → On; down → Off */ }
+  #[tokio::test] async fn sonda_atualiza_o_estado() { /* Unknown: probe up → probe_once → On; Unknown: probe down → probe_once → Off */ }
+  #[tokio::test] async fn ligado_so_cai_apos_duas_sondas_perdidas() {
+      /* On; probe down; probe_once → ainda On; probe_once → Off.
+         On; down, probe_once; up, probe_once; down, probe_once → ainda On (a contagem zera ao responder) */
+  }
   #[tokio::test] async fn intervalo_muda_enquanto_liga() {
       /* probe_interval()==5 s; após wake ==2 s */
   }
@@ -544,6 +557,13 @@ Regras HTTP:
   #[tokio::test] async fn post_certo_e_202_e_estado_waking() { /* corpo.state == "waking", count 1 */ }
   #[tokio::test] async fn post_id_desconhecido_e_404() {}
   #[tokio::test] async fn post_com_envio_falhando_e_500() { /* corpo.error começa com "não foi possível enviar o pacote" */ }
+  #[tokio::test] async fn bind_em_porta_ocupada_devolve_erro() {
+      /* ocupar uma porta em 0.0.0.0 com TcpListener; bind(porta) → Err */
+  }
+  #[tokio::test] async fn bind_e_serve_atendem_de_verdade() {
+      /* bind(porta livre); serve em uma tarefa com allow_loopback; GET http://127.0.0.1:porta/api/status → 200;
+         disparar o shutdown; a tarefa termina */
+  }
   ```
 
 - [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent`
@@ -596,7 +616,7 @@ O `POST` leva o cabeçalho `X-RemDesk: 1`.
 
 - [ ] **Step 2: Rodar e ver falhar.**
 - [ ] **Step 3: Escrever `index.html` e a rota.**
-- [ ] **Step 4: Escrever o programa de PC.** Lê o arquivo de configuração, monta `Agent` com `PingProbe` e `UdpWaker`, chama `spawn_probe_loop` e `serve`, e encerra com Ctrl+C. Erros de configuração saem em português e com código de saída 1.
+- [ ] **Step 4: Escrever o programa de PC.** Lê o arquivo de configuração, monta `Agent` com `PingProbe` e `UdpWaker`, chama `bind`, `spawn_probe_loop` e `serve`, e encerra com Ctrl+C. Erros de configuração saem em português e com código de saída 1.
 - [ ] **Step 5: Rodar os testes.** `cargo test --workspace` → tudo verde.
 - [ ] **Step 6: Conferir à mão no PC.** Criar no diretório temporário da sessão um `teste.json` com `"allow_loopback": true`, `"broadcast": "127.255.255.255"` e uma máquina de IP `127.0.0.1`. Rodar `cargo run -p remdesk-agent-cli -- --config <caminho>` e abrir `http://127.0.0.1:8765/` no navegador: o cartão deve passar de "verificando…" para "ligado". Trocar o IP para `192.0.2.1`, reiniciar, tocar "Ligar": deve mostrar "ligando… n s" contando. Conferir também com a janela estreita (largura de celular).
 - [ ] **Step 7: Commit.** `git add -A && git commit -m "feat: pagina de controle e programa de PC"`
@@ -634,7 +654,9 @@ Comportamento do `AgentService`:
 - Serviço em primeiro plano do tipo `specialUse`. Antes de escrever o manifesto, **conferir na documentação atual do Android** as regras desse tipo para a versão que o S22 estiver rodando, inclusive se pode ser iniciado a partir de `BOOT_COMPLETED`; ajustar o tipo se a documentação mandar.
 - Notificação permanente. Texto quando ativo: `RemDesk ativo na porta 8765`. Quando o núcleo falha ao iniciar: `RemDesk parado: <erro>`.
 - Mantém o Wi-Fi acordado com `WifiManager.WifiLock` (escolher o modo pela documentação atual).
-- Registra um `NetworkCallback` para Wi-Fi. A cada mudança, monta o JSON com `bind_ip` e `broadcast` do Wi-Fi atual mais as máquinas do `ConfigStore` e chama `NativeAgent.start`. Sem Wi-Fi: `bind_ip` ausente e `broadcast` `255.255.255.255`.
+- Registra um `NetworkCallback` para Wi-Fi. A cada aviso, monta o JSON com `bind_ip` e `broadcast` do Wi-Fi atual mais as máquinas do `ConfigStore`. Sem Wi-Fi: `bind_ip` ausente e `broadcast` `255.255.255.255`.
+- **Só reinicia o núcleo quando o JSON mudou de fato.** O Android dispara esses avisos várias vezes ao conectar e em mudanças irrelevantes do enlace; cada reinício derrubaria um "ligando" em curso e zeraria o tempo no ar. O serviço guarda o último JSON aplicado e ignora avisos que produzem o mesmo texto.
+- **Reinícios são feitos um de cada vez,** em uma única thread de trabalho, nunca na thread principal. Assim um parar/iniciar rápido não encontra a própria porta ainda ocupada.
 - Guarda o último erro de `start` em um lugar que a tela consiga ler.
 - `BootReceiver` inicia o serviço em `BOOT_COMPLETED`.
 - Permissões a acrescentar: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `RECEIVE_BOOT_COMPLETED`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`.
@@ -654,6 +676,7 @@ Nesta tarefa o `ConfigStore` ainda não existe: o serviço usa uma lista vazia. 
       /* ocupar uma porta com TcpListener; start nessa porta → Err(msg) contendo o número da porta; !is_running() */
   }
   #[test] fn iniciar_de_novo_substitui_o_anterior() { /* start(A); start(B em outra porta) == Ok; só B responde */ }
+  #[test] fn reiniciar_na_mesma_porta_dez_vezes_nao_falha() { /* for 0..10 { start(cfg mesma porta) == Ok } */ }
   #[test] fn wake_parado_devolve_erro() { /* wake("pc") == Err(_) quando parado */ }
   ```
   ```kotlin
@@ -667,7 +690,7 @@ Nesta tarefa o `ConfigStore` ainda não existe: o serviço usa uma lista vazia. 
   ```
 
 - [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent-jni` e `android\gradlew.bat -p android testDebugUnitTest`.
-- [ ] **Step 3: Implementar `runner.rs`.** Guarda em um `Mutex<Option<…>>` global o runtime tokio, o `Agent` e o canal de encerramento. `start` só devolve `Ok` depois de o servidor IPv4 estar escutando.
+- [ ] **Step 3: Implementar `runner.rs`.** Guarda em um `Mutex<Option<…>>` global o runtime tokio, o `Agent` e o canal de encerramento. `start` chama `http::bind` e só devolve `Ok` depois de ela ter sucesso; só então dispara `serve`. `stop` espera `serve` terminar e as portas serem liberadas antes de voltar.
 - [ ] **Step 4: Trocar as funções JNI provisórias pelas definitivas** e apagar todo o código `spike*`.
 - [ ] **Step 5: Implementar `WifiNet.kt`, `AgentService.kt`, `BootReceiver.kt` e o manifesto.** `MainActivity` fica, por ora, só com um botão "Iniciar serviço" e uma linha de estado.
 - [ ] **Step 6: Rodar os testes.** `cargo test --workspace` e `testDebugUnitTest` → verdes.
@@ -767,16 +790,18 @@ Ao salvar qualquer mudança, o serviço reinicia o núcleo com a lista nova. Na 
 
 - [ ] **Step 2: Aceite 3 (quem está fora não entra).** Deste desktop, **pela rede local**: `curl.exe -i http://<IP do S22 no Wi-Fi>:8765/api/status` → `403`. E `curl.exe -i -X POST -H "X-RemDesk: 1" http://<IP do S22 no Wi-Fi>:8765/api/machines/<id>/wake` → `403`. Se o dono tiver instalado o Tailscale neste desktop, repetir o `GET` pelo IP Tailscale do S22 → `200`.
 
-- [ ] **Step 3: Aceite 4 (volta sozinho).** `adb reboot`, não tocar no aparelho. Em até 5 minutos a página volta a abrir por um aparelho no Tailscale. Se não voltar, investigar com `adb logcat` antes de seguir.
+- [ ] **Step 3: Aceite 4 (volta sozinho).** Pré-requisitos, a confirmar com o dono antes: bloqueio de tela do S22 removido; VPN sempre ligada ativada para o Tailscale; e os apps **RemDesk e Tailscale** fora da economia de bateria ("Não restrito" nas configurações de bateria de cada app). Então `adb reboot`, não tocar no aparelho. Em até 5 minutos a página volta a abrir por um aparelho no Tailscale. Se não voltar, investigar com `adb logcat` antes de seguir.
+
+- [ ] **Step 3b: Caminho do tempo esgotado (parte do aceite 5).** Sem desligar nada: adicionar no app uma máquina de teste com MAC `AA:BB:CC:DD:EE:FF` e um IP livre da rede de casa, tocar "Ligar" na página e conferir que ela conta "ligando… n s" e, aos 3 minutos, mostra "não ligou" com a dica. Excluir a máquina de teste depois.
 
 - [ ] **Step 4: Uma revisão independente do ramo inteiro** contra o design. É a única revisão por outro leitor nesta fase (regra do dono). Correções: aplicar aqui mesmo, com teste, sem nova rodada.
 
 - [ ] **Step 5: Entregar ao dono a lista do que só ele pode testar,** porque desliga o desktop:
   1. **Aceite 1:** desktop desligado pelo "Desligar"; S25 Ultra no 4G/5G com Tailscale; abrir a página, tocar "Ligar"; o desktop liga e a página mostra "ligado".
   2. **Aceite 2:** o mesmo, de um computador fora da rede de casa.
-  3. **Aceite 5:** tirar o cabo de rede do desktop desligado, tocar "Ligar"; em 3 minutos a página mostra "não ligou".
+  3. **Aceite 5:** tirar o cabo de rede do desktop desligado, tocar "Ligar"; em 3 minutos a página mostra "não ligou". (O caminho do tempo esgotado já foi conferido no passo 3b; este confirma com o desktop real.)
   4. **R6:** tirar o desktop da tomada, religar a tomada sem ligar o desktop, tocar "Ligar". Anotar se ligou.
-  5. **Aceite 6:** deixar o S22 sete dias na tomada e conferir que a página ainda abre.
+  5. **Aceite 6:** deixar o S22 sete dias na tomada e conferir que a página ainda abre. Antes de começar a contar, conferir que o Tailscale do S22 está fora da economia de bateria; se a página parar de abrir, verificar primeiro se o Tailscale ainda está conectado no S22.
 
 - [ ] **Step 6: Atualizar o `AGENTS.md`** com o estado final, o que o dono ainda precisa testar e como instalar o app de novo. Commit: `git commit -am "docs: fase 1 entregue para testes do dono"`.
 
