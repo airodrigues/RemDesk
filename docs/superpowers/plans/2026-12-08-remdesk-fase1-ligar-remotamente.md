@@ -663,7 +663,7 @@ Comportamento do `AgentService`:
 
 Nesta tarefa o `ConfigStore` ainda não existe: o serviço usa uma lista vazia. A Tarefa 9 liga os dois.
 
-- [ ] **Step 1: Escrever os testes que falham.**
+- [x] **Step 1: Escrever os testes que falham.**
 
   ```rust
   // runner.rs — os testes compartilham estado global: serializar com um Mutex de teste. Portas livres obtidas ligando em :0.
@@ -689,13 +689,13 @@ Nesta tarefa o `ConfigStore` ainda não existe: o serviço usa uma lista vazia. 
       broadcastOf(byteArrayOf(10, 0, 5, 7), 32))
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent-jni` e `android\gradlew.bat -p android testDebugUnitTest`.
-- [ ] **Step 3: Implementar `runner.rs`.** Guarda em um `Mutex<Option<…>>` global o runtime tokio, o `Agent` e o canal de encerramento. `start` chama `http::bind` e só devolve `Ok` depois de ela ter sucesso; só então dispara `serve`. `stop` espera `serve` terminar e as portas serem liberadas antes de voltar.
-- [ ] **Step 4: Trocar as funções JNI provisórias pelas definitivas** e apagar todo o código `spike*`.
-- [ ] **Step 5: Implementar `WifiNet.kt`, `AgentService.kt`, `BootReceiver.kt` e o manifesto.** `MainActivity` fica, por ora, só com um botão "Iniciar serviço" e uma linha de estado.
-- [ ] **Step 6: Rodar os testes.** `cargo test --workspace` e `testDebugUnitTest` → verdes.
-- [ ] **Step 7: Conferir no aparelho.** `installDebug`, iniciar o serviço e, de um aparelho no Tailscale, abrir `http://<IP Tailscale do S22>:8765/`: a página abre com "Nenhuma máquina configurada". Depois `adb shell am force-stop com.remdesk.agent`, abrir o app de novo e iniciar: volta a funcionar.
-- [ ] **Step 8: Commit.** `git add -A && git commit -m "feat: ponte JNI e servico Android"`
+- [x] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent-jni` e `android\gradlew.bat -p android testDebugUnitTest`.
+- [x] **Step 3: Implementar `runner.rs`.** Guarda em um `Mutex<Option<…>>` global o runtime tokio, o `Agent` e o canal de encerramento. `start` chama `http::bind` e só devolve `Ok` depois de ela ter sucesso; só então dispara `serve`. `stop` espera `serve` terminar e as portas serem liberadas antes de voltar.
+- [x] **Step 4: Trocar as funções JNI provisórias pelas definitivas** e apagar todo o código `spike*`.
+- [x] **Step 5: Implementar `WifiNet.kt`, `AgentService.kt`, `BootReceiver.kt` e o manifesto.** `MainActivity` fica, por ora, só com um botão "Iniciar serviço" e uma linha de estado.
+- [x] **Step 6: Rodar os testes.** `cargo test --workspace` e `testDebugUnitTest` → verdes.
+- [x] **Step 7: Conferir no aparelho.** `installDebug`, iniciar o serviço e, de um aparelho no Tailscale, abrir `http://<IP Tailscale do S22>:8765/`: a página abre com "Nenhuma máquina configurada". Depois `adb shell am force-stop com.remdesk.agent`, abrir o app de novo e iniciar: volta a funcionar.
+- [x] **Step 8: Commit.** `git add -A && git commit -m "feat: ponte JNI e servico Android"`
 
 ---
 

@@ -1,148 +1,86 @@
 package com.remdesk.agent
 
+import android.Manifest
 import android.app.Activity
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
-import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
-import java.net.Inet4Address
-import java.net.InetAddress
-import kotlin.concurrent.thread
 
 /**
- * PROVISÓRIO (Tarefa 3): tela de teste para validar no aparelho os riscos
- * R3, R4 e R8 do design. Substituída pela tela definitiva na Tarefa 9.
+ * PROVISÓRIO (Tarefa 8): só inicia o serviço e mostra o estado dele.
+ * A tela definitiva, com a lista de máquinas, vem na Tarefa 9.
  */
 class MainActivity : Activity() {
-    private lateinit var log: TextView
-    private lateinit var ipField: EditText
-    private lateinit var macField: EditText
+    private lateinit var status: TextView
+    private val handler = Handler(Looper.getMainLooper())
 
-    /** IP do aparelho no Wi-Fi e o endereço de difusão dessa rede. */
-    private data class WifiNet(val ip: String, val broadcast: String)
+    /** Relê o estado do serviço a cada segundo, enquanto a tela está à vista. */
+    private val refresh = object : Runnable {
+        override fun run() {
+            status.text = AgentService.state.label()
+            handler.postDelayed(this, 1000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = getPreferences(Context.MODE_PRIVATE)
-
-        ipField = EditText(this).apply {
-            hint = "IP da máquina (ex.: 192.0.2.10)"
-            setSingleLine()
-            setText(intent.getStringExtra("ip") ?: prefs.getString("ip", ""))
+        status = TextView(this).apply {
+            textSize = 20f
+            setTextIsSelectable(true)
+            setPadding(0, 0, 0, 48)
         }
-        macField = EditText(this).apply {
-            hint = "MAC da máquina (ex.: AA:BB:CC:DD:EE:FF)"
-            setSingleLine()
-            setText(intent.getStringExtra("mac") ?: prefs.getString("mac", ""))
+        val start = Button(this).apply {
+            text = "Iniciar serviço"
+            isAllCaps = false
+            textSize = 18f
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+            setOnClickListener { startService() }
         }
-        log = TextView(this).apply { setTextIsSelectable(true) }
-
-        val root = LinearLayout(this).apply {
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            fitsSystemWindows = true
-            setPadding(32, 32, 32, 32)
-            addView(button("Servir na 8765") { serve() })
-            addView(ipField)
-            addView(button("Ping") { ping() })
-            addView(macField)
-            addView(button("Enviar pacote") { wake() })
-            addView(
-                ScrollView(this@MainActivity).apply { addView(log) },
-                LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f),
-            )
+            setPadding(48, 48, 48, 48)
+            addView(status)
+            addView(start)
         }
-        setContentView(root, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        // A moldura de fora desconta as barras do sistema; por isso a margem
+        // fica no painel de dentro (as duas coisas no mesmo painel não convivem).
+        val root = FrameLayout(this).apply {
+            fitsSystemWindows = true
+            addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        setContentView(root, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        askForNotifications()
+    }
 
-        if (intent.getBooleanExtra("serve", false)) serve()
+    override fun onResume() {
+        super.onResume()
+        handler.post(refresh)
     }
 
     override fun onPause() {
         super.onPause()
-        getPreferences(Context.MODE_PRIVATE).edit()
-            .putString("ip", ipField.text.toString())
-            .putString("mac", macField.text.toString())
-            .apply()
+        handler.removeCallbacks(refresh)
     }
 
-    private fun button(label: String, action: () -> Unit) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
-        setOnClickListener { action() }
+    private fun startService() {
+        startForegroundService(Intent(this, AgentService::class.java))
     }
 
-    private fun say(line: String) = runOnUiThread { log.append(line + "\n") }
-
-    /** Roda fora da thread da tela, porque as chamadas ao núcleo esperam pela rede. */
-    private fun background(work: () -> String) = thread {
-        say(
-            try {
-                work()
-            } catch (e: Throwable) {
-                "ERRO: $e"
-            },
-        )
-    }
-
-    private fun serve() = background { "Servidor: " + NativeAgent.spikeServe(8765) }
-
-    private fun ping() {
-        val ip = ipField.text.toString().trim()
-        background {
-            if (NativeAgent.spikePing(ip)) "Ping para $ip: respondeu" else "Ping para $ip: NÃO respondeu"
+    /** Sem essa permissão o serviço funciona, mas a notificação dele não aparece. */
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(permission), 0)
         }
-    }
-
-    private fun wake() {
-        val mac = macField.text.toString().trim()
-        val wifi = wifiNet()
-        if (wifi == null) {
-            say("Enviar pacote: o aparelho não está no Wi-Fi")
-            return
-        }
-        background {
-            val error = NativeAgent.spikeWake(mac, wifi.ip, wifi.broadcast)
-            if (error.isEmpty()) {
-                "Pacote enviado para $mac, saindo por ${wifi.ip}, difusão ${wifi.broadcast}"
-            } else {
-                "Enviar pacote: $error"
-            }
-        }
-    }
-
-    /**
-     * Procura a rede Wi-Fi entre todas as redes do aparelho. Não usa a "rede
-     * ativa", porque com o Tailscale ligado a rede ativa é a VPN.
-     */
-    @Suppress("DEPRECATION")
-    private fun wifiNet(): WifiNet? {
-        val cm = getSystemService(ConnectivityManager::class.java)
-        for (network in cm.allNetworks) {
-            val caps = cm.getNetworkCapabilities(network) ?: continue
-            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-            val link = cm.getLinkProperties(network) ?: continue
-            for (address in link.linkAddresses) {
-                val ip = address.address as? Inet4Address ?: continue
-                return WifiNet(ip.hostAddress ?: continue, broadcastOf(ip, address.prefixLength))
-            }
-        }
-        return null
-    }
-
-    private fun broadcastOf(ip: Inet4Address, prefix: Int): String {
-        val bytes = ip.address
-        val asInt = bytes.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
-        val hostMask = if (prefix >= 32) 0 else (-1 ushr prefix)
-        val broadcast = asInt or hostMask
-        val out = ByteArray(4) { i -> (broadcast ushr (24 - 8 * i)).toByte() }
-        return InetAddress.getByAddress(out).hostAddress ?: ""
     }
 }

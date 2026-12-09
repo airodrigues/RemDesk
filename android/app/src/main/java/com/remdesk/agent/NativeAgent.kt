@@ -1,23 +1,33 @@
 package com.remdesk.agent
 
 /**
- * PROVISÓRIO (Tarefa 3): funções de teste do núcleo em Rust.
- * Substituído pela ponte definitiva na Tarefa 8.
+ * O núcleo do agente, escrito em Rust (`crates/remdesk-agent-jni`).
+ *
+ * As chamadas esperam pela rede e pelo fim do núcleo anterior: nunca fazê-las
+ * na thread da tela.
  */
 object NativeAgent {
     init {
         System.loadLibrary("remdesk_agent_jni")
     }
 
-    /** Devolve onde está escutando, ou um texto que começa com "ERRO:". */
+    /**
+     * Inicia o núcleo com a configuração em JSON; se já havia um rodando, ele
+     * é parado antes. Texto vazio significa sucesso; senão é a mensagem de
+     * erro, e nada fica rodando.
+     */
     @JvmStatic
-    external fun spikeServe(port: Int): String
+    external fun start(configJson: String): String
 
-    /** Texto vazio significa sucesso; senão é a mensagem de erro. */
+    /** Para o núcleo e só volta com a porta liberada. */
     @JvmStatic
-    external fun spikeWake(mac: String, bindIp: String, broadcast: String): String
+    external fun stop()
 
-    /** Verdadeiro se a máquina respondeu ao ping. */
+    /** O mesmo JSON de `GET /api/status`, ou texto vazio com o núcleo parado. */
     @JvmStatic
-    external fun spikePing(ip: String): Boolean
+    external fun statusJson(): String
+
+    /** Pede para ligar a máquina. Texto vazio significa que o pacote saiu. */
+    @JvmStatic
+    external fun wake(id: String): String
 }

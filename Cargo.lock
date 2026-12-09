@@ -372,9 +372,10 @@ dependencies = [
 name = "remdesk-agent-jni"
 version = "0.1.0"
 dependencies = [
- "axum",
+ "async-trait",
  "jni",
  "remdesk-agent",
+ "serde_json",
  "tokio",
 ]
 

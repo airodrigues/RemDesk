@@ -1,32 +1,14 @@
-//! Ponte JNI do agente RemDesk.
+//! Ponte JNI do agente RemDesk: as funções nativas que o app Android chama.
 //!
-//! PROVISÓRIO (Tarefa 3 do plano da fase 1): estas funções `spike*` existem só
-//! para validar no aparelho real os riscos R3, R4 e R8 do design. Elas são
-//! substituídas pela ponte definitiva na Tarefa 8.
+//! Cada função aqui só converte textos entre Java e Rust; o trabalho está em
+//! [`runner`], que não depende de JNI e é testado no PC. Os nomes e as
+//! assinaturas precisam bater com `NativeAgent.kt`.
 
-use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::OnceLock;
+pub mod runner;
 
-use axum::extract::ConnectInfo;
-use axum::routing::get;
-use axum::Router;
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint};
 use jni::{Env, EnvUnowned};
-use remdesk_agent::{send_magic_packet, MacAddr, PingProbe, Probe, WolRoute};
-use tokio::runtime::Runtime;
-
-fn runtime() -> &'static Runtime {
-    static RT: OnceLock<Runtime> = OnceLock::new();
-    RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("não foi possível criar o runtime")
-    })
-}
 
 type JniResult<T> = jni::errors::Result<T>;
 
@@ -43,96 +25,57 @@ fn reply<'local>(
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-async fn hello(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> String {
-    format!("RemDesk (teste). Você chegou de {}\n", peer.ip().to_canonical())
+/// Texto vazio quando deu certo; senão, a mensagem de erro.
+fn error_text(result: Result<(), String>) -> String {
+    result.err().unwrap_or_default()
 }
 
-/// Sobe um servidor mínimo. Tenta `[::]` (que no Android também atende IPv4) e,
-/// se não der, `0.0.0.0`.
-async fn serve(port: u16) -> Result<String, String> {
-    let listener = match tokio::net::TcpListener::bind(("::", port)).await {
-        Ok(l) => l,
-        Err(_) => tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
-            .await
-            .map_err(|e| format!("não foi possível abrir a porta {port}: {e}"))?,
-    };
-    let bound = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = Router::new().route("/", get(hello));
-    tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await;
-    });
-    Ok(format!("escutando em {bound}"))
-}
-
-/// Devolve a descrição de onde está escutando, ou `ERRO: ...`.
+/// Inicia o núcleo (parando o anterior, se houver). Devolve texto vazio se
+/// deu certo, ou a mensagem de erro.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_remdesk_agent_NativeAgent_spikeServe<'local>(
+pub extern "system" fn Java_com_remdesk_agent_NativeAgent_start<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    port: jint,
-) -> JString<'local> {
-    reply(env, |_| {
-        let result = match u16::try_from(port) {
-            Ok(port) => runtime().block_on(serve(port)),
-            Err(_) => Err(format!("porta inválida: {port}")),
-        };
-        Ok(result.unwrap_or_else(|e| format!("ERRO: {e}")))
-    })
-}
-
-fn wake(mac: &str, bind_ip: &str, broadcast: &str) -> Result<(), String> {
-    let mac: MacAddr = mac.parse().map_err(|e| format!("{e}"))?;
-    let bind_ip = match bind_ip.trim() {
-        "" => None,
-        ip => Some(
-            ip.parse::<Ipv4Addr>()
-                .map_err(|e| format!("IP local inválido: {e}"))?,
-        ),
-    };
-    let broadcast: Ipv4Addr = broadcast
-        .trim()
-        .parse()
-        .map_err(|e| format!("endereço de difusão inválido: {e}"))?;
-    let route = WolRoute { bind_ip, broadcast };
-    runtime()
-        .block_on(send_magic_packet(mac, &route))
-        .map_err(|e| format!("falha ao enviar: {e}"))
-}
-
-/// Envia o pacote mágico. Devolve texto vazio se deu certo, ou a mensagem de erro.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_remdesk_agent_NativeAgent_spikeWake<'local>(
-    env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    mac: JString<'local>,
-    bind_ip: JString<'local>,
-    broadcast: JString<'local>,
+    config_json: JString<'local>,
 ) -> JString<'local> {
     reply(env, |env| {
-        let mac = mac.try_to_string(env)?;
-        let bind_ip = bind_ip.try_to_string(env)?;
-        let broadcast = broadcast.try_to_string(env)?;
-        Ok(wake(&mac, &bind_ip, &broadcast).err().unwrap_or_default())
+        let config_json = config_json.try_to_string(env)?;
+        Ok(error_text(runner::start(&config_json)))
     })
 }
 
-/// Faz um ping. Devolve verdadeiro se a máquina respondeu.
+/// Para o núcleo e só volta com a porta liberada.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_remdesk_agent_NativeAgent_spikePing<'local>(
+pub extern "system" fn Java_com_remdesk_agent_NativeAgent_stop<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    ip: JString<'local>,
-) -> jboolean {
-    env.with_env(|env| -> JniResult<_> {
-        let ip = ip.try_to_string(env)?;
-        Ok(match ip.trim().parse::<Ipv4Addr>() {
-            Ok(ip) => runtime().block_on(PingProbe.is_up(ip)),
-            Err(_) => false,
-        })
+) {
+    env.with_env(|_| -> JniResult<_> {
+        runner::stop();
+        Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// O JSON de estado do agente, ou texto vazio com o núcleo parado.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_remdesk_agent_NativeAgent_statusJson<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> JString<'local> {
+    reply(env, |_| Ok(runner::status_json()))
+}
+
+/// Pede para ligar a máquina `id`. Devolve texto vazio se o pacote saiu, ou
+/// a mensagem de erro.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_remdesk_agent_NativeAgent_wake<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: JString<'local>,
+) -> JString<'local> {
+    reply(env, |env| {
+        let id = id.try_to_string(env)?;
+        Ok(error_text(runner::wake(&id)))
+    })
 }
