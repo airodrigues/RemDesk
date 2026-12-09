@@ -83,7 +83,7 @@ android/                           projeto Gradle
 
 Não há código aqui. As Tarefas 1 e 2 podem ser feitas antes; **a Tarefa 3 em diante só começa com este portão respondido**, porque se R1 ou R2 falharem o projeto para (design, seção 11).
 
-- [ ] **A1 (R1, R2, R4):** com a opção da BIOS ativada, o S22 no Wi-Fi de casa e **com o Tailscale conectado**, usar um app pronto de Wake-on-LAN (por exemplo, um app de ferramentas de rede) para ligar o desktop a partir de suspenso e depois a partir de desligado.
+- [x] **A1 (R1, R2, R4):** com a opção da BIOS ativada, o S22 no Wi-Fi de casa e **com o Tailscale conectado**, usar um app pronto de Wake-on-LAN (por exemplo, um app de ferramentas de rede) para ligar o desktop a partir de suspenso e depois a partir de desligado.
 - [x] **A2 (R7):** no mesmo app ou em outro, fazer ping do S22 para o IP do desktop com ele ligado. **Feito em 2026-12-09 pelo agente, pelo shell de depuração: 3 de 3 respostas.**
 - [ ] **A3:** registrar os resultados no `AGENTS.md`. Se A1 falhar: parar e tratar BIOS, cabo ou roteador com o dono. Se A2 falhar: a Tarefa 2 troca o ping por tentativa de conexão TCP (ver nota na Tarefa 2).
 
@@ -271,9 +271,9 @@ Código provisório, marcado como tal, substituído nas Tarefas 8 e 9. O objetiv
 
 - [x] **Step 8: Validar R8.** Tocar "Ping" com o IP do desktop (ligado): deve dizer que respondeu. Com `192.0.2.1`: deve dizer que não respondeu.
 
-- [ ] **Step 9: Validar R4 (com o dono).** Com o Tailscale conectado no S22, o dono suspende o desktop e toca "Enviar pacote". Passa se o desktop acorda. **Se não acordar** e o app pronto do Portão A acordava: o pacote está saindo pela VPN. Trocar a forma de amarrar o soquete: em vez de ligá-lo ao IP do Wi-Fi, a casca Kotlin passa o identificador da rede Wi-Fi (`Network.getNetworkHandle()`) e o núcleo amarra o soquete a essa rede com `android_setsocknetwork` do NDK. Repetir o teste. Se mudar, ajustar `WolRoute` e as Tarefas 6 e 8 para carregar esse identificador.
+- [x] **Step 9: Validar R4 (com o dono).** Com o Tailscale conectado no S22, o dono suspende o desktop e toca "Enviar pacote". Passa se o desktop acorda. **Passou em 2026-12-09 (teste do dono, suspenso e desligado); o `android_setsocknetwork` não foi necessário.** **Se não acordar** e o app pronto do Portão A acordava: o pacote está saindo pela VPN. Trocar a forma de amarrar o soquete: em vez de ligá-lo ao IP do Wi-Fi, a casca Kotlin passa o identificador da rede Wi-Fi (`Network.getNetworkHandle()`) e o núcleo amarra o soquete a essa rede com `android_setsocknetwork` do NDK. Repetir o teste. Se mudar, ajustar `WolRoute` e as Tarefas 6 e 8 para carregar esse identificador.
 
-- [ ] **Step 10: Registrar e commitar.** Anotar os três resultados na tabela de riscos do `AGENTS.md`. `git add -A && git commit -m "spike: esqueleto Android valida R3, R4 e R8"`
+- [x] **Step 10: Registrar e commitar.** Anotar os três resultados na tabela de riscos do `AGENTS.md`. `git add -A && git commit -m "spike: esqueleto Android valida R3, R4 e R8"`
 
 ---
 
