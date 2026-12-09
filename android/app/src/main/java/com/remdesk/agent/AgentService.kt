@@ -82,8 +82,8 @@ class AgentService : Service() {
     /** A lista de máquinas que a tela guarda. Lida na thread `worker`. */
     private lateinit var store: ConfigStore
 
-    /** Verdadeiro do `onCreate` até o primeiro pedido de início: é aí que o vigia conta um religamento. */
-    private var justCreated = false
+    /** Diz o que cada pedido de início desta vida do serviço muda no registro do vigia. */
+    private var birth = WatchdogBirth()
 
     private lateinit var connectivity: ConnectivityManager
     private var wifiLock: WifiManager.WifiLock? = null
@@ -107,7 +107,7 @@ class AgentService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        justCreated = true
+        birth = WatchdogBirth()
         state = State.Starting
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Agente", NotificationManager.IMPORTANCE_LOW),
@@ -135,10 +135,7 @@ class AgentService : Service() {
      * novo depois de um erro, e o reinicia se a lista de máquinas mudou.
      */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (justCreated) {
-            justCreated = false
-            countBirth(intent)
-        }
+        countBirth(intent)
         // De novo a cada pedido: o aviso de falta da dispensa de bateria some
         // logo depois de o dono concedê-la e voltar para a tela do app.
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
@@ -147,16 +144,20 @@ class AgentService : Service() {
     }
 
     /**
-     * Anota como o serviço nasceu. Só o pedido marcado pelo vigia conta como
-     * religamento; os pedidos seguintes (nova tentativa, a tela aparecendo)
-     * não passam por aqui. Quando é o Android que recria o serviço por conta
-     * própria, o pedido vem vazio: não é do vigia e fica só no registro.
+     * Anota no registro do vigia o que este pedido de início muda. Só o pedido
+     * marcado pelo vigia conta como religamento, uma vez por vida do serviço;
+     * nova tentativa do núcleo e a tela aparecendo não mexem em nada. Quando o
+     * Android recria o serviço por conta própria, o pedido vem vazio: não é do
+     * vigia, e sozinho não conta.
      */
     private fun countBirth(intent: Intent?) {
         val byWatchdog = intent?.getBooleanExtra(WatchdogReceiver.EXTRA_FROM_WATCHDOG, false) == true
-        if (intent == null) Log.i(TAG, "serviço recriado pelo Android")
+        // Vem sozinho quando o Android recria o serviço por conta própria, e antes
+        // do pedido do vigia quando o Android tinha um reinício do serviço pendente.
+        if (intent == null) Log.i(TAG, "pedido de início vazio, do próprio Android")
+        val change = birth.onStart(byWatchdog, System.currentTimeMillis()) ?: return
         try {
-            val record = WatchdogStore(this).update { it.born(byWatchdog, System.currentTimeMillis()) }
+            val record = WatchdogStore(this).update(change)
             if (byWatchdog) Log.i(TAG, "serviço nasceu por pedido do vigia; religamentos: ${record.revivals}")
         } catch (e: RuntimeException) {
             Log.w(TAG, "vigia: não foi possível guardar o registro: ${e.message ?: e}")

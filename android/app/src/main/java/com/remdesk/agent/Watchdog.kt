@@ -52,6 +52,33 @@ data class WatchdogRecord(
 }
 
 /**
+ * Uma vida do serviço, do `onCreate` em diante: diz o que cada pedido de
+ * início muda no registro do vigia.
+ *
+ * O primeiro pedido anota o nascimento (as recusas voltam a zero). O pedido
+ * que traz a marca do vigia conta um religamento, uma vez só por vida, mesmo
+ * que não seja o primeiro: quando o Android tem um reinício do serviço
+ * pendente, ele entrega antes o pedido vazio dele, e só depois o do vigia.
+ */
+class WatchdogBirth {
+    private var first = true
+    private var counted = false
+
+    /** A mudança que este pedido faz no registro; nulo se não muda nada. */
+    fun onStart(fromWatchdog: Boolean, nowMillis: Long): ((WatchdogRecord) -> WatchdogRecord)? {
+        val isFirst = first
+        first = false
+        val counts = fromWatchdog && !counted
+        if (counts) counted = true
+        return when {
+            counts -> { record -> record.born(byWatchdog = true, nowMillis = nowMillis) }
+            isFirst -> { record -> record.born(byWatchdog = false, nowMillis = nowMillis) }
+            else -> null
+        }
+    }
+}
+
+/**
  * As duas linhas do vigia na tela: como ele está e o que já fez.
  *
  * Só diz "ativo" com prova de que o alarme está tocando. `exempt`: o app está

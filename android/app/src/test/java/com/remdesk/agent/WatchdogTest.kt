@@ -1,6 +1,7 @@
 package com.remdesk.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class WatchdogTest {
@@ -32,6 +33,39 @@ class WatchdogTest {
     fun recusa_nao_conta_como_religamento() {
         // O motivo é texto do sistema: quebras de linha e espaços repetidos viram um espaço.
         assertEquals(WatchdogRecord(0, 0, 2, "b c"), WatchdogRecord().refused("a").refused(" b\n   c "))
+    }
+
+    @Test
+    fun pedido_do_vigia_conta_mesmo_chegando_depois_de_um_pedido_vazio_do_android() {
+        // Visto no S22: quando o Android tem um reinício do serviço pendente, ele
+        // entrega primeiro o pedido vazio dele e só depois o pedido do vigia.
+        val birth = WatchdogBirth()
+        var record = WatchdogRecord(1, 5, 3, "x")
+        record = birth.onStart(fromWatchdog = false, nowMillis = 1000)!!(record)
+        assertEquals(WatchdogRecord(1, 5, 0, ""), record)
+        record = birth.onStart(fromWatchdog = true, nowMillis = 2000)!!(record)
+        assertEquals(WatchdogRecord(2, 2000, 0, ""), record)
+        // Na mesma vida do serviço, mais nada mexe no registro.
+        assertNull(birth.onStart(fromWatchdog = true, nowMillis = 3000))
+        assertNull(birth.onStart(fromWatchdog = false, nowMillis = 3000))
+    }
+
+    @Test
+    fun primeiro_pedido_do_vigia_conta_uma_vez_so() {
+        val birth = WatchdogBirth()
+        val record = birth.onStart(fromWatchdog = true, nowMillis = 1000)!!(WatchdogRecord(1, 5, 3, "x"))
+        assertEquals(WatchdogRecord(2, 1000, 0, ""), record)
+        // Nova tentativa do núcleo, a tela aparecendo: não contam.
+        assertNull(birth.onStart(fromWatchdog = false, nowMillis = 2000))
+        assertNull(birth.onStart(fromWatchdog = true, nowMillis = 2000))
+    }
+
+    @Test
+    fun vida_sem_pedido_do_vigia_nao_conta_e_so_o_primeiro_pedido_limpa_recusas() {
+        val birth = WatchdogBirth()
+        val record = birth.onStart(fromWatchdog = false, nowMillis = 1000)!!(WatchdogRecord(1, 5, 3, "x"))
+        assertEquals(WatchdogRecord(1, 5, 0, ""), record)
+        assertNull(birth.onStart(fromWatchdog = false, nowMillis = 2000))
     }
 
     // Com tudo em ordem: fora da economia de bateria, alarme exato, toque há 30 s.
