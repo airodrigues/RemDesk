@@ -85,7 +85,7 @@ Não há código aqui. As Tarefas 1 e 2 podem ser feitas antes; **a Tarefa 3 em 
 
 - [x] **A1 (R1, R2, R4):** com a opção da BIOS ativada, o S22 no Wi-Fi de casa e **com o Tailscale conectado**, usar um app pronto de Wake-on-LAN (por exemplo, um app de ferramentas de rede) para ligar o desktop a partir de suspenso e depois a partir de desligado.
 - [x] **A2 (R7):** no mesmo app ou em outro, fazer ping do S22 para o IP do desktop com ele ligado. **Feito em 2026-12-09 pelo agente, pelo shell de depuração: 3 de 3 respostas.**
-- [ ] **A3:** registrar os resultados no `AGENTS.md`. Se A1 falhar: parar e tratar BIOS, cabo ou roteador com o dono. Se A2 falhar: a Tarefa 2 troca o ping por tentativa de conexão TCP (ver nota na Tarefa 2).
+- [x] **A3:** registrar os resultados no `AGENTS.md`. Se A1 falhar: parar e tratar BIOS, cabo ou roteador com o dono. Se A2 falhar: a Tarefa 2 troca o ping por tentativa de conexão TCP (ver nota na Tarefa 2).
 
 ---
 
