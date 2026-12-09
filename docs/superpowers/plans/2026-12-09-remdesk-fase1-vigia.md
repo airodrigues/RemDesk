@@ -78,7 +78,7 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
   }
   ```
 
-- [ ] **Step 1: Escrever o teste que falha** em `WatchdogTest.kt`:
+- [x] **Step 1: Escrever o teste que falha** em `WatchdogTest.kt`:
 
   ```kotlin
   @Test fun regra() {
@@ -90,11 +90,11 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.** `android\gradlew.bat -p android testDebugUnitTest` → erro de compilação (`watchdogAction` não existe).
+- [x] **Step 2: Rodar e ver falhar.** `android\gradlew.bat -p android testDebugUnitTest` → erro de compilação (`watchdogAction` não existe).
 
-- [ ] **Step 3: Implementar `watchdogAction`** em `Watchdog.kt`. Rodar e ver passar.
+- [x] **Step 3: Implementar `watchdogAction`** em `Watchdog.kt`. Rodar e ver passar.
 
-- [ ] **Step 4: Implementar `WatchdogReceiver`.**
+- [x] **Step 4: Implementar `WatchdogReceiver`.**
   - `arm`: um `PendingIntent.getBroadcast(context, 0, Intent(context, WatchdogReceiver::class.java), FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE)`, sempre o mesmo, para rearmar substituir o alarme anterior. Disparo em `SystemClock.elapsedRealtime() + INTERVAL_MS`. Se o Android é anterior ao 12 ou `canScheduleExactAlarms()` é verdadeiro: `setExactAndAllowWhileIdle(ELAPSED_REALTIME_WAKEUP, …)` e devolve `true`. Senão, ou se o exato lançar `SecurityException`: `setAndAllowWhileIdle(ELAPSED_REALTIME_WAKEUP, …)` e devolve `false`. Nunca lança.
   - `isExempt`: `PowerManager.isIgnoringBatteryOptimizations(context.packageName)`.
   - `onReceive`, nesta ordem: (1) `arm(context)`; (2) se `Log.isLoggable("RemDesk", Log.DEBUG)`, registra `vigia: toque`; (3) aplica `watchdogAction(AgentService.state != State.Stopped, AgentService.state is State.Failed)`:
@@ -102,20 +102,20 @@ Falhas que o design implica mas não detalha, da mais provável para a menos. Ca
     - `RETRY_CORE`: registra `vigia: núcleo parado por erro; tentando de novo` e chama `context.startService(Intent(context, AgentService::class.java))`, também dentro de `try`.
     - `NOTHING`: nada.
 
-- [ ] **Step 5: Ligar ao app.** No manifesto, dentro de `<application>`: `<receiver android:name=".WatchdogReceiver" android:exported="false" />`. Em `AgentService.onCreate`, depois de `showInForeground()`: chamar `WatchdogReceiver.arm(this)` e registrar `vigia armado; alarme exato: sim` ou `… não`.
+- [x] **Step 5: Ligar ao app.** No manifesto, dentro de `<application>`: `<receiver android:name=".WatchdogReceiver" android:exported="false" />`. Em `AgentService.onCreate`, depois de `showInForeground()`: chamar `WatchdogReceiver.arm(this)` e registrar `vigia armado; alarme exato: sim` ou `… não`.
 
-- [ ] **Step 6: Compilar, testar e instalar.** `testDebugUnitTest` verde; `assembleDebug`; `install -r`. Conferir que o agente voltou: `adb logcat -d -v time -s RemDesk` mostra `núcleo iniciado`.
+- [x] **Step 6: Compilar, testar e instalar.** `testDebugUnitTest` verde; `assembleDebug`; `install -r`. Conferir que o agente voltou: `adb logcat -d -v time -s RemDesk` mostra `núcleo iniciado`.
 
-- [ ] **Step 7: Conferir a dispensa de bateria e o V0.** `adb -s <s22> shell dumpsys deviceidle whitelist` deve listar `com.remdesk.agent` (o dono concede pela tela da Tarefa 9). Se não listar, pedir ao dono; não contornar. Com a dispensa: abrir o app, forçar o serviço a nascer de novo (`install -r` de novo serve) e ler o registro: tem de aparecer `vigia armado; alarme exato: sim`. **Se aparecer "não": parar e levar ao dono** (ele concederia "Alarmes e lembretes" à mão; é a linha V0 do design).
+- [x] **Step 7: Conferir a dispensa de bateria e o V0.** `adb -s <s22> shell dumpsys deviceidle whitelist` deve listar `com.remdesk.agent` (o dono concede pela tela da Tarefa 9). Se não listar, pedir ao dono; não contornar. Com a dispensa: abrir o app, forçar o serviço a nascer de novo (`install -r` de novo serve) e ler o registro: tem de aparecer `vigia armado; alarme exato: sim`. **Se aparecer "não": parar e levar ao dono** (ele concederia "Alarmes e lembretes" à mão; é a linha V0 do design).
 
-- [ ] **Step 8: V2, o alarme toca de minuto em minuto.** `adb shell setprop log.tag.RemDesk DEBUG`; `adb logcat -c`; apagar a tela do S22; esperar 30 minutos sem mandar nada ao aparelho; ler o registro. Esperado: cerca de 30 linhas `vigia: toque`, com intervalo entre vizinhas de até 75 s. **Se algum intervalo passar de 2 minutos: parar e levar ao dono**, com os horários.
+- [x] **Step 8: V2, o alarme toca de minuto em minuto.** `adb shell setprop log.tag.RemDesk DEBUG`; `adb logcat -c`; apagar a tela do S22; esperar 30 minutos sem mandar nada ao aparelho; ler o registro. Esperado: cerca de 30 linhas `vigia: toque`, com intervalo entre vizinhas de até 75 s. **Se algum intervalo passar de 2 minutos: parar e levar ao dono**, com os horários.
 
-- [ ] **Step 9: V1, o alarme religa o serviço.** Rodada sem cronômetro primeiro: `adb shell 'run-as com.remdesk.agent kill -9 $(pidof com.remdesk.agent)'` e em seguida `adb shell dumpsys alarm | grep -B2 -A6 WatchdogReceiver` → o alarme continua agendado. Depois, três rodadas cronometradas com a tela apagada: anotar `adb shell date '+%m-%d %H:%M:%S'`, matar o processo, esperar 3 minutos sem mandar nada, ler o registro. Em cada rodada tem de haver `vigia: serviço parado; pedindo o início` e `núcleo iniciado` até 2 minutos depois da hora anotada. Repetir uma vez trocando o `kill` por `adb shell am crash com.remdesk.agent`.
+- [x] **Step 9: V1, o alarme religa o serviço.** Rodada sem cronômetro primeiro: `adb shell 'run-as com.remdesk.agent kill -9 $(pidof com.remdesk.agent)'` e em seguida `adb shell dumpsys alarm | grep -B2 -A6 WatchdogReceiver` → o alarme continua agendado. Depois, três rodadas cronometradas com a tela apagada: anotar `adb shell date '+%m-%d %H:%M:%S'`, matar o processo, esperar 3 minutos sem mandar nada, ler o registro. Em cada rodada tem de haver `vigia: serviço parado; pedindo o início` e `núcleo iniciado` até 2 minutos depois da hora anotada. Repetir uma vez trocando o `kill` por `adb shell am crash com.remdesk.agent`.
   **Se o serviço não voltar:** guardar a saída de `dumpsys alarm` (trecho do RemDesk) e de `adb logcat -d` com as linhas que citam `com.remdesk.agent`, parar e levar ao dono a reserva E do design. Não construir a reserva sem o aval dele.
 
-- [ ] **Step 10: V3, duas travadas seguidas.** `am crash` duas vezes com poucos segundos entre elas; esperar 3 minutos sem mandar nada; ler o registro. Anotar se o agente voltou. Se não voltou, é limite conhecido: registrar no `AGENTS.md` como voltar (abrir o app) e seguir.
+- [x] **Step 10: V3, duas travadas seguidas.** `am crash` duas vezes com poucos segundos entre elas; esperar 3 minutos sem mandar nada; ler o registro. Anotar se o agente voltou. Se não voltou, é limite conhecido: registrar no `AGENTS.md` como voltar (abrir o app) e seguir.
 
-- [ ] **Step 11: Registrar e commitar.** No `AGENTS.md`: os tempos medidos em V1, os intervalos de V2, o resultado de V0 e V3. Desligar o registro de depuração (`adb shell setprop log.tag.RemDesk INFO`).
+- [x] **Step 11: Registrar e commitar.** No `AGENTS.md`: os tempos medidos em V1, os intervalos de V2, o resultado de V0 e V3. Desligar o registro de depuração (`adb shell setprop log.tag.RemDesk INFO`).
   ```bash
   git add android/app/src/main/java/com/remdesk/agent/Watchdog.kt android/app/src/main/java/com/remdesk/agent/WatchdogReceiver.kt android/app/src/test/java/com/remdesk/agent/WatchdogTest.kt android/app/src/main/AndroidManifest.xml android/app/src/main/java/com/remdesk/agent/AgentService.kt AGENTS.md
   git commit -m "feat: vigia religa o servico por alarme de 1 minuto"

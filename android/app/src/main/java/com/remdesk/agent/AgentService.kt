@@ -109,6 +109,8 @@ class AgentService : Service() {
             NotificationChannel(CHANNEL, "Agente", NotificationManager.IMPORTANCE_LOW),
         )
         showInForeground()
+        val exact = WatchdogReceiver.arm(this)
+        Log.i(TAG, "vigia armado; alarme exato: ${if (exact) "sim" else "não"}")
 
         store = ConfigStore(filesDir)
         connectivity = getSystemService(ConnectivityManager::class.java)

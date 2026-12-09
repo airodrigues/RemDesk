@@ -47,6 +47,11 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- O vigia: só o alarme do próprio app o chama. -->
+        <receiver
+            android:name=".WatchdogReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>
