@@ -1,0 +1,116 @@
+# RemDesk — contexto para agentes
+
+Este arquivo é a memória do projeto. Qualquer agente (Claude Code, ChatGPT/Codex, Antigravity ou outro) deve **ler este arquivo antes de começar** e **atualizá-lo antes de terminar** cada sessão de trabalho.
+
+## Regras para qualquer agente
+
+1. **Fale com o dono em português.**
+2. **Mantenha este arquivo atualizado sempre.** Ao fim de cada sessão, atualize as seções "Estado atual", "Próximos passos" e "Registro de decisões". Se uma decisão mudar, corrija o texto antigo em vez de deixar duas versões.
+3. **O RustDesk é só referência de funcionalidade.** Nenhum código dele pode ser copiado (licença AGPL-3.0). Todo o código do RemDesk é escrito do zero.
+4. **Nada é construído sem o design aprovado pelo dono.** Fluxo: conversa → design escrito → aprovação → plano de implementação → código com testes.
+5. **Peça autorização antes de instalar qualquer coisa** no computador do dono ou de mudar configurações do sistema.
+6. **Economize o crédito do dono:** implemente direto, tarefa por tarefa, sem delegar a subagentes. Sessões curtas, uma por assunto.
+7. **Escreva para o dono em linguagem simples**, explicando termos técnicos quando aparecerem.
+
+## O que é o projeto
+
+O RemDesk é um software de acesso remoto escrito em Rust, com as mesmas funcionalidades do RustDesk (https://github.com/rustdesk/rustdesk), feito do zero.
+
+O cenário que move o projeto: um Android antigo fica em casa, ligado na tomada. De fora de casa, o dono aciona esse aparelho para **ligar o desktop** e depois **usa o desktop remotamente** pelo RemDesk.
+
+O acesso é feito tanto por computador quanto pelo Galaxy S25 Ultra do dono. O lado que controla pode ser uma página no navegador.
+
+## Fases
+
+| Fase | O que entrega | Situação |
+|---|---|---|
+| 1 | Ligar o desktop de fora de casa | Design aprovado em 2026-12-08; plano de implementação em elaboração |
+| 2 | Ver a tela e controlar mouse e teclado | Não iniciada |
+| Depois | Som, arquivos, área de transferência | Não iniciada |
+| Depois | Demais funcionalidades do RustDesk | Não iniciada |
+
+Cada fase tem seu próprio documento de design e seu próprio plano.
+
+## Estado atual (atualizado em 2026-12-08)
+
+- **Nenhum código foi escrito.** A pasta contém só documentação.
+- **O repositório git ainda não foi criado.** Será criado quando o design da fase 1 for aprovado, com o documento como primeiro commit.
+- **Nada foi instalado** por causa do projeto.
+- **Design da fase 1 aprovado pelo dono em 2026-12-08:** `docs/superpowers/specs/2026-12-08-remdesk-fase1-ligar-remotamente-design.md`.
+- **Revisão independente concluída** sem perguntas pendentes. Cinco ajustes de uma segunda revisão já foram aplicados ao documento: filtro de origem para IPv4 e IPv6 do Tailscale; sonda por ping tratada como risco não testado (R7 e R8); bloqueio de tela do S22 como decisão do dono; testes que desligam o desktop marcados como feitos pelo dono; fase 1 declarada sem alerta.
+- **As decisões da seção 13 do design foram aprovadas junto com o documento.** A decisão 12 (o desktop a ligar é o mesmo de desenvolvimento) não teve resposta explícita além da aprovação geral; confirmar com o dono antes dos testes que desligam a máquina.
+- **Questão em aberto para a fase 2: login automático do Windows.** O dono perguntou se será necessário. A fase 1 não precisa. Na fase 2 a alternativa é o programa do desktop rodar como serviço e mostrar a tela de login. Detalhes na seção 16 do design da fase 1; decidir no design da fase 2.
+
+## Próximos passos
+
+1. Obter a aprovação do dono para o design, com as correções que ele pedir.
+2. Depois da aprovação: `git init`, commit do design e deste arquivo, e escrever o plano de implementação em `docs/superpowers/plans/`.
+3. Executar o plano começando pelos riscos da seção 11 do design (protótipos descartáveis), antes do produto. Isso depende do teste de ligar pela rede feito pelo dono.
+
+### Pendências do dono
+
+- **BIOS:** em Advanced → APM Configuration, deixar *Power On By PCI-E* em Enabled e *ErP Ready* em Disabled. Os nomes podem variar conforme a versão da BIOS. Em 2026-12-08 o dono disse que já achou onde ativar; falta ele confirmar que ativou e o resultado do teste abaixo.
+- **Teste barato:** com um app pronto de Wake-on-LAN no S22, no Wi-Fi de casa, usando o MAC `58-11-22-4B-38-6C`, tentar ligar o desktop a partir de suspenso e a partir de desligado. Aproveitar para fazer ping do S22 para `192.168.31.200`. **Este teste trava a construção** (não trava a aprovação do design).
+- **Tailscale:** já instalado no S22 e no S25 Ultra (informado pelo dono em 2026-12-08). Falta instalar nos computadores de onde ele vai controlar; não está instalado no desktop.
+- **S22:** proteção de bateria já configurada para carregar no máximo até 80% (feito pelo dono em 2026-12-08). Faltam: VPN sempre ligada para o Tailscale e remover o bloqueio de tela (o dono já decidiu remover).
+- **Testes que desligam o desktop** (seção 12 do design) são feitos pelo dono, porque o desktop é a máquina onde o agente de IA trabalha.
+- **Roteador:** reservar o IP `192.168.31.200` para o desktop.
+
+## Registro de decisões
+
+| Data | Decisão | Quem decidiu | Motivo |
+|---|---|---|---|
+| 2026-12-08 | Código escrito do zero; RustDesk só como referência | Dono | Não quer copiar código |
+| 2026-12-08 | Começar pela parte de ligar remotamente | Dono | É a peça que o RustDesk não tem |
+| 2026-12-08 | Fase 2 é tela, mouse e teclado; som, arquivos e área de transferência ficam para depois | Dono | Escopo inicial enxuto |
+| 2026-12-08 | O lado que controla pode ser uma página no navegador | Dono | Serve para computador e para o S25 Ultra sem instalar nada |
+| 2026-12-08 | O Android que fica em casa é o Galaxy S22 | Dono | É o aparelho antigo mais inteiro |
+| 2026-12-08 | A conexão de fora para dentro de casa usa Tailscale | Dono | Uso pessoal, menos código, nada exposto na internet. Antes ele havia escolhido servidor próprio; a Cloudflare foi a primeira recomendação do agente |
+| 2026-12-08 | O bloqueio de tela do S22 será removido | Dono | Para o aparelho voltar a funcionar sozinho depois de reiniciar |
+| 2026-12-08 | O agente do S22 é app nativo: núcleo em Rust e casca mínima em Kotlin | Agente (proposta, a confirmar na aprovação do design) | Uma página não envia o pacote de ligar nem fica viva em segundo plano |
+
+As demais propostas do agente, ainda não confirmadas pelo dono, estão na seção 13 do design.
+
+## O que foi descoberto
+
+### Sobre o RustDesk (lido em 2026-12-08, versão 1.5.5)
+
+- **Estrutura:** um espaço de trabalho Cargo com bibliotecas internas: `hbb_common` (configuração e rede), `scrap` (captura de tela e codecs de vídeo), `enigo` (controle de mouse e teclado), `clipboard`, `virtual_display`, entre outras. A interface é em Flutter. Um repositório separado, `rustdesk-server`, apresenta os aparelhos um ao outro e repassa o tráfego.
+- **Ligar pela rede:** `src/lan.rs`, função `send_wol`, envia o pacote mágico a partir do próprio aparelho que controla. Só funciona dentro da mesma rede local.
+- **Licença:** AGPL-3.0.
+
+### Sobre o desktop do dono (medido em 2026-12-08)
+
+- Windows 11 Pro. Placa-mãe ASUS TUF GAMING B550M-PLUS WIFI II, BIOS 3636.
+- Rede com fio: Realtek Gaming 2.5GbE, MAC `58-11-22-4B-38-6C`, IP `192.168.31.200` por DHCP, máscara /24. O perfil da rede no Windows é Público.
+- "Wake on Magic Packet" e "Shutdown Wake-On-Lan" ligados no driver. Inicialização Rápida desligada. A placa está autorizada a acordar a máquina.
+- Regra de resposta a ping (eco ICMPv4) ativa no perfil Público. Ainda não testada de verdade a partir do S22.
+- O link de rede está em 100 Mbps, embora a placa seja de 2.5 Gbps. Provável cabo ou porta do roteador. Não afeta a fase 1.
+- Este desktop é, ao que tudo indica, tanto a máquina de desenvolvimento quanto a máquina a ser ligada remotamente.
+
+### Ferramentas de desenvolvimento neste desktop
+
+- **Instaladas:** Rust 1.100.1 (só o alvo `x86_64-pc-windows-msvc`), Flutter (`D:\src\flutter`), Java 21, Node, git, gh, SDK do Android em `%LOCALAPPDATA%\Android\Sdk` (plataformas 33 e 36, build-tools, platform-tools).
+- **Faltam:** NDK do Android, alvo `aarch64-linux-android` no Rust, `cargo-ndk`. O `adb` existe no SDK mas não está no PATH.
+
+### Aparelhos do dono
+
+- **Controle:** Galaxy S25 Ultra (Android 17, Tailscale instalado) e computadores.
+- **Fica em casa:** Galaxy S22, com depuração USB e Tailscale instalado. Estava com Android 14 em 2026-12-08 e sendo atualizado; conferir a versão final antes de fixar as regras de serviço em segundo plano.
+- **Outros antigos disponíveis:** Galaxy S10+, S20 FE e S23 Ultra (tela com defeito).
+
+### Custos e limites conferidos na documentação (2026-12-08)
+
+Registrados caso a escolha de conexão seja reaberta.
+
+- **Cloudflare:** Durable Objects existem no plano gratuito (100.000 pedidos por dia; 13.000 GB-s de duração por dia). Uma conexão sempre aberta só cabe no gratuito com o modo de hibernação de WebSocket; não foi confirmado se o kit de Rust da Cloudflare suporta esse modo. O serviço de repasse de vídeo (TURN) dá 1.000 GB grátis por mês.
+- **Tailscale:** plano pessoal gratuito; limites atuais a confirmar na criação da conta.
+
+## Onde ficam as coisas
+
+| Caminho | Conteúdo |
+|---|---|
+| `AGENTS.md` | Este arquivo |
+| `CLAUDE.md` | Só aponta para este arquivo, para o Claude Code lê-lo |
+| `docs/superpowers/specs/` | Documentos de design, um por fase |
+| `docs/superpowers/plans/` | Planos de implementação (ainda não existe) |
