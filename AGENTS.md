@@ -40,7 +40,7 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
   - **Portão A: aguardando o dono.** Sem ele a Tarefa 3 não começa.
   - Tarefas 3 a 10: pendentes. As Tarefas 4 a 7 são só Rust e não precisam do celular, mas **o dono decidiu em 2026-12-08 esperar os testes do Portão A antes de adiantá-las.** Não começar nenhuma delas sem o resultado dos testes.
 - **Como conferir:** `cargo test --workspace` na raiz.
-- **Nada foi instalado no sistema** por causa do projeto; só bibliotecas Rust baixadas pelo Cargo.
+- **Instalado neste desktop em 2026-12-09, com autorização do dono:** alvo `aarch64-linux-android` do Rust, `cargo-ndk` 4.1.2 e o NDK do Android `30.0.16248370` (em `%LOCALAPPDATA%\Android\Sdk\ndk\30.0.16248370`). Para compilar para o Android é preciso definir `ANDROID_NDK_HOME` apontando para essa pasta, só na sessão do terminal. **Conferido:** `cargo ndk -t arm64-v8a build -p remdesk-agent` compila o núcleo para o Android. Ainda não foi testada a geração da biblioteca `.so` final (isso exercita o ligador do NDK e acontece na Tarefa 3).
 - **Licença do código: não definida.** O dono ainda não escolheu; não declarar licença nos `Cargo.toml` sem perguntar.
 - **Como executar o plano em qualquer agente:** seguir as tarefas na ordem, um passo por vez, escrevendo o teste antes do código e marcando as caixas no arquivo. As menções a "superpowers" no cabeçalho e no último passo do plano são habilidades do Claude Code; em outro agente, ignorá-las e, no fim, perguntar ao dono como juntar o ramo ao `main`.
 - **Execução:** nativa (o próprio agente implementa, tarefa por tarefa), por regra do dono. As Tarefas 1 e 2 não dependem do aparelho; da Tarefa 3 em diante é preciso o "Portão A" do plano respondido (teste de ligar pela rede e ping, feitos pelo dono) e o S22 conectado por USB.
@@ -109,8 +109,8 @@ As demais propostas do agente, aprovadas pelo dono junto com o design, estão na
 
 ### Ferramentas de desenvolvimento neste desktop
 
-- **Instaladas:** Rust 1.100.1 (só o alvo `x86_64-pc-windows-msvc`), Flutter (`D:\src\flutter`), Java 21, Node, git, gh, SDK do Android em `%LOCALAPPDATA%\Android\Sdk` (plataformas 33 e 36, build-tools, platform-tools).
-- **Faltam:** NDK do Android, alvo `aarch64-linux-android` no Rust, `cargo-ndk`. O `adb` existe no SDK mas não está no PATH.
+- **Instaladas:** Rust 1.100.1 (alvos `x86_64-pc-windows-msvc` e `aarch64-linux-android`), `cargo-ndk` 4.1.2, Flutter (`D:\src\flutter`), Java 21, Node, git, gh, SDK do Android em `%LOCALAPPDATA%\Android\Sdk` (plataformas 33 e 36, build-tools, platform-tools, NDK 30.0.16248370).
+- O `adb` existe no SDK mas não está no PATH.
 - **Gradle:** não está no PATH e não há Android Studio. Há distribuições em cache em `%USERPROFILE%\.gradle\wrapper\dists` (8.13 e 8.14.3), usadas pelo plano para gerar o wrapper.
 
 ### Aparelhos do dono
