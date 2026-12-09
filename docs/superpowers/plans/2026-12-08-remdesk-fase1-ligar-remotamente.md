@@ -776,9 +776,9 @@ Ao salvar qualquer mudança, o serviço reinicia o núcleo com a lista nova. Na 
 - [x] **Step 3: Implementar** `ConfigStore`, `MachineForm` e `TailscaleAddr`.
 - [x] **Step 4: Rodar e ver passar.**
 - [x] **Step 5: Implementar a tela** e ligar o `AgentService` ao `ConfigStore`.
-- [ ] **Step 6: Conferir no aparelho.** `installDebug`. Adicionar o desktop pela tela (o dono informa MAC e IP, ou digita ele mesmo). Conferir: MAC errado mostra a mensagem; a máquina aparece como "ligado"; a página pelo Tailscale mostra o mesmo cartão; "Testar ligar" com o desktop ligado não muda o estado; excluir pede confirmação.
-  - *Em 2026-12-09 o agente conferiu pelo `adb`, com uma máquina fictícia (`AA:BB:CC:DD:EE:FF`, `192.0.2.10`, já apagada): as três mensagens de erro, adicionar, editar, "Testar ligar", o mesmo cartão na página e excluir com confirmação. Falta a parte do dono: cadastrar o desktop de verdade e vê-lo como "ligado", conceder a dispensa de bateria e o teste sem Wi-Fi (ver `AGENTS.md`).*
-- [ ] **Step 7: Commit.** `git add -A && git commit -m "feat: tela do app e lista de maquinas"`
+- [x] **Step 6: Conferir no aparelho.** `installDebug`. Adicionar o desktop pela tela (o dono informa MAC e IP, ou digita ele mesmo). Conferir: MAC errado mostra a mensagem; a máquina aparece como "ligado"; a página pelo Tailscale mostra o mesmo cartão; "Testar ligar" com o desktop ligado não muda o estado; excluir pede confirmação.
+  - *Em 2026-12-09 o agente conferiu pelo `adb`, com uma máquina fictícia (`AA:BB:CC:DD:EE:FF`, `192.0.2.10`, já apagada): as três mensagens de erro, adicionar, editar, "Testar ligar", o mesmo cartão na página e excluir com confirmação. No mesmo dia o dono concedeu a dispensa de bateria, cadastrou o desktop (apareceu como "ligado"; "Testar ligar" não mudou o estado), viu a página no S25 Ultra e fez o teste sem Wi-Fi; tudo como previsto (detalhes no `AGENTS.md`). Instalação com `assembleDebug` e `adb install -r`, e commits com caminhos exatos, em vez de `installDebug` e `git add -A`.*
+- [x] **Step 7: Commit.** `git add -A && git commit -m "feat: tela do app e lista de maquinas"`
 
 ---
 
