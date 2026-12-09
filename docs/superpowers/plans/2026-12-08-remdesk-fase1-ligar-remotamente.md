@@ -402,7 +402,7 @@ Regras:
 - `host_allowed` (protege contra um site externo que aponte seu nome para o endereço do agente): tirar a porta; aceitar se for IP literal que passa em `source_allowed`, nome sem ponto (nome curto do Tailscale), ou nome terminado em `.ts.net`. Recusar o resto.
 - `origin_allowed`: sem `Origin` → aceita. Com `Origin` → aceita só se o host e a porta dele forem iguais ao `Host` do pedido. `"null"` → recusa.
 
-- [ ] **Step 1: Escrever os testes que falham:**
+- [x] **Step 1: Escrever os testes que falham:**
 
   ```rust
   // access.rs
@@ -460,10 +460,10 @@ Regras:
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent`
-- [ ] **Step 3: Implementar** `config.rs` e `access.rs`.
-- [ ] **Step 4: Rodar e ver passar.**
-- [ ] **Step 5: Commit.** `git commit -am "feat: configuracao e regras de acesso"`
+- [x] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent`
+- [x] **Step 3: Implementar** `config.rs` e `access.rs`.
+- [x] **Step 4: Rodar e ver passar.**
+- [x] **Step 5: Commit.** `git commit -am "feat: configuracao e regras de acesso"`
 
 ---
 
