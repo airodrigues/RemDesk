@@ -317,7 +317,7 @@ Tabela de transições (é a regra; os testes a fixam):
 | On | envia, fica On, **não** registra novo último comando | On | Off |
 | Failed | envia → Waking | On | Failed |
 
-- [ ] **Step 1: Escrever os testes que falham.** Um teste por célula da tabela, com `Instant` injetado. Os que fixam valores:
+- [x] **Step 1: Escrever os testes que falham.** Um teste por célula da tabela, com `Instant` injetado. Os que fixam valores:
 
   ```rust
   #[test] fn segundo_pedido_durante_ligando_nao_reenvia_nem_reinicia() {
@@ -357,10 +357,10 @@ Tabela de transições (é a regra; os testes a fixam):
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent machine`
-- [ ] **Step 3: Implementar** `machine.rs` seguindo a tabela.
-- [ ] **Step 4: Rodar e ver passar.** `cargo test -p remdesk-agent`
-- [ ] **Step 5: Commit.** `git commit -am "feat: estado da maquina"`
+- [x] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-agent machine`
+- [x] **Step 3: Implementar** `machine.rs` seguindo a tabela.
+- [x] **Step 4: Rodar e ver passar.** `cargo test -p remdesk-agent`
+- [x] **Step 5: Commit.** `git commit -am "feat: estado da maquina"`
 
 ---
 

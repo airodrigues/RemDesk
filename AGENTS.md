@@ -24,7 +24,7 @@ O acesso é feito tanto por computador quanto pelo Galaxy S25 Ultra do dono. O l
 
 | Fase | O que entrega | Situação |
 |---|---|---|
-| 1 | Ligar o desktop de fora de casa | Design e plano aprovados em 2026-12-08; Tarefas 1 a 3 de 10 concluídas; todos os riscos de aparelho (R1 a R4, R7, R8) validados em 2026-12-09; próxima é a Tarefa 4 |
+| 1 | Ligar o desktop de fora de casa | Design e plano aprovados em 2026-12-08; Tarefas 1 a 4 de 10 concluídas; todos os riscos de aparelho (R1 a R4, R7, R8) validados em 2026-12-09; próxima é a Tarefa 5 |
 | 2 | Ver a tela e controlar mouse e teclado | Não iniciada |
 | Depois | Som, arquivos, área de transferência | Não iniciada |
 | Depois | Demais funcionalidades do RustDesk | Não iniciada |
@@ -36,18 +36,19 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 - **Execução do plano em andamento**, no ramo `fase1-ligar` (o `main` só tem documentação). Repositório sem remoto.
 - **Progresso das tarefas do plano** (`docs/superpowers/plans/2026-12-08-remdesk-fase1-ligar-remotamente.md`, confirmado pelo dono em 2026-12-08):
   - Tarefa 1 (MacAddr e pacote mágico): **concluída**.
-  - Tarefa 2 (sonda por ping): **concluída**. O núcleo tem 13 testes passando.
+  - Tarefa 2 (sonda por ping): **concluída**.
   - **Portão A:** o ping (A2) passou. O teste de ligar com um app pronto (A1) foi **substituído, com o aval do dono em 2026-12-09, pelo botão "Enviar pacote" do nosso app de teste** (passo 9 da Tarefa 3).
   - Tarefa 3 (esqueleto no Android): **concluída em 2026-12-09.** O app de teste `com.remdesk.agent` ("RemDesk (teste)") está instalado no S22. Resultados:
     - **R3 validado:** um app Android recebe conexões vindas pelo Tailscale. Do desktop, `http://galaxy-s22:8765/` abriu e o app viu a origem `100.111.150.85`; pelo IPv6 do Tailscale viu `fd7a:115c:a1e0::...`. **O dono repetiu do S25 Ultra fora do Wi-Fi e abriu, com origem `100...`** (depois de religar o Tailscale do S25, que tinha caído; ver pendências).
     - **R8 validado:** o ping feito de dentro do app (sem root) respondeu para o desktop e não respondeu para `192.0.2.1`.
     - **R1, R2 e R4 validados pelo dono em 2026-12-09:** com o Tailscale conectado no S22, o botão "Enviar pacote" ligou o desktop (o dono relatou que "absolutamente tudo funcionou" no roteiro: desktop suspenso e desktop desligado). O pacote sai pelo Wi-Fi com a VPN ligada só amarrando o soquete ao IP do Wi-Fi; **não foi preciso o `android_setsocknetwork`**, então `WolRoute` fica como está. Ainda não testado: ligar depois de uma queda de energia (R6), que é teste de aceite do fim da fase.
-  - Tarefas 4 a 10: pendentes. **A condição do dono para seguir (validar no aparelho antes de construir o resto) está cumprida;** a próxima é a Tarefa 4.
+  - Tarefa 4 (estado de uma máquina, `crates/remdesk-agent/src/machine.rs`): **concluída em 2026-12-09.** É a regra que decide se a máquina está desligada, ligando, ligada ou "não ligou" (3 minutos sem resposta). É lógica pura, sem rede; quem chama informa o instante e o resultado da sonda. O núcleo tem 32 testes passando. Decisão registrada: se a máquina responder depois de já ter dado "não ligou", ela passa a "ligada", mas o registro do último comando continua como "tempo esgotado" (o plano não dizia; ver o livro de registro em `.superpowers/sdd/`).
+  - Tarefas 5 a 10: pendentes. A condição do dono para seguir (validar no aparelho antes de construir o resto) está cumprida; a próxima é a Tarefa 5.
 - **Como conferir:** `cargo test --workspace` na raiz.
 - **Instalado neste desktop em 2026-12-09, com autorização do dono:** alvo `aarch64-linux-android` do Rust, `cargo-ndk` 4.1.2 e o NDK do Android `30.0.16248370` (em `%LOCALAPPDATA%\Android\Sdk\ndk\30.0.16248370`). Para compilar para o Android é preciso definir `ANDROID_NDK_HOME` apontando para essa pasta, só na sessão do terminal. **Conferido:** `cargo ndk -t arm64-v8a build -p remdesk-agent` compila o núcleo para o Android. A biblioteca `.so` e o APK também são gerados sem erro.
 - **Licença do código: não definida.** O dono ainda não escolheu; não declarar licença nos `Cargo.toml` sem perguntar.
 - **Como executar o plano em qualquer agente:** seguir as tarefas na ordem, um passo por vez, escrevendo o teste antes do código e marcando as caixas no arquivo. As menções a "superpowers" no cabeçalho e no último passo do plano são habilidades do Claude Code; em outro agente, ignorá-las e, no fim, perguntar ao dono como juntar o ramo ao `main`.
-- **Execução:** nativa (o próprio agente implementa, tarefa por tarefa), por regra do dono. As Tarefas 4 a 7 são só Rust e não dependem do aparelho; as Tarefas 8 a 10 precisam do S22 alcançável pelo `adb` (cabo ou depuração por Wi-Fi).
+- **Execução:** nativa (o próprio agente implementa, tarefa por tarefa), por regra do dono. As Tarefas 5 a 7 são só Rust e não dependem do aparelho; as Tarefas 8 a 10 precisam do S22 alcançável pelo `adb` (cabo ou depuração por Wi-Fi).
 - **Depuração por Wi-Fi com o S22 funcionando (2026-12-09).** Este desktop está pareado com o S22 e conectou com `adb connect 192.168.31.245:34101`. A porta muda cada vez que a depuração sem fio é religada (ela se desliga quando o aparelho reinicia ou troca de Wi-Fi): para achar a porta atual, rodar `adb mdns services` e procurar a linha `_adb-tls-connect` do aparelho `adb-RXCW105W9NF`. O pareamento não precisa ser refeito. O S25 Ultra (`192.168.31.67`) também anuncia depuração sem fio, mas não é alvo: não conectar nele.
 - **Medido no S22 em 2026-12-09:** modelo SM-S901E, Android 15 (API 35), One UI 7.0, `arm64-v8a`. Bloqueio de tela desativado, tempo limite de tela em 30 s, "permanecer ativo" desligado, Tailscale fora da economia de bateria e com VPN sempre ativada.
 - **Risco R7 validado:** `ping` do S22 para `192.168.31.200` respondeu (3 de 3) pelo shell de depuração; de dentro do app também (R8, acima).
@@ -66,8 +67,8 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 
 ## Próximos passos
 
-1. Tarefa 4 do plano (`machine.rs`, a máquina de estados), no ramo `fase1-ligar`, com teste antes do código.
-2. Depois as Tarefas 5 a 10, uma por vez. O app de teste e a ponte `spike*` são provisórios e saem nas Tarefas 8 e 9.
+1. Tarefa 5 do plano (`config.rs` e `access.rs`: configuração das máquinas e regras de acesso), no ramo `fase1-ligar`, com teste antes do código. Lembrar do achado da Tarefa 3: aplicar `IpAddr::to_canonical()` antes do filtro de origem do Tailscale.
+2. Depois as Tarefas 6 a 10, uma por vez. O app de teste e a ponte `spike*` são provisórios e saem nas Tarefas 8 e 9.
 
 ### Pendências do dono
 
@@ -145,6 +146,6 @@ Registrados caso a escolha de conexão seja reaberta.
 | `CLAUDE.md` | Só aponta para este arquivo, para o Claude Code lê-lo |
 | `docs/superpowers/specs/` | Documentos de design, um por fase |
 | `docs/superpowers/plans/` | Planos de implementação, um por fase |
-| `crates/remdesk-agent/` | Núcleo em Rust (pacote de ligar, sonda por ping) |
+| `crates/remdesk-agent/` | Núcleo em Rust (pacote de ligar, sonda por ping, estado da máquina) |
 | `crates/remdesk-agent-jni/` | Ponte entre o núcleo e o app Android (provisória até a Tarefa 8) |
 | `android/` | Projeto do app Android (tela de teste provisória até a Tarefa 9) |
