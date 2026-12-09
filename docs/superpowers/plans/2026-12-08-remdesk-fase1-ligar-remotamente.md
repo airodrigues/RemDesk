@@ -783,6 +783,8 @@ Ao salvar qualquer mudança, o serviço reinicia o núcleo com a lista nova. Na 
 
 ### Task 10: Verificação final e entrega
 
+**Antes desta tarefa:** executar o plano do vigia, `docs/superpowers/plans/2026-12-09-remdesk-fase1-vigia.md` (acrescentado em 2026-12-09, com o design aprovado pelo dono). O aceite roda com o vigia instalado.
+
 **Files:**
 - Modify: `AGENTS.md`
 
@@ -790,7 +792,7 @@ Ao salvar qualquer mudança, o serviço reinicia o núcleo com a lista nova. Na 
 
 - [ ] **Step 2: Aceite 3 (quem está fora não entra).** Deste desktop, **pela rede local**: `curl.exe -i http://<IP do S22 no Wi-Fi>:8765/api/status` → `403`. E `curl.exe -i -X POST -H "X-RemDesk: 1" http://<IP do S22 no Wi-Fi>:8765/api/machines/<id>/wake` → `403`. Se o dono tiver instalado o Tailscale neste desktop, repetir o `GET` pelo IP Tailscale do S22 → `200`.
 
-- [ ] **Step 3: Aceite 4 (volta sozinho).** Pré-requisitos, a confirmar com o dono antes: bloqueio de tela do S22 removido; VPN sempre ligada ativada para o Tailscale; e os apps **RemDesk e Tailscale** fora da economia de bateria ("Não restrito" nas configurações de bateria de cada app). Então `adb reboot`, não tocar no aparelho. Em até 5 minutos a página volta a abrir por um aparelho no Tailscale. Se não voltar, investigar com `adb logcat` antes de seguir.
+- [ ] **Step 3: Aceite 4 (volta sozinho).** Pré-requisitos, a confirmar com o dono antes: bloqueio de tela do S22 removido; VPN sempre ligada ativada para o Tailscale; e os apps **RemDesk e Tailscale** fora da economia de bateria ("Não restrito" nas configurações de bateria de cada app). Então `adb reboot`, não tocar no aparelho. Em até 5 minutos a página volta a abrir por um aparelho no Tailscale. Se não voltar, investigar com `adb logcat` antes de seguir. Conferir também que o vigia foi armado depois do reinício: quando o `adb` estiver de volta, `adb shell dumpsys alarm` cita `com.remdesk.agent/.WatchdogReceiver`.
 
 - [ ] **Step 3b: Caminho do tempo esgotado (parte do aceite 5).** Sem desligar nada: adicionar no app uma máquina de teste com MAC `AA:BB:CC:DD:EE:FF` e um IP livre da rede de casa, tocar "Ligar" na página e conferir que ela conta "ligando… n s" e, aos 3 minutos, mostra "não ligou" com a dica. Excluir a máquina de teste depois.
 
@@ -801,7 +803,7 @@ Ao salvar qualquer mudança, o serviço reinicia o núcleo com a lista nova. Na 
   2. **Aceite 2:** o mesmo, de um computador fora da rede de casa.
   3. **Aceite 5:** tirar o cabo de rede do desktop desligado, tocar "Ligar"; em 3 minutos a página mostra "não ligou". (O caminho do tempo esgotado já foi conferido no passo 3b; este confirma com o desktop real.)
   4. **R6:** tirar o desktop da tomada, religar a tomada sem ligar o desktop, tocar "Ligar". Anotar se ligou.
-  5. **Aceite 6:** deixar o S22 sete dias na tomada e conferir que a página ainda abre. Antes de começar a contar, conferir que o Tailscale do S22 está fora da economia de bateria; se a página parar de abrir, verificar primeiro se o Tailscale ainda está conectado no S22.
+  5. **Aceite 6:** deixar o S22 sete dias na tomada e conferir que a página ainda abre. Antes de começar a contar, conferir que o Tailscale do S22 está fora da economia de bateria; se a página parar de abrir, verificar primeiro se o Tailscale ainda está conectado no S22. No fim dos sete dias, ler na tela do app do S22 quantas vezes o vigia religou o agente: a página abrindo não basta, porque o vigia esconde as quedas.
 
 - [ ] **Step 6: Atualizar o `AGENTS.md`** com o estado final, o que o dono ainda precisa testar e como instalar o app de novo. Commit: `git commit -am "docs: fase 1 entregue para testes do dono"`.
 

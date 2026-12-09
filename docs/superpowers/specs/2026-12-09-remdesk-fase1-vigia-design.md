@@ -1,7 +1,8 @@
 # RemDesk — Fase 1: vigia que religa o agente
 
 Data: 2026-12-09
-Estado: aguardando aprovação do dono
+Estado: aprovado pelo dono em 2026-12-09
+Plano: `docs/superpowers/plans/2026-12-09-remdesk-fase1-vigia.md`
 
 Complementa o design da fase 1 (`2026-12-08-remdesk-fase1-ligar-remotamente-design.md`). Trata do risco R5 daquele documento.
 
