@@ -1,0 +1,13 @@
+[package]
+name = "remdesk-agent-cli"
+description = "Programa de PC do agente RemDesk: roda o núcleo a partir de um arquivo de configuração"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "remdesk-agent"
+path = "src/main.rs"
+
+[dependencies]
+remdesk-agent = { path = "../remdesk-agent" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "signal"] }

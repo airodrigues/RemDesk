@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -21,12 +21,16 @@ use crate::agent::{Agent, AgentError, StatusResponse};
 /// externo não consegue mandá-lo sem que o navegador peça licença antes.
 pub const COMMAND_HEADER: &str = "x-remdesk";
 
+/// A página de controle: um arquivo só, embutido no programa.
+const PAGE: &str = include_str!("../assets/index.html");
+
 /// As rotas do agente, já com o filtro de acesso.
 ///
 /// Precisa ser servido com `ConnectInfo<SocketAddr>` (como [`serve`] faz):
 /// sem saber de onde veio a conexão, todo pedido é recusado.
 pub fn router(agent: Agent) -> Router {
     Router::new()
+        .route("/", get(page))
         .route("/api/status", get(status))
         .route("/api/machines/{id}/wake", post(wake))
         .fallback(not_found)
@@ -88,6 +92,19 @@ fn request_allowed(agent: &Agent, request: &Request) -> bool {
         return false;
     };
     command == Ok(Some("1")) && origin_allowed(origin, host)
+}
+
+/// Devolve a página. Ela não pode ser posta dentro de uma moldura por
+/// outro site, que assim induziria um toque em "Ligar".
+async fn page() -> Response {
+    (
+        [
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
+        Html(PAGE),
+    )
+        .into_response()
 }
 
 async fn status(State(agent): State<Agent>) -> Json<StatusResponse> {
@@ -266,7 +283,16 @@ mod tests {
     struct Resposta {
         status: StatusCode,
         cache_control: Option<String>,
+        headers: HeaderMap,
+        /// O corpo como texto (a página) e como JSON (a interface).
+        text: String,
         json: serde_json::Value,
+    }
+
+    impl Resposta {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers.get(name).map(|v| v.to_str().unwrap())
+        }
     }
 
     async fn enviar(agent: &Agent, pedido: Pedido) -> Resposta {
@@ -291,13 +317,17 @@ mod tests {
             .headers()
             .get(header::CACHE_CONTROL)
             .map(|v| v.to_str().unwrap().to_string());
-        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
             .await
             .unwrap();
         let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        let text = String::from_utf8(bytes.to_vec()).expect("corpo que não é UTF-8");
         Resposta {
             status,
             cache_control,
+            headers,
+            text,
             json,
         }
     }
@@ -514,6 +544,72 @@ mod tests {
         assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(r.cache_control.as_deref(), Some("no-store"));
         assert_eq!(waker.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn raiz_devolve_a_pagina() {
+        let (agent, _probe, _waker) = agente(config_com_pc());
+        let r = enviar(&agent, get("/")).await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert_eq!(r.header("content-type"), Some("text/html; charset=utf-8"));
+        assert_eq!(r.cache_control.as_deref(), Some("no-store"));
+        for trecho in [
+            "<title>RemDesk</title>",
+            "Nenhuma máquina configurada",
+            "X-RemDesk",
+        ] {
+            assert!(r.text.contains(trecho), "a página não tem: {trecho}");
+        }
+    }
+
+    /// Os textos exatos da tabela do plano. Pega também erro de codificação:
+    /// as reticências e o travessão são caracteres próprios.
+    #[tokio::test]
+    async fn pagina_tem_os_textos_do_plano() {
+        let (agent, _probe, _waker) = agente(config_com_pc());
+        let r = enviar(&agent, get("/")).await;
+        for trecho in [
+            "verificando…",
+            "desligado",
+            "ligando… ",
+            "ligado",
+            "não ligou",
+            ">Ligar<",
+            "Confira o cabo de rede, a energia e a opção de ligar pela rede na BIOS.",
+            "Último comando: ",
+            " — o desktop respondeu em ",
+            " — sem resposta em 3 minutos",
+            "Nenhuma máquina configurada. Abra o app RemDesk no aparelho que fica em casa e adicione uma.",
+            "Sem contato com o agente.",
+            "Agente no ar há ",
+            " · v",
+        ] {
+            assert!(r.text.contains(trecho), "a página não tem: {trecho}");
+        }
+    }
+
+    /// Um site qualquer não pode pôr a página dentro de uma moldura e
+    /// induzir um toque em "Ligar".
+    #[tokio::test]
+    async fn pagina_nao_pode_ser_emoldurada() {
+        let (agent, _probe, _waker) = agente(config_com_pc());
+        let r = enviar(&agent, get("/")).await;
+        assert_eq!(
+            r.header("content-security-policy"),
+            Some("frame-ancestors 'none'")
+        );
+        assert_eq!(r.header("x-frame-options"), Some("DENY"));
+    }
+
+    #[tokio::test]
+    async fn rota_inexistente_e_404() {
+        let (agent, _probe, _waker) = agente(config_com_pc());
+        for path in ["/qualquer", "/index.html"] {
+            let r = enviar(&agent, get(path)).await;
+            assert_eq!(r.status, StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(r.json["error"], "não encontrado", "{path}");
+            assert!(!r.text.contains("<title>"), "{path} devolveu a página");
+        }
     }
 
     #[tokio::test]

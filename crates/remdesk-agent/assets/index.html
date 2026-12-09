@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#E4E8ED" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F151C" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:,">
+<title>RemDesk</title>
+<style>
+  /* A página é o painel frontal de um gabinete: uma luz de estado e um
+     botão de ligar. Tudo o mais fica quieto. */
+  :root {
+    --chapa: #E4E8ED;
+    --painel: #F9FAFB;
+    --tinta: #17202A;
+    --tinta-suave: #55616E;
+    --fio: #CBD2DA;
+    --energia: #1B4FD1;
+    --energia-forte: #133CA6;
+    --luz-apagada: #8793A0;
+    --luz-ligando: #D98A00;
+    --luz-ligado: #1F9D57;
+    --luz-falha: #CF3A2B;
+    --alerta: #A12A1E;
+    --alerta-fundo: #F6DEDA;
+    --placa: Bahnschrift, "DIN Alternate", system-ui, sans-serif;
+    --texto: system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --chapa: #0F151C;
+      --painel: #182029;
+      --tinta: #E9EEF3;
+      --tinta-suave: #9BA7B4;
+      --fio: #2C3743;
+      --energia: #3F6CF2;
+      --energia-forte: #5C83F5;
+      --luz-apagada: #6F7C89;
+      --luz-ligando: #F0A92E;
+      --luz-ligado: #35C478;
+      --luz-falha: #FF6B5B;
+      --alerta: #FFB1A6;
+      --alerta-fundo: #45201C;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    background: var(--chapa);
+    color: var(--tinta);
+    font: 400 1.0625rem/1.45 var(--texto);
+  }
+
+  .coluna {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    width: min(100%, 30rem);
+    margin: 0 auto;
+    padding:
+      max(1.25rem, env(safe-area-inset-top))
+      max(1rem, env(safe-area-inset-right))
+      max(1rem, env(safe-area-inset-bottom))
+      max(1rem, env(safe-area-inset-left));
+  }
+
+  .marca {
+    margin: 0;
+    font: 700 1.25rem/1 var(--placa);
+    letter-spacing: 0.02em;
+  }
+
+  /* No celular o conteúdo encosta embaixo, onde o polegar alcança. */
+  .conteudo { margin-top: auto; padding-top: 2rem; }
+  @media (min-width: 48rem) {
+    .coluna { padding-top: 3rem; }
+    .conteudo { margin-top: 2.5rem; padding-top: 0; }
+  }
+
+  .aviso {
+    margin: 0 0 0.875rem;
+    padding: 0.875rem 1rem;
+    border-radius: 0.875rem;
+    background: var(--alerta-fundo);
+    color: var(--alerta);
+    font-weight: 600;
+  }
+
+  .vazio { margin: 0; font-size: 1.125rem; }
+
+  .cartao {
+    --luz: var(--luz-apagada);
+    padding: 1.25rem;
+    border: 1px solid var(--fio);
+    border-radius: 1.25rem;
+    background: var(--painel);
+  }
+  .cartao + .cartao { margin-top: 0.875rem; }
+
+  .topo {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.375rem 1rem;
+  }
+  .nome {
+    margin: 0;
+    font: 600 1.25rem/1.2 var(--placa);
+    overflow-wrap: anywhere;
+  }
+  .ip {
+    margin: 0.125rem 0 0;
+    color: var(--tinta-suave);
+    font-size: 0.9375rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .estado {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    font: 700 1.375rem/1.2 var(--placa);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* A luz: anel vazio quando apagada, cheia quando há o que dizer. */
+  .luz {
+    flex: none;
+    width: 0.8125rem;
+    height: 0.8125rem;
+    border: 2px solid var(--luz);
+    border-radius: 50%;
+  }
+  .cartao[data-estado="waking"] { --luz: var(--luz-ligando); }
+  .cartao[data-estado="on"] { --luz: var(--luz-ligado); }
+  .cartao[data-estado="failed"] { --luz: var(--luz-falha); }
+  .cartao[data-estado="waking"] .luz,
+  .cartao[data-estado="on"] .luz,
+  .cartao[data-estado="failed"] .luz { background: var(--luz); }
+  .cartao[data-estado="on"] .luz { box-shadow: 0 0 0.625rem var(--luz); }
+  .cartao[data-estado="waking"] .luz { animation: pulso 1.2s ease-in-out infinite; }
+  @keyframes pulso { 50% { opacity: 0.3; } }
+
+  /* Quanto dos 3 minutos de espera já passou. */
+  .espera {
+    height: 0.25rem;
+    margin-top: 1rem;
+    border-radius: 0.125rem;
+    background: var(--fio);
+    overflow: hidden;
+  }
+  .espera-passou {
+    width: 0;
+    height: 100%;
+    background: var(--luz-ligando);
+  }
+
+  .ligar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.625rem;
+    width: 100%;
+    min-height: 4.5rem;
+    margin-top: 1.25rem;
+    padding: 0 1rem;
+    border: 0;
+    border-radius: 1rem;
+    background: var(--energia);
+    color: #FFFFFF;
+    font: 700 1.5rem/1 var(--placa);
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .ligar svg { flex: none; width: 1.5rem; height: 1.5rem; }
+  @media (hover: hover) {
+    .ligar:hover:enabled { background: var(--energia-forte); }
+  }
+  .ligar:active:enabled { background: var(--energia-forte); transform: translateY(1px); }
+  .ligar:focus-visible { outline: 3px solid var(--tinta); outline-offset: 3px; }
+  .ligar:disabled {
+    background: var(--fio);
+    color: var(--tinta-suave);
+    cursor: default;
+  }
+
+  .dica, .erro, .ultimo { margin: 0.875rem 0 0; font-size: 0.9375rem; }
+  .erro { color: var(--alerta); font-weight: 600; overflow-wrap: anywhere; }
+  .ultimo { color: var(--tinta-suave); }
+
+  .rodape {
+    margin: 1.25rem 0 0;
+    color: var(--tinta-suave);
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Sem contato, o que está na tela é uma foto velha. */
+  .sem-contato .topo, .sem-contato .espera, .sem-contato .rodape { opacity: 0.45; }
+  .sem-contato .cartao[data-estado] .luz { animation: none; box-shadow: none; }
+
+  .so-leitor {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cartao[data-estado="waking"] .luz { animation: none; }
+    .ligar:active:enabled { transform: none; }
+  }
+</style>
+</head>
+<body>
+<div class="coluna">
+  <header>
+    <h1 class="marca">RemDesk</h1>
+  </header>
+
+  <main class="conteudo">
+    <p class="aviso" id="aviso" role="alert" hidden></p>
+    <p class="vazio" id="vazio" hidden>Nenhuma máquina configurada. Abra o app RemDesk no aparelho que fica em casa e adicione uma.</p>
+    <div id="maquinas"></div>
+    <p class="rodape" id="rodape" hidden></p>
+  </main>
+</div>
+
+<template id="modelo">
+  <section class="cartao" data-estado="unknown">
+    <div class="topo">
+      <div>
+        <h2 class="nome"></h2>
+        <p class="ip"></p>
+      </div>
+      <p class="estado"><span class="luz" aria-hidden="true"></span><span class="estado-texto">verificando…</span></p>
+    </div>
+    <div class="espera" aria-hidden="true" hidden><div class="espera-passou"></div></div>
+    <button class="ligar" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>
+      <span>Ligar</span>
+    </button>
+    <p class="erro" role="alert" hidden></p>
+    <p class="dica" hidden>Confira o cabo de rede, a energia e a opção de ligar pela rede na BIOS.</p>
+    <p class="ultimo" hidden></p>
+    <span class="so-leitor" aria-live="polite"></span>
+  </section>
+</template>
+
+<script>
+(function () {
+  'use strict';
+
+  var INTERVALO_MS = 2000;   // entre uma consulta e a seguinte
+  var LIMITE_MS = 8000;      // sem resposta nesse tempo, é "sem contato"
+  var ESPERA_S = 180;        // os 3 minutos antes de "não ligou"
+  var SEM_CONTATO = 'Sem contato com o agente.';
+  var TEXTO_DO_ESTADO = {
+    unknown: 'verificando…',
+    off: 'desligado',
+    on: 'ligado',
+    failed: 'não ligou'
+  };
+
+  var elAviso = document.getElementById('aviso');
+  var elVazio = document.getElementById('vazio');
+  var elMaquinas = document.getElementById('maquinas');
+  var elRodape = document.getElementById('rodape');
+  var modelo = document.getElementById('modelo');
+
+  var cartoes = new Map();   // id da máquina -> cartão
+  var temContato = true;
+  var consultando = false;
+  var proxima = 0;           // temporizador da próxima consulta
+  var epoca = 0;             // sobe a cada resposta de "Ligar"
+
+  /* Erro que o próprio agente devolveu, com o texto dele. */
+  function ErroDoAgente(texto) { this.message = texto; }
+
+  /* Faz um pedido ao agente e devolve o JSON da resposta. Qualquer coisa
+     que não seja uma resposta do agente vira "sem contato". */
+  async function pedir(metodo, caminho) {
+    var controle = new AbortController();
+    var limite = setTimeout(function () { controle.abort(); }, LIMITE_MS);
+    var resposta, corpo = null;
+    try {
+      resposta = await fetch(caminho, {
+        method: metodo,
+        headers: metodo === 'POST' ? { 'X-RemDesk': '1' } : {},
+        cache: 'no-store',
+        signal: controle.signal
+      });
+      try { corpo = await resposta.json(); } catch (e) { corpo = null; }
+    } catch (e) {
+      throw new Error(SEM_CONTATO);
+    } finally {
+      clearTimeout(limite);
+    }
+    if (resposta.ok && corpo && typeof corpo === 'object') return corpo;
+    if (corpo && typeof corpo.error === 'string' && corpo.error) {
+      throw new ErroDoAgente(corpo.error);
+    }
+    throw new Error(SEM_CONTATO);
+  }
+
+  function contato(ok, texto) {
+    temContato = ok;
+    document.body.classList.toggle('sem-contato', !ok);
+    if (ok) {
+      elAviso.hidden = true;
+      elAviso.textContent = '';
+    } else {
+      // Só mexe no texto quando muda, para o leitor de tela não repetir.
+      if (elAviso.textContent !== texto) elAviso.textContent = texto;
+      elAviso.hidden = false;
+    }
+  }
+
+  function plural(n, um, varios) { return n + ' ' + (n === 1 ? um : varios); }
+
+  /* "6 dias", "3 horas", "12 minutos". */
+  function tempo(segundos) {
+    if (segundos < 60) return 'menos de 1 minuto';
+    if (segundos < 3600) return plural(Math.floor(segundos / 60), 'minuto', 'minutos');
+    if (segundos < 86400) return plural(Math.floor(segundos / 3600), 'hora', 'horas');
+    return plural(Math.floor(segundos / 86400), 'dia', 'dias');
+  }
+
+  /* "hoje, 14:32", "ontem, 14:32" ou "08/12/2026, 14:32", na hora local. */
+  function dataHora(unix) {
+    var quando = new Date(unix * 1000);
+    var hora = quando.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    var meiaNoite = new Date();
+    meiaNoite.setHours(0, 0, 0, 0);
+    var dias = Math.round(
+      (meiaNoite - new Date(quando.getFullYear(), quando.getMonth(), quando.getDate())) / 86400000
+    );
+    if (dias === 0) return 'hoje, ' + hora;
+    if (dias === 1) return 'ontem, ' + hora;
+    return quando.toLocaleDateString('pt-BR') + ', ' + hora;
+  }
+
+  function criarCartao(id) {
+    var el = modelo.content.firstElementChild.cloneNode(true);
+    var c = {
+      id: id,
+      el: el,
+      nome: el.querySelector('.nome'),
+      ip: el.querySelector('.ip'),
+      estado: el.querySelector('.estado-texto'),
+      espera: el.querySelector('.espera'),
+      passou: el.querySelector('.espera-passou'),
+      botao: el.querySelector('.ligar'),
+      erro: el.querySelector('.erro'),
+      dica: el.querySelector('.dica'),
+      ultimo: el.querySelector('.ultimo'),
+      falado: el.querySelector('.so-leitor'),
+      maquina: null,
+      enviando: false,
+      textoDoErro: '',
+      segundos: 0,       // o "n" de "ligando… n s"
+      base: 0,           // segundos que o agente informou
+      recebido: 0,       // quando informou (relógio que não anda para trás)
+      estadoFalado: null
+    };
+    c.botao.addEventListener('click', function () { ligar(c); });
+    return c;
+  }
+
+  /* Guarda no cartão o que o agente disse sobre a máquina. */
+  function receber(c, maquina) {
+    c.maquina = maquina;
+    c.base = Number(maquina.waking_elapsed_secs) || 0;
+    c.recebido = performance.now();
+    c.segundos = Math.min(ESPERA_S, c.base);
+    pintar(c);
+  }
+
+  function pintar(c) {
+    var m = c.maquina;
+    var estado = m.state === 'waking' || TEXTO_DO_ESTADO[m.state] ? m.state : 'unknown';
+    var texto = estado === 'waking' ? 'ligando… ' + c.segundos + ' s' : TEXTO_DO_ESTADO[estado];
+
+    c.el.dataset.estado = estado;
+    // Nome e IP vêm da configuração: entram como texto, nunca como HTML.
+    c.nome.textContent = m.name;
+    c.ip.textContent = m.ip;
+    c.estado.textContent = texto;
+    c.botao.setAttribute('aria-label', 'Ligar ' + m.name);
+    c.botao.disabled = estado === 'waking' || c.enviando;
+
+    c.espera.hidden = estado !== 'waking';
+    c.passou.style.width = (estado === 'waking' ? (c.segundos / ESPERA_S) * 100 : 0) + '%';
+    c.dica.hidden = estado !== 'failed';
+
+    c.erro.hidden = !c.textoDoErro;
+    if (c.erro.textContent !== c.textoDoErro) c.erro.textContent = c.textoDoErro;
+
+    var ultimo = '';
+    var resultado = m.last_wake && m.last_wake.result;
+    if (resultado && resultado.kind === 'answered') {
+      ultimo = 'Último comando: ' + dataHora(m.last_wake.at_unix) +
+        ' — o desktop respondeu em ' + resultado.after_secs + ' s';
+    } else if (resultado && resultado.kind === 'timeout') {
+      ultimo = 'Último comando: ' + dataHora(m.last_wake.at_unix) +
+        ' — sem resposta em 3 minutos';
+    }
+    c.ultimo.hidden = !ultimo;
+    c.ultimo.textContent = ultimo;
+
+    // Para o leitor de tela: avisa a troca de estado, não cada segundo.
+    if (estado !== c.estadoFalado) {
+      if (c.estadoFalado !== null) {
+        c.falado.textContent = m.name + ': ' + (estado === 'waking' ? 'ligando' : texto);
+      }
+      c.estadoFalado = estado;
+    }
+  }
+
+  function mostrar(dados) {
+    var vistos = new Set();
+    dados.machines.forEach(function (maquina, i) {
+      var id = String(maquina.id);
+      vistos.add(id);
+      var c = cartoes.get(id);
+      if (!c) {
+        c = criarCartao(id);
+        cartoes.set(id, c);
+      }
+      if (elMaquinas.children[i] !== c.el) {
+        elMaquinas.insertBefore(c.el, elMaquinas.children[i] || null);
+      }
+      receber(c, maquina);
+    });
+    cartoes.forEach(function (c, id) {
+      if (!vistos.has(id)) {
+        c.el.remove();
+        cartoes.delete(id);
+      }
+    });
+    elVazio.hidden = dados.machines.length > 0;
+    elRodape.textContent = 'Agente no ar há ' + tempo(Number(dados.agent.uptime_secs) || 0) +
+      ' · v' + dados.agent.version;
+    elRodape.hidden = false;
+  }
+
+  async function consultar() {
+    if (consultando) return;
+    consultando = true;
+    clearTimeout(proxima);
+    var epocaDoPedido = epoca;
+    var velha = false;
+    try {
+      var dados = await pedir('GET', '/api/status');
+      if (epocaDoPedido !== epoca) {
+        // Um "Ligar" respondeu enquanto esta consulta viajava: ela pode
+        // trazer o estado de antes. Descarta e consulta de novo.
+        velha = true;
+      } else {
+        if (!dados.agent || !Array.isArray(dados.machines)) throw new Error(SEM_CONTATO);
+        mostrar(dados);
+        contato(true);
+      }
+    } catch (e) {
+      contato(false, e.message || SEM_CONTATO);
+    } finally {
+      consultando = false;
+      if (!document.hidden) proxima = setTimeout(consultar, velha ? 0 : INTERVALO_MS);
+    }
+  }
+
+  async function ligar(c) {
+    if (c.enviando) return;
+    c.enviando = true;
+    c.textoDoErro = '';
+    pintar(c);
+    try {
+      var maquina = await pedir('POST', '/api/machines/' + encodeURIComponent(c.id) + '/wake');
+      epoca += 1;
+      c.enviando = false;
+      receber(c, maquina);
+    } catch (e) {
+      c.enviando = false;
+      if (e instanceof ErroDoAgente) c.textoDoErro = e.message;
+      else contato(false, SEM_CONTATO);
+      pintar(c);
+    }
+  }
+
+  /* Entre uma consulta e outra, o "n s" anda sozinho. */
+  setInterval(function () {
+    if (!temContato) return;
+    cartoes.forEach(function (c) {
+      if (!c.maquina || c.maquina.state !== 'waking') return;
+      var n = Math.min(ESPERA_S, c.base + Math.floor((performance.now() - c.recebido) / 1000));
+      if (n !== c.segundos) {
+        c.segundos = n;
+        pintar(c);
+      }
+    });
+  }, 250);
+
+  // Com a aba escondida o navegador suspende os temporizadores: ao voltar,
+  // consulta na hora em vez de mostrar o que ficou.
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) clearTimeout(proxima);
+    else consultar();
+  });
+
+  consultar();
+})();
+</script>
+</body>
+</html>

@@ -361,6 +361,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "remdesk-agent-cli"
+version = "0.1.0"
+dependencies = [
+ "remdesk-agent",
+ "tokio",
+]
+
+[[package]]
 name = "remdesk-agent-jni"
 version = "0.1.0"
 dependencies = [

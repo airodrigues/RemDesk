@@ -604,7 +604,7 @@ A página é um arquivo só (HTML, CSS e JavaScript juntos, sem bibliotecas), em
 
 O `POST` leva o cabeçalho `X-RemDesk: 1`.
 
-- [ ] **Step 1: Escrever os testes que falham** em `http.rs`:
+- [x] **Step 1: Escrever os testes que falham** em `http.rs`:
 
   ```rust
   #[tokio::test] async fn raiz_devolve_a_pagina() {
@@ -614,12 +614,12 @@ O `POST` leva o cabeçalho `X-RemDesk: 1`.
   #[tokio::test] async fn rota_inexistente_e_404() { /* GET /qualquer → 404 */ }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.**
-- [ ] **Step 3: Escrever `index.html` e a rota.**
-- [ ] **Step 4: Escrever o programa de PC.** Lê o arquivo de configuração, monta `Agent` com `PingProbe` e `UdpWaker`, chama `bind`, `spawn_probe_loop` e `serve`, e encerra com Ctrl+C. Erros de configuração saem em português e com código de saída 1.
-- [ ] **Step 5: Rodar os testes.** `cargo test --workspace` → tudo verde.
-- [ ] **Step 6: Conferir à mão no PC.** Criar no diretório temporário da sessão um `teste.json` com `"allow_loopback": true`, `"broadcast": "127.255.255.255"` e uma máquina de IP `127.0.0.1`. Rodar `cargo run -p remdesk-agent-cli -- --config <caminho>` e abrir `http://127.0.0.1:8765/` no navegador: o cartão deve passar de "verificando…" para "ligado". Trocar o IP para `192.0.2.1`, reiniciar, tocar "Ligar": deve mostrar "ligando… n s" contando. Conferir também com a janela estreita (largura de celular).
-- [ ] **Step 7: Commit.** `git add -A && git commit -m "feat: pagina de controle e programa de PC"`
+- [x] **Step 2: Rodar e ver falhar.**
+- [x] **Step 3: Escrever `index.html` e a rota.**
+- [x] **Step 4: Escrever o programa de PC.** Lê o arquivo de configuração, monta `Agent` com `PingProbe` e `UdpWaker`, chama `bind`, `spawn_probe_loop` e `serve`, e encerra com Ctrl+C. Erros de configuração saem em português e com código de saída 1.
+- [x] **Step 5: Rodar os testes.** `cargo test --workspace` → tudo verde.
+- [x] **Step 6: Conferir à mão no PC.** Criar no diretório temporário da sessão um `teste.json` com `"allow_loopback": true`, `"broadcast": "127.255.255.255"` e uma máquina de IP `127.0.0.1`. Rodar `cargo run -p remdesk-agent-cli -- --config <caminho>` e abrir `http://127.0.0.1:8765/` no navegador: o cartão deve passar de "verificando…" para "ligado". Trocar o IP para `192.0.2.1`, reiniciar, tocar "Ligar": deve mostrar "ligando… n s" contando. Conferir também com a janela estreita (largura de celular).
+- [x] **Step 7: Commit.** `git add -A && git commit -m "feat: pagina de controle e programa de PC"`
 
 ---
 
