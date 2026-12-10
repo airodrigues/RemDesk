@@ -116,7 +116,7 @@ Ligado de longe, o desktop para na tela de login.
 
 **Escolha do dono: serviço, sem login automático.** A construção em duas etapas (C) foi proposta minha; ele ouviu e não se opôs. Assim o desktop continua protegido pela senha do Windows, que só ele sabe.
 
-Ressalva registrada: a Microsoft não publica um manual de como um serviço captura essas telas; o que existe são relatos de outros desenvolvedores. Por isso é o primeiro risco a validar (R1). Se falhar, a alternativa é o caminho A, e a decisão volta ao dono.
+Ressalva registrada: a página da Microsoft sobre a função de captura diz que só um processo com a conta do sistema acessa a área de trabalho segura, e que a captura precisa ser refeita quando o Windows troca de ambiente (lido pelo leitor independente deste design em 2026-12-10). Não há um manual do conjunto (serviço, ajudante dentro da sessão, mouse e teclado nessas telas); para isso só há relatos de outros desenvolvedores. Por isso são os primeiros riscos a validar (R1 e R2). Se falharem, a alternativa é o caminho A, e a decisão volta ao dono.
 
 ### 6.3 Quem pode conectar
 
@@ -147,7 +147,14 @@ Ressalva registrada: a Microsoft não publica um manual de como um serviço capt
 
 **Escolha do dono em 2026-12-10: certificado do Tailscale**, com o nome atual da máquina.
 
-Quem apresenta o certificado é proposta minha (seção 14.3): o `tailscale serve`, que fica na frente do programa, em vez de o programa cuidar do HTTPS sozinho.
+Quem apresenta o certificado ao navegador é proposta minha (seção 14.3):
+
+| Abordagem | Como funciona | Preço a pagar |
+|---|---|---|
+| **O próprio programa** | O programa pede o certificado ao Tailscale, escuta só no endereço do desktop no Tailscale e pergunta ao Tailscale local quem é cada aparelho que chega | Mais código nosso (HTTPS e renovação do certificado) e uma regra de firewall |
+| **`tailscale serve` na frente** | O Tailscale recebe a conexão HTTPS e repassa ao programa, que escuta em `127.0.0.1`; a identidade vem em cabeçalhos do pedido | Menos código, mas qualquer programa de outra conta deste Windows consegue forjar esses cabeçalhos, ou ocupar a porta local quando o RemDesk não está no ar e receber a senha que o dono digitar |
+
+**Escolha: o próprio programa.** Este desktop tem outras contas do Windows (seção 5), e o serviço terá poderes de sistema. Com o certificado na mão do programa, quem ocupar o lugar dele não consegue se passar por ele: o navegador acusa o certificado errado. O `tailscale serve` fica como alternativa se a validação falhar (R7), com esses limites registrados.
 
 ## 7. Como funciona
 
@@ -156,10 +163,11 @@ Quem apresenta o certificado é proposta minha (seção 14.3): o `tailscale serv
 ┌───────────┐  Tailscale  ┌──────────────────┐ pacote de ligar ┌────────────────────────────────┐
 │ S25 Ultra │ ──────────► │ S22 (fase 1)     │ ──────────────► │ Desktop                        │
 └───────────┘             └──────────────────┘                 │                                │
-                                                               │  Tailscale (serve, HTTPS)      │
-┌───────────┐  Tailscale: vídeo da tela  ◄──────────────────── │      │ só 127.0.0.1            │
-│ Notebook  │ ◄──────────────────────────────────────────────► │  RemDesk (programa do desktop) │
-│(navegador)│  mouse e teclado ──────────────────────────────► │      │                         │
+                                                               │  Tailscale                     │
+┌───────────┐  Tailscale: vídeo da tela  ◄──────────────────── │      │ HTTPS, só no endereço   │
+│ Notebook  │ ◄──────────────────────────────────────────────► │      │ do Tailscale            │
+│(navegador)│  mouse e teclado ──────────────────────────────► │  RemDesk (programa do desktop) │
+│           │                                                  │      │                         │
 └───────────┘                                                  │  tela, mouse e teclado         │
                                                                └────────────────────────────────┘
 ```
@@ -227,7 +235,8 @@ Um programa que o dono inicia na própria sessão do Windows. Ele:
 - **Captura a tela** de um monitor por vez. O Windows oferece uma interface para isso (Desktop Duplication) que só entrega imagem quando algo muda na tela e informa o ponteiro do mouse à parte.
 - **Comprime o vídeo** com o compressor da placa (H.264 é o ponto de partida; o formato fica atrás de uma abstração).
 - **Injeta mouse e teclado** no Windows.
-- **Serve a página, a senha e a conexão** em `127.0.0.1`, numa porta fixa. O `tailscale serve` publica isso em HTTPS na rede do Tailscale.
+- **Serve a página, a senha e a conexão** em HTTPS, escutando só no endereço do desktop no Tailscale (`100.111.150.85`). O certificado é o que o Tailscale emite para `desktop-air.tail7bce2d.ts.net`; o programa o pede ao Tailscale e o renova antes de vencer. A chave do certificado fica em arquivo que as outras contas comuns do Windows não conseguem ler.
+- **Modo de desenvolvimento:** para os testes neste desktop, o programa aceita, com uma chave de configuração explícita, servir em `127.0.0.1` sem HTTPS e sem a conferência de identidade (como o `allow_loopback` da fase 1). Fora desse modo, conexões vindas do próprio desktop são recusadas.
 
 Limites conhecidos da etapa 1: não enxerga a tela de login, a UAC nem a tela bloqueada, e não digita em janelas abertas "como administrador". Serve para ver a tela funcionando cedo e para medir nitidez e atraso.
 
@@ -240,7 +249,7 @@ O mesmo programa passa a rodar como serviço:
 - **Lança um ajudante dentro da sessão** que está na tela do computador. É o ajudante que captura, comprime e injeta mouse e teclado. Quando a sessão muda (login, saída da conta), o serviço lança um ajudante novo na sessão nova.
 - **Acompanha a troca de ambiente.** O Windows mostra a tela de login, a UAC e a tela bloqueada em um ambiente separado do da área de trabalho. O ajudante percebe a troca e passa a capturar e a injetar no ambiente que está à vista. A página mostra a imagem de novo em até 3 s depois de cada troca.
 - **Ctrl+Alt+Del.** O Windows não aceita essa combinação vinda de um programa comum. Aceita de um serviço, se uma política do Windows estiver ligada para isso (`SoftwareSASGeneration`). Isso foi lido em 2026-12-10 em um texto da Microsoft e na documentação de outro programa do gênero; a página oficial da função não lista a regra, então é para conferir na hora de construir. Mudar a política exige autorização do dono. Neste desktop o login não pede Ctrl+Alt+Del, então sem a política só se perde o botão.
-- **Instalar e desinstalar** são comandos do próprio programa, rodados como administrador com autorização do dono. Desinstalar deixa o Windows como estava: sem o serviço, sem os arquivos e sem a configuração do `tailscale serve`.
+- **Instalar e desinstalar** são comandos do próprio programa, rodados como administrador com autorização do dono. Desinstalar deixa o Windows como estava: sem o serviço, sem os arquivos e sem a regra de firewall.
 
 Só a sessão física do computador é atendida. Sessões de Área de Trabalho Remota do Windows ficam de fora.
 
@@ -248,7 +257,7 @@ Só a sessão física do computador é atendida. Sessões de Área de Trabalho R
 
 - **Resolução nativa** do monitor escolhido. A página ajusta à janela e oferece "tamanho real", com rolagem, para ler texto pequeno.
 - **Nada de fila.** O programa comprime sempre a imagem mais recente. Se a conexão não escoa, ele pula quadros e baixa a qualidade.
-- **Nitidez com a tela parada.** Quando a tela para de mudar, o programa manda em até 1 s um quadro de refinamento, com qualidade alta.
+- **Nitidez com a tela parada.** Quando a tela para de mudar, o programa manda em até 1 s um refinamento: uma imagem com cor completa e qualidade alta, que a página põe no lugar do último quadro de vídeo. O vídeo comprimido reduz a resolução das cores, o que borra as bordas de texto colorido; o refinamento desfaz isso. Com a tela parada, o texto na página tem de estar tão legível quanto no monitor.
 - **Tela parada não gasta internet.** Só vai um sinal de vida por segundo.
 - **Ao conectar**, a imagem aparece em até 2 s.
 - **Enquanto há alguém conectado**, o programa mantém o desktop e os monitores acordados. Ao desconectar, devolve o comportamento normal. Ele não muda as configurações de energia do Windows.
@@ -266,8 +275,9 @@ Se algum programa esconder o ponteiro, a página acompanha.
 
 - **Mouse:** posição dentro do monitor mostrado, botões esquerdo, direito e do meio, roda vertical e horizontal. A conversão de posição precisa valer para o monitor em coordenadas negativas.
 - **Teclado, regra geral:** o que o dono digita no notebook é o que aparece no desktop, mesmo que os dois teclados tenham layouts diferentes. Para isso:
-  - tecla que produz um caractere (letra, número, acento, ç), sem Ctrl, Alt ou tecla Windows apertados, vai como **texto**: o notebook decide o caractere;
-  - todo o resto (atalhos, setas, Enter, F1 a F12, Ctrl+C) vai como **tecla**, pela posição no teclado.
+  - tecla que produz um caractere (letra, número, acento, ç) vai como **texto**: o notebook decide o caractere. Isso inclui os caracteres que só saem com a tecla AltGr, que o Windows enxerga como Ctrl+Alt;
+  - tecla apertada junto com Ctrl, Alt ou a tecla Windows como atalho (sem produzir caractere) vai como **tecla**;
+  - todo o resto (setas, Enter, F1 a F12) também vai como **tecla**, pela posição no teclado.
 - **Teclas especiais:** em tela cheia, no Chrome e no Edge, Alt+Tab, Esc e (se o navegador permitir) a tecla Windows vão para o desktop. Fora da tela cheia ficam no notebook. Atalhos do próprio navegador (Ctrl+W, Ctrl+T) só chegam ao desktop em tela cheia.
 - **Nenhuma tecla presa.** Quando a página perde o foco ou a conexão cai, o programa solta todas as teclas e botões que estavam apertados.
 - **Toque (S25), só o básico:** toque é clique; toque longo é clique com o botão direito; arrastar com dois dedos é a roda do mouse; um botão abre o teclado do celular e o que for digitado vai como texto.
@@ -277,7 +287,7 @@ Se algum programa esconder o ponteiro, a página acompanha.
 - **O dono define a senha no próprio desktop**, por um comando do programa. Ela nunca é definida pela página, e o agente de IA nunca a vê. Mínimo de 10 caracteres.
 - **Fica guardada só como resumo criptográfico lento** (do tipo usado para senhas, que não permite voltar ao texto), em um arquivo que as outras contas comuns do Windows não conseguem ler.
 - **É pedida toda vez que a página é aberta.** Se a conexão cair com a página ainda aberta, ela reconecta sozinha sem pedir a senha de novo, por até 5 minutos. As sessões abertas ficam só na memória do programa: se o programa ou o desktop reiniciar, a senha é sempre pedida de novo.
-- **Limite de tentativas:** depois de 5 senhas erradas, o programa recusa novas tentativas por 1 minuto; cada novo erro dobra a espera, até 15 minutos. O limite vale para todos os aparelhos juntos.
+- **Limite de tentativas:** depois de 5 senhas erradas, o programa recusa novas tentativas por 1 minuto; cada novo erro dobra a espera, até 15 minutos. O limite é contado por aparelho do Tailscale: um aparelho que erra não tranca os outros, e o dono não fica preso de fora por causa de tentativas feitas de outro aparelho.
 - **Uma conexão por vez.** Uma conexão nova, com a senha certa, derruba a anterior.
 - **Registro:** o programa anota em arquivo cada conexão (início, fim e endereço do aparelho no Tailscale) e cada senha errada. A tela de senha mostra o último acesso e, se houver, quantas tentativas erradas ocorreram desde então.
 
@@ -293,7 +303,7 @@ Até essa etapa, o dono usa o favorito.
 
 ## 9. Interface
 
-HTTP e WebSocket, servidos em `127.0.0.1`. Como na fase 1, as mensagens não dependem do Tailscale: o que depende dele (quem é o aparelho) fica em uma camada fina na entrada.
+HTTPS e WebSocket seguro, servidos no endereço do desktop no Tailscale. Como na fase 1, as mensagens não dependem do Tailscale: o que depende dele (quem é o aparelho) fica em uma camada fina na entrada.
 
 | Chamada | O que faz |
 |---|---|
@@ -306,7 +316,12 @@ Pela conexão de trabalho passam:
 - **Do desktop para a página:** configuração do vídeo; quadros de vídeo; desenho, visibilidade e posição do ponteiro; lista de monitores; tipo de tela à vista (área de trabalho, ou tela de login/UAC/bloqueio); sinal de vida a cada 1 s; medição de atraso; aviso de "outro aparelho assumiu".
 - **Da página para o desktop:** movimento, botões e roda do mouse; tecla apertada e solta; texto; troca de monitor; pedido de quadro completo; ações (Ctrl+Alt+Del, bloquear); sinal de vida.
 
-**Medição de atraso:** cada comando da página leva a hora em que saiu. O programa marca o primeiro quadro capturado depois de aplicar o comando, e a página calcula o tempo entre o comando sair e esse quadro aparecer. É o número do painel de diagnóstico e dos testes de aceite.
+**Medição de atraso.** O número do painel de diagnóstico e dos testes de aceite é a soma de duas parcelas:
+
+- **ida do comando:** metade do tempo de ida e volta da conexão, medido pelo sinal de vida;
+- **volta da imagem:** para cada quadro de vídeo, o tempo entre a captura no desktop e o quadro aparecer na página. Cada quadro leva a hora da captura, e os relógios dos dois lados são acertados pelo sinal de vida.
+
+A mediana é calculada sobre os quadros recebidos enquanto a tela muda. O tempo que o próprio programa em uso leva para reagir não entra na conta.
 
 O formato exato das mensagens fica a critério de quem constrói.
 
@@ -314,17 +329,18 @@ O formato exato das mensagens fica a critério de quem constrói.
 
 **As barreiras, de fora para dentro:**
 
-1. **A rede do Tailscale.** O programa escuta só em `127.0.0.1`, que nenhuma outra máquina alcança. Quem publica a página é o `tailscale serve`, que só atende a rede do Tailscale do dono. Não há porta aberta na rede de casa nem regra nova no firewall. Isso resolve, para o desktop, o limite apontado na revisão da fase 1: lá o agente confia no endereço de origem, que um aparelho da rede de casa poderia forjar; aqui a rede de casa não chega ao programa.
-2. **A identidade no Tailscale.** O `tailscale serve` informa, em cabeçalhos do pedido, de quem é o aparelho que chegou, e apaga cabeçalhos iguais que venham de fora. O programa recusa todo pedido sem esses cabeçalhos ou de um login diferente do login do dono, gravado na instalação.
+1. **A rede do Tailscale.** O programa escuta só no endereço do desktop no Tailscale, nunca no endereço da rede de casa. A regra de firewall que libera a porta vale só para a interface do Tailscale.
+2. **A identidade no Tailscale.** Para cada conexão que chega, o programa pergunta ao Tailscale deste desktop de quem é o aparelho do outro lado. O Tailscale responde com base na chave criptográfica do aparelho, não no endereço que o pacote diz ter. O programa recusa a conexão se o Tailscale não reconhecer o aparelho, se o login for diferente do login do dono (gravado na instalação) ou se a conexão vier do próprio desktop. Isso resolve, para o desktop, o limite apontado na revisão da fase 1: lá o agente confia no endereço de origem, que um aparelho da rede de casa poderia forjar.
 3. **A senha do RemDesk** (seção 8.6).
 4. **A senha do Windows**, quando a sessão está na tela de login ou bloqueada.
 
 **O que cada barreira não cobre:**
 
 - **Sessão deixada aberta.** O dono decidiu que fechar a página não bloqueia o Windows. Nesse estado a barreira 4 não existe; a senha do RemDesk é a que vale. O botão "Bloquear" existe para quando ele quiser.
-- **Programas e contas do próprio desktop.** Um programa rodando no desktop consegue bater direto em `127.0.0.1` e forjar os cabeçalhos da barreira 2. Isso importa porque existem outras contas no Windows (`admin` e as duas de ferramentas de IA) e porque o serviço tem poderes de sistema: sem cuidado, ele seria um caminho para uma conta comum controlar a sessão do dono. Por isso a senha e o limite de tentativas valem para todo pedido, de onde vier. Como defesa a mais, o programa confere que quem abriu a conexão local é o processo do próprio Tailscale, se isso se mostrar viável (fica a critério de quem constrói; se não for, registrar como limite conhecido).
-- **Páginas maliciosas** abertas em um navegador do próprio desktop não conseguem forjar os cabeçalhos da barreira 2, e o programa confere `Host` e `Origin` em todo pedido, como na fase 1.
-- **O S22 está na mesma rede do Tailscale e não tem bloqueio de tela.** Quem pegar o S22 alcança a tela de senha do RemDesk. Só a tela de senha.
+- **Programas e contas do próprio desktop.** Existem outras contas neste Windows (`admin` e as duas de ferramentas de IA), e o serviço tem poderes de sistema: sem cuidado, ele seria um caminho para uma conta comum controlar a sessão do dono. Três cuidados: conexões vindas do próprio desktop são recusadas, então um programa local nem chega à conferência de senha; os arquivos da senha e da chave do certificado não são legíveis por contas comuns; e um programa que ocupe a porta quando o RemDesk não está no ar não tem o certificado, então o navegador do dono acusa o erro. **Se o navegador avisar que o certificado do endereço do desktop é inválido, o dono não deve prosseguir nem digitar a senha.** Limite conhecido: uma conta com poderes de administrador neste Windows consegue tudo, com ou sem o RemDesk.
+- **Páginas maliciosas** abertas no navegador de um aparelho do dono não conseguem comandar o programa: ele confere `Host` e `Origin` em todo pedido, como na fase 1, e as chamadas que mudam estado exigem a sessão aberta pela senha.
+- **O S22 está na mesma rede do Tailscale e não tem bloqueio de tela.** Quem pegar o S22 alcança a tela de senha do RemDesk. Só a tela de senha, e as tentativas erradas feitas dele só bloqueiam o próprio S22.
+- **Aparelhos marcados com "tag" no Tailscale** não têm dono para o Tailscale informar; são recusados. Hoje o dono não tem nenhum.
 - **Senha salva no navegador.** Se o dono salvar a senha do RemDesk no navegador do notebook, ela deixa de proteger contra o notebook roubado e desbloqueado. Recomendação: não salvar.
 - **A conta `admin`.** Se ela não tiver senha, a barreira 4 não vale na tela de login. Pendência do dono (seção 15).
 
@@ -342,12 +358,12 @@ Antes de construir o produto, validar com o teste mais barato possível. "Agente
 |---|---|---|---|
 | R1 | Um processo com poderes de sistema não consegue capturar a tela bloqueada e a UAC | Protótipo descartável: um programa mínimo, lançado com a conta do sistema dentro da sessão, grava uma imagem a cada 2 s. O dono bloqueia a tela (Win+L), desbloqueia e abre algo que peça permissão. O agente confere as imagens | Dono e agente juntos; pede autorização para lançar o programa |
 | R2 | Esse processo não consegue injetar mouse e teclado nessas telas, ou o campo de senha não aceita caracteres enviados como texto (seção 8.5) | Mesmo protótipo: na tela bloqueada, ele move o mouse e digita no campo de senha uma frase de teste (não a senha verdadeira), primeiro como texto e depois como teclas; o dono aperta o "olho" do campo e o agente confere a imagem. Na UAC, ele clica em "Não" | Dono e agente juntos |
-| R3 | A tela de login logo depois de ligar não é capturável, ou o compressor da placa não funciona antes do login | Protótipo de serviço mínimo que grava imagens e comprime alguns quadros desde a inicialização; o dono reinicia, espera 2 minutos na tela de login, entra e o agente lê os arquivos depois | Dono (reinicia o desktop) |
-| R4 | O Tailscale não conecta na tela de login, mesmo no modo "sem supervisão" (há relatos de falha), ou o `tailscale serve` não atende antes do login | O dono liga o modo, reinicia e, antes de entrar na conta, abre no S25 o endereço HTTPS do desktop, onde o protótipo do R3 responde uma página mínima. R3 e R4 cabem no mesmo reinício | Dono |
+| R3 | A tela de login logo depois de ligar não é capturável, ou o compressor da placa não funciona antes do login, ou o Windows sobe sem tela nenhuma quando os monitores estão como o dono costuma deixar | Protótipo de serviço mínimo que grava imagens e comprime alguns quadros desde a inicialização. O dono deixa os monitores como ficam quando ele está fora, desliga o desktop, liga pela página do S22, espera 2 minutos na tela de login e entra; o agente lê os arquivos depois | Dono (desliga e liga o desktop) |
+| R4 | O Tailscale não conecta na tela de login, mesmo no modo "sem supervisão" (há relatos de falha), ou o programa não consegue servir o HTTPS e identificar o aparelho antes do login | O dono liga o modo "sem supervisão" antes do teste do R3. No mesmo teste, antes de entrar na conta, ele abre no S25 o endereço HTTPS do desktop: o protótipo do R3 responde uma página mínima que mostra o login que o Tailscale informou | Dono, no mesmo teste do R3 |
 | R5 | O compressor da placa não entrega vídeo com atraso baixo a partir do programa | Protótipo: capturar e comprimir a tela por 30 s, gravar em arquivo e medir o tempo por quadro | Agente |
-| R6 | O navegador não descomprime esse vídeo, ou o texto fica borrado | Página de teste em `127.0.0.1` neste desktop; depois o dono olha no notebook e julga a nitidez. Se o texto colorido borrar, testar outros ajustes e formatos (HEVC, AV1) | Agente; depois o dono |
-| R7 | O `tailscale serve` não repassa WebSocket, não entrega os cabeçalhos de identidade nessa conexão ou acrescenta atraso demais | Depois de o dono ligar o HTTPS: um servidor de eco mínimo atrás do `serve`, aberto pelo nome do desktop | Agente; pede autorização para configurar o `serve` |
-| R8 | Com os monitores de casa desligados no botão, ou dormindo, o Windows fica sem tela para capturar | Com o protótipo do R5 rodando, o dono desliga os dois monitores por um minuto e religa; o agente confere se os quadros continuaram | Dono e agente juntos |
+| R6 | O navegador não descomprime esse vídeo, ou o texto fica borrado mesmo com o refinamento da seção 8.3 | Página de teste em `127.0.0.1` neste desktop; depois o dono olha no notebook e julga a nitidez, com a tela parada e rolando um texto | Agente; depois o dono |
+| R7 | O programa não consegue obter o certificado do Tailscale, escutar só no endereço do Tailscale ou saber pelo Tailscale quem é o aparelho; ou um aparelho da rede de casa consegue alcançar a porta | Depois de o dono ligar o HTTPS: um servidor mínimo que pede o certificado, escuta no endereço do Tailscale e mostra o que o Tailscale responde sobre quem chegou. O dono abre pelo S25; o agente tenta pelo endereço da rede de casa, que tem de falhar | Agente e dono; pede autorização para a regra de firewall |
+| R8 | Com os monitores de casa desligados no botão, ou dormindo, com a sessão já aberta, o Windows fica sem tela para capturar | Com o protótipo do R5 rodando, o dono põe os dois monitores no estado em que costuma deixá-los por um minuto e volta; o agente confere se os quadros continuaram. O caso de ligar o desktop já com os monitores assim está no R3 | Dono e agente juntos |
 | R9 | Em tela cheia, o navegador não entrega Alt+Tab ou a tecla Windows à página | Página de teste que mostra as teclas recebidas; o dono testa no notebook, no Chrome e no Edge | Dono |
 | R10 | Texto injetado como caractere chega errado em algum programa que o dono usa (Claude, terminal) | Protótipo que digita uma frase com acentos em cada programa, com o dono olhando | Dono e agente juntos |
 | R11 | De fora de casa, o atraso ou a velocidade de envio da internet de casa não dão uma imagem usável | Com a etapa 1 pronta, o dono usa pelo notebook no 4G/5G do celular e lê o painel de diagnóstico; `tailscale ping` diz se o caminho é direto ou por retransmissão | Dono |
@@ -356,9 +372,9 @@ O que acontece se falhar:
 
 - **R1, R2 ou R3:** o caminho do serviço não serve. A alternativa é o login automático com programa comum (abordagem A da seção 6.2), e a decisão volta ao dono. Exceção: se no R2 só o envio como texto falhar, nas telas de login, bloqueio e UAC tudo passa a ir como tecla, pela posição, e a página avisa que ali vale o layout do teclado do desktop.
 - **R4:** investigar; se não houver jeito, a alternativa também passa pelo login automático, e a decisão volta ao dono.
-- **R5 ou R6:** trocar de formato de vídeo ou de compressor; em último caso, reabrir a escolha da seção 6.4.
-- **R7:** o programa passa a cuidar do HTTPS sozinho, com o certificado que o Tailscale emite, e pergunta ao Tailscale local quem é o aparelho.
-- **R8:** deixar os monitores dormindo em vez de desligados; se nem assim, um adaptador que simula monitor (custa pouco) ou os monitores virtuais já instalados. Decisão do dono.
+- **R5 ou R6:** trocar de compressor ou de formato de vídeo; em último caso, reabrir a escolha da seção 6.4. Para o texto borrado em movimento, trocar de formato pode não resolver: a redução das cores vem do modo de compressão, e o modo com cor completa depende do que o notebook consegue descomprimir. O refinamento com a tela parada é o que garante a leitura.
+- **R7:** a alternativa é o `tailscale serve` na frente do programa (seção 6.5), com os limites dele registrados, e a decisão volta ao dono.
+- **R8, ou a parte dos monitores do R3:** deixar os monitores dormindo em vez de desligados; se nem assim, um adaptador que simula monitor (custa pouco) ou os monitores virtuais já instalados. Decisão do dono.
 - **R9:** os atalhos que não chegam viram botões na página.
 - **R10:** aquele programa recebe as teclas pela posição, com um aviso sobre layouts diferentes.
 - **R11:** ajustar qualidade e resolução; se a causa for retransmissão, investigar a rede.
@@ -369,9 +385,9 @@ Os riscos R1 a R4 são da etapa 2, mas são validados no começo, antes da etapa
 
 | Etapa | O que entrega | Depende de |
 |---|---|---|
-| 0 | Riscos da seção 11 validados com protótipos descartáveis | Dono ligar o HTTPS no Tailscale; autorizações pedidas na hora |
+| 0 | Riscos da seção 11 validados com protótipos descartáveis | Dono ligar o HTTPS e o modo "sem supervisão" no Tailscale; autorizações pedidas na hora |
 | 1 | Programa comum: página, senha, tela, mouse e teclado, com a conta do Windows já aberta | Etapa 0 |
-| 2 | Serviço: inicia com o Windows; tela de login, UAC e tela bloqueada; Ctrl+Alt+Del; instalar e desinstalar | Etapa 1; modo "sem supervisão" do Tailscale |
+| 2 | Serviço: inicia com o Windows; tela de login, UAC e tela bloqueada; Ctrl+Alt+Del; instalar e desinstalar | Etapa 1 |
 | 3 | Link "Conectar" na página do S22 | Aceite da fase 1 concluído (não antes de 2026-12-17, 13:35) |
 
 Os protótipos da etapa 0 são descartáveis: não viram produto.
@@ -384,8 +400,8 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 
 1. **(dono)** Notebook no Wi-Fi de casa, com Tailscale: abrir o endereço, digitar a senha, ver a tela, clicar e digitar. O painel de diagnóstico mostra atraso mediano de até 80 ms.
 2. **(dono)** Notebook fora de casa (4G/5G): o mesmo. O atraso mediano fica em até 80 ms mais o tempo de ida e volta da rede. O dono julga se o texto está nítido e o mouse confortável; o julgamento dele é o critério final.
-3. Pelo IP do desktop na rede de casa, a porta não responde. Um pedido direto a `127.0.0.1` sem os cabeçalhos de identidade recebe recusa. **(dono)** De um aparelho com o Tailscale desligado, o endereço não abre.
-4. Cinco senhas erradas levam ao bloqueio temporário, e a senha certa durante o bloqueio também é recusada.
+3. Pelo IP do desktop na rede de casa, a porta não responde. Uma conexão feita do próprio desktop ao endereço dele no Tailscale é recusada. **(dono)** De um aparelho com o Tailscale desligado, o endereço não abre.
+4. Cinco senhas erradas de um aparelho levam ao bloqueio temporário daquele aparelho, e a senha certa vinda dele durante o bloqueio também é recusada. Outro aparelho continua entrando com a senha certa.
 5. Conectar de um segundo aparelho derruba o primeiro, que mostra o aviso.
 6. **(dono)** Iniciar um trabalho, fechar a aba, reconectar minutos depois: o trabalho continuou e a tela está onde ficou.
 7. Trocar de monitor mostra o outro monitor, e o clique cai no lugar certo nos dois.
@@ -393,7 +409,7 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 9. Tirar o foco da página com o Ctrl apertado não deixa o Ctrl preso no desktop.
 10. Derrubar o programa faz a página mostrar "Sem contato com o desktop." em até 5 s.
 11. **(dono)** No S25: abrir a página, ver a tela, tocar para clicar e digitar uma palavra pelo teclado do celular.
-12. Os testes automáticos passam: regras da senha e do limite de tentativas, uma conexão por vez, recusa sem identidade, conversão de posição do mouse (inclusive coordenadas negativas), tabela de teclas, regra de "nada de fila" e leitura e escrita das mensagens.
+12. Os testes automáticos passam: regras da senha e do limite de tentativas por aparelho, uma conexão por vez, recusa de aparelho sem identidade, de outro login e do próprio desktop, conversão de posição do mouse (inclusive coordenadas negativas), tabela de teclas, regra de "nada de fila" e leitura e escrita das mensagens.
 
 **Etapa 2:**
 
@@ -403,7 +419,7 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 16. **(dono)** Sair da conta pelo menu do Windows: a tela de login aparece em até 10 s, sem a página pedir a senha do RemDesk de novo.
 17. **(dono)** Reiniciar pelo menu do Windows: a página mostra "Sem contato" e, quando o serviço volta, volta a responder sozinha, pede a senha do RemDesk de novo e mostra a tela de login.
 18. **(dono)** Três dias seguidos com o desktop ligado sem o serviço cair (lido no registro do programa e no histórico de serviços do Windows).
-19. Desinstalar remove o serviço, os arquivos e a configuração do `tailscale serve`.
+19. Desinstalar remove o serviço, os arquivos e a regra de firewall.
 
 **Etapa 3:**
 
@@ -441,14 +457,14 @@ Os itens 8 a 15 ele aceitou com "é isso aí, perfeito". Os itens 16 a 18 ele ou
 
 Estas ele precisa conferir ao ler.
 
-19. **O `tailscale serve` fica na frente do programa**, que escuta só em `127.0.0.1`. Motivo: menos código, certificado renovado sozinho e a rede de casa não alcança o programa. Preço: mais uma peça do Tailscale em uso, e uma configuração do Tailscale neste desktop.
-20. **O programa só atende o login do dono no Tailscale.** Se um dia ele compartilhar o desktop com outra conta do Tailscale, essa conta não entra.
-21. **Regras da senha:** mínimo de 10 caracteres; definida só no desktop; pedida a cada abertura da página; reconexão sem senha por até 5 minutos com a página aberta; bloqueio depois de 5 erros, de 1 a 15 minutos.
+19. **O próprio programa cuida do HTTPS**, com o certificado do Tailscale, escutando só no endereço do Tailscale e perguntando ao Tailscale quem é cada aparelho (seção 6.5). Motivo: um programa de outra conta deste Windows não consegue se passar pelo RemDesk nem forjar quem está conectando. Preço: mais código nosso e uma regra de firewall, que pede autorização. O `tailscale serve` na frente, mais simples, fica como alternativa. O leitor independente apontou esse problema; a primeira versão deste documento usava o `tailscale serve`.
+20. **O programa só atende o login do dono no Tailscale**, e recusa conexões vindas do próprio desktop. Se um dia ele compartilhar o desktop com outra conta do Tailscale, essa conta não entra.
+21. **Regras da senha:** mínimo de 10 caracteres; definida só no desktop; pedida a cada abertura da página; reconexão sem senha por até 5 minutos com a página aberta; bloqueio depois de 5 erros, de 1 a 15 minutos, contado por aparelho.
 22. **Registro de acessos** em arquivo, e "último acesso" na tela de senha.
 23. **O ponteiro é o do notebook**, com o desenho do desktop, para responder na hora.
 24. **Teclado misto:** caracteres vão como texto, atalhos vão como tecla. Preço: algum programa pode estranhar o texto (risco R10).
 25. **Toque no celular:** toque é clique, toque longo é botão direito, dois dedos é a roda, e um botão abre o teclado.
-26. **Resolução nativa**, com ajuste à janela e opção de tamanho real.
+26. **Resolução nativa**, com ajuste à janela e opção de tamanho real; e, com a tela parada, uma imagem de refinamento com cor completa, para o texto ficar tão legível quanto no monitor.
 27. **O desktop não dorme enquanto há alguém conectado.** Depois de desconectar, vale a configuração do Windows; se o Windows estiver ajustado para suspender por ociosidade, um trabalho deixado rodando pode ser interrompido (pendência do dono, seção 15).
 28. **Painel de diagnóstico** na página, com atraso, quadros por segundo e uso de internet.
 29. **Metas de atraso:** até 80 ms em casa; fora, 80 ms mais a ida e volta da rede. O julgamento do dono é o critério final.
@@ -466,8 +482,9 @@ Estas ele precisa conferir ao ler.
 - **Conferir a conta `admin` do Windows:** se é dele, se tem senha, e se pode ser desativada.
 - **Conferir a suspensão por ociosidade** do Windows, para um trabalho deixado rodando não ser interrompido.
 - **Escolher a senha do RemDesk** e digitá-la no desktop quando o programa pedir. Não salvar no navegador.
-- **Autorizar, quando chegar a hora:** a configuração do `tailscale serve`; os protótipos da etapa 0; a instalação do serviço; a política do Ctrl+Alt+Del, se quiser o botão.
-- **Etapa 2: ligar o modo "executar sem supervisão"** do Tailscale no desktop.
+- **Ligar o modo "executar sem supervisão"** do Tailscale no desktop, já na etapa 0 (o agente guia na hora).
+- **Autorizar, quando chegar a hora:** a regra de firewall para a porta do RemDesk na interface do Tailscale; os protótipos da etapa 0; a instalação do serviço; a política do Ctrl+Alt+Del, se quiser o botão.
+- **Se o navegador acusar certificado inválido** no endereço do desktop, não prosseguir nem digitar a senha.
 - **Fazer os testes marcados (dono)** nas seções 11 e 13 e contar o resultado.
 - **Desativar a expiração da chave do desktop** no Tailscale (expira em 2027-06-07).
 - **Dizer a resolução da tela do notebook**, quando lembrar; ajuda a ajustar a nitidez.
@@ -478,7 +495,8 @@ Estas ele precisa conferir ao ler.
 - Qual interface usar para o compressor da placa, e os ajustes dele.
 - Como o serviço e o ajudante conversam, e como o ajudante é lançado na sessão.
 - Como bloquear a sessão a pedido do botão.
-- Formato das mensagens, porta local, nome e lugar dos arquivos de configuração e de registro.
+- Formato das mensagens, porta (a 443 deixa o endereço sem número de porta), nome e lugar dos arquivos de configuração e de registro.
+- Como o programa pede e renova o certificado e como pergunta ao Tailscale quem é o aparelho (o Tailscale oferece um comando e uma interface local para os dois).
 - Algoritmo do resumo da senha, entre os próprios para senhas.
 - Como o programa ajusta a qualidade à rede.
 - Visual da página, dentro do esboço da seção 7.
