@@ -56,7 +56,7 @@ Tudo abaixo foi **lido neste desktop em 2026-12-10**, sem alterar nada. O que n�
 
 - Windows 11 Pro, versão 10.0.26300. Processador AMD Ryzen 7 5800X3D (8 núcleos), 128 GB de memória.
 - Placa de vídeo NVIDIA GeForce RTX 4080 SUPER, driver 32.0.16.2147. Ela tem compressor de vídeo próprio (H.264, HEVC e AV1), que não pesa no processador.
-- **Dois monitores:** o principal, 2560×1440 a 143 Hz, e um segundo, 1920×1200, à esquerda do principal (o Windows o posiciona em coordenadas negativas: x de −1920 a 0). Há também dois drivers de monitor virtual instalados por programas de realidade virtual ("Meta Virtual Monitor" e "Virtual Desktop Monitor"), sem tela ativa.
+- **Dois monitores:** o principal, 2560×1440 a 143 Hz, e um segundo, 1920×1200, à esquerda do principal (o Windows o posiciona em coordenadas negativas: x de −1920 a 0). Há também dois drivers de monitor virtual instalados por programas de realidade virtual ("Meta Virtual Monitor" e "Virtual Desktop Monitor"), sem tela ativa. **Quando o dono está fora, os dois monitores ficam ligados, dormindo** (dito por ele em 2026-12-10); eles não são desligados no botão nem na régua.
 - **Contas do Windows:** a do dono (`airod`) é local e exige senha. Não há login automático. Existe uma conta `admin`, ativa e marcada como "não exige senha"; **não foi testado se ela tem senha** (pendência do dono, seção 15). Existem duas contas criadas por ferramentas de IA (`CodexSandboxOffline` e `CodexSandboxOnline`).
 - **Tela de login:** o Windows não pede Ctrl+Alt+Del para entrar (`DisableCAD` = 1).
 - **Janela de permissão (UAC):** ligada, e aparece na "área de trabalho segura" do Windows (`PromptOnSecureDesktop` = 1), um ambiente separado que programas comuns não enxergam.
@@ -436,44 +436,45 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 5. Senha própria do RemDesk, além da senha do Windows.
 6. HTTPS com o certificado do Tailscale, com o nome atual da máquina.
 7. Som, arquivos e área de transferência (inclusive copiar e colar texto) ficam fora.
+8. Quando ele está fora, os monitores de casa ficam ligados, dormindo.
 
 ### 14.2 Propostas minhas que o dono ouviu em 2026-12-10
 
-Os itens 8 a 15 ele aceitou com "é isso aí, perfeito". Os itens 16 a 18 ele ouviu e não se opôs.
+Os itens 9 a 16 ele aceitou com "é isso aí, perfeito". Os itens 17 a 19 ele ouviu e não se opôs.
 
-8. Um monitor por vez, começando pelo principal, com botão para trocar.
-9. Fechar a página não bloqueia o Windows; há um botão "Bloquear".
-10. Sem botão de desligar na página; usa-se o menu do Windows.
-11. Teclas especiais só em tela cheia, no Chrome ou no Edge.
-12. Uma conexão por vez; a nova derruba a anterior.
-13. Os monitores de casa continuam mostrando tudo.
-14. O link na página do S22 vem depois de 2026-12-17.
-15. No celular, só o básico.
-16. O serviço é construído em duas etapas: primeiro programa comum, depois serviço (abordagem C da seção 6.2).
-17. O vídeo é comprimido pela placa e vai por uma conexão simples da página (abordagem A da seção 6.4).
-18. O trabalho fica no ramo `fase2-controle`, criado a partir do `main`.
+9. Um monitor por vez, começando pelo principal, com botão para trocar.
+10. Fechar a página não bloqueia o Windows; há um botão "Bloquear".
+11. Sem botão de desligar na página; usa-se o menu do Windows.
+12. Teclas especiais só em tela cheia, no Chrome ou no Edge.
+13. Uma conexão por vez; a nova derruba a anterior.
+14. Os monitores de casa continuam mostrando tudo.
+15. O link na página do S22 vem depois de 2026-12-17.
+16. No celular, só o básico.
+17. O serviço é construído em duas etapas: primeiro programa comum, depois serviço (abordagem C da seção 6.2).
+18. O vídeo é comprimido pela placa e vai por uma conexão simples da página (abordagem A da seção 6.4).
+19. O trabalho fica no ramo `fase2-controle`, criado a partir do `main`.
 
 ### 14.3 Propostas minhas que o dono ainda não ouviu
 
 Estas ele precisa conferir ao ler.
 
-19. **O próprio programa cuida do HTTPS**, com o certificado do Tailscale, escutando só no endereço do Tailscale e perguntando ao Tailscale quem é cada aparelho (seção 6.5). Motivo: um programa de outra conta deste Windows não consegue se passar pelo RemDesk nem forjar quem está conectando. Preço: mais código nosso e uma regra de firewall, que pede autorização. O `tailscale serve` na frente, mais simples, fica como alternativa. O leitor independente apontou esse problema; a primeira versão deste documento usava o `tailscale serve`.
-20. **O programa só atende o login do dono no Tailscale**, e recusa conexões vindas do próprio desktop. Se um dia ele compartilhar o desktop com outra conta do Tailscale, essa conta não entra.
-21. **Regras da senha:** mínimo de 10 caracteres; definida só no desktop; pedida a cada abertura da página; reconexão sem senha por até 5 minutos com a página aberta; bloqueio depois de 5 erros, de 1 a 15 minutos, contado por aparelho.
-22. **Registro de acessos** em arquivo, e "último acesso" na tela de senha.
-23. **O ponteiro é o do notebook**, com o desenho do desktop, para responder na hora.
-24. **Teclado misto:** caracteres vão como texto, atalhos vão como tecla. Preço: algum programa pode estranhar o texto (risco R10).
-25. **Toque no celular:** toque é clique, toque longo é botão direito, dois dedos é a roda, e um botão abre o teclado.
-26. **Resolução nativa**, com ajuste à janela e opção de tamanho real; e, com a tela parada, uma imagem de refinamento com cor completa, para o texto ficar tão legível quanto no monitor.
-27. **O desktop não dorme enquanto há alguém conectado.** Depois de desconectar, vale a configuração do Windows; se o Windows estiver ajustado para suspender por ociosidade, um trabalho deixado rodando pode ser interrompido (pendência do dono, seção 15).
-28. **Painel de diagnóstico** na página, com atraso, quadros por segundo e uso de internet.
-29. **Metas de atraso:** até 80 ms em casa; fora, 80 ms mais a ida e volta da rede. O julgamento do dono é o critério final.
-30. **Botão Ctrl+Alt+Del depende de uma política do Windows** que só muda com autorização dele. Sem ela, o botão não existe; o login deste desktop não precisa dele.
-31. **A sonda da fase 1 continua por ping.** O design da fase 1 anotava que o programa do desktop avisaria que está no ar; isso fica para depois. Na etapa 3 o S22 ganha só o campo de endereço e o link.
-32. **Só Chrome e Edge** são garantidos.
-33. **Nenhuma dependência com licença GPL ou AGPL.** O vídeo usa o compressor da placa, que faz parte do driver.
-34. **Aceite da etapa 2 com três dias sem o serviço cair** (na fase 1 foram sete).
-35. **O protótipo dos riscos R1 a R3 roda com poderes de sistema neste desktop.** É descartável e é removido depois; cada execução pede autorização.
+20. **O próprio programa cuida do HTTPS**, com o certificado do Tailscale, escutando só no endereço do Tailscale e perguntando ao Tailscale quem é cada aparelho (seção 6.5). Motivo: um programa de outra conta deste Windows não consegue se passar pelo RemDesk nem forjar quem está conectando. Preço: mais código nosso e uma regra de firewall, que pede autorização. O `tailscale serve` na frente, mais simples, fica como alternativa. O leitor independente apontou esse problema; a primeira versão deste documento usava o `tailscale serve`.
+21. **O programa só atende o login do dono no Tailscale**, e recusa conexões vindas do próprio desktop. Se um dia ele compartilhar o desktop com outra conta do Tailscale, essa conta não entra.
+22. **Regras da senha:** mínimo de 10 caracteres; definida só no desktop; pedida a cada abertura da página; reconexão sem senha por até 5 minutos com a página aberta; bloqueio depois de 5 erros, de 1 a 15 minutos, contado por aparelho.
+23. **Registro de acessos** em arquivo, e "último acesso" na tela de senha.
+24. **O ponteiro é o do notebook**, com o desenho do desktop, para responder na hora.
+25. **Teclado misto:** caracteres vão como texto, atalhos vão como tecla. Preço: algum programa pode estranhar o texto (risco R10).
+26. **Toque no celular:** toque é clique, toque longo é botão direito, dois dedos é a roda, e um botão abre o teclado.
+27. **Resolução nativa**, com ajuste à janela e opção de tamanho real; e, com a tela parada, uma imagem de refinamento com cor completa, para o texto ficar tão legível quanto no monitor.
+28. **O desktop não dorme enquanto há alguém conectado.** Depois de desconectar, vale a configuração do Windows; se o Windows estiver ajustado para suspender por ociosidade, um trabalho deixado rodando pode ser interrompido (pendência do dono, seção 15).
+29. **Painel de diagnóstico** na página, com atraso, quadros por segundo e uso de internet.
+30. **Metas de atraso:** até 80 ms em casa; fora, 80 ms mais a ida e volta da rede. O julgamento do dono é o critério final.
+31. **Botão Ctrl+Alt+Del depende de uma política do Windows** que só muda com autorização dele. Sem ela, o botão não existe; o login deste desktop não precisa dele.
+32. **A sonda da fase 1 continua por ping.** O design da fase 1 anotava que o programa do desktop avisaria que está no ar; isso fica para depois. Na etapa 3 o S22 ganha só o campo de endereço e o link.
+33. **Só Chrome e Edge** são garantidos.
+34. **Nenhuma dependência com licença GPL ou AGPL.** O vídeo usa o compressor da placa, que faz parte do driver.
+35. **Aceite da etapa 2 com três dias sem o serviço cair** (na fase 1 foram sete).
+36. **O protótipo dos riscos R1 a R3 roda com poderes de sistema neste desktop.** É descartável e é removido depois; cada execução pede autorização.
 
 ## 15. O que o dono precisa fazer
 
@@ -500,7 +501,7 @@ Estas ele precisa conferir ao ler.
 - Algoritmo do resumo da senha, entre os próprios para senhas.
 - Como o programa ajusta a qualidade à rede.
 - Visual da página, dentro do esboço da seção 7.
-- Bibliotecas, respeitada a regra de licenças (item 33).
+- Bibliotecas, respeitada a regra de licenças (item 34).
 
 Atenções para quem constrói:
 
