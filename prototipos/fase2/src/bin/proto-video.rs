@@ -3,6 +3,11 @@
 //! Modos:
 //!   proto-video --listar
 //!   proto-video --monitor <n> --segundos 30 --saida <pasta>       mede o compressor (R5)
+//!   proto-video --monitor <n> --servir 127.0.0.1:8770 [--alternar 4000,0,3000] [--saida <pasta>]
+//!       [--ignorar-caixa esquerda,topo,direita,base]  (diagnóstico: mudança só dentro da caixa não conta)
+//!                                                                 página de teste (R6); encerra em 15 min
+//!   proto-video --r8 --segundos 240 --saida <pasta> [--apagar-aos 20] [--acordar-aos 50] [--bipes 0:1,80:2]
+//!                                                                 monitores dormindo ou desligados (R8)
 //!
 //! Só captura e comprime; não aceita mouse nem teclado de lugar nenhum.
 
@@ -28,17 +33,54 @@ struct Args {
     kbps: u32,
     perfil: u32,
     janela: bool,
+    servir: Option<std::net::SocketAddr>,
+    alternar: (u64, u64, u64),
+    ignorar_caixa: Option<(i32, i32, i32, i32)>,
+    segundos_dado: bool,
+    r8: bool,
+    apagar_aos: Option<u64>,
+    acordar_aos: Option<u64>,
+    bipes: Vec<(u64, u32)>,
 }
 
 fn ler_args() -> Res<Args> {
-    let mut a = Args { listar: false, monitor: 0, segundos: 30, saida: None, fps: 60, kbps: 20_000, perfil: 100, janela: true };
+    let mut a = Args { listar: false, monitor: 0, segundos: 30, saida: None, fps: 60, kbps: 20_000, perfil: 100, janela: true, servir: None, alternar: (4000, 0, 3000), ignorar_caixa: None, segundos_dado: false, r8: false, apagar_aos: None, acordar_aos: None, bipes: Vec::new() };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut valor = |nome: &str| it.next().ok_or(format!("falta o valor de {nome}"));
         match arg.as_str() {
             "--listar" => a.listar = true,
             "--monitor" => a.monitor = valor("--monitor")?.parse()?,
-            "--segundos" => a.segundos = valor("--segundos")?.parse()?,
+            "--segundos" => {
+                a.segundos = valor("--segundos")?.parse()?;
+                a.segundos_dado = true;
+            }
+            "--r8" => a.r8 = true,
+            "--apagar-aos" => a.apagar_aos = Some(valor("--apagar-aos")?.parse()?),
+            "--acordar-aos" => a.acordar_aos = Some(valor("--acordar-aos")?.parse()?),
+            "--bipes" => {
+                for par in valor("--bipes")?.split(',') {
+                    let (quando, n) = par.split_once(':').ok_or("--bipes pede pares segundo:quantos")?;
+                    a.bipes.push((quando.parse()?, n.parse()?));
+                }
+            }
+            "--servir" => a.servir = Some(valor("--servir")?.parse()?),
+            "--alternar" => {
+                let v = valor("--alternar")?;
+                let n: Vec<&str> = v.split(',').collect();
+                if n.len() != 3 {
+                    return Err("--alternar pede três números: rola,pisca,para (em ms)".into());
+                }
+                a.alternar = (n[0].parse()?, n[1].parse()?, n[2].parse()?);
+            }
+            "--ignorar-caixa" => {
+                let v = valor("--ignorar-caixa")?;
+                let n: Vec<&str> = v.split(',').collect();
+                if n.len() != 4 {
+                    return Err("--ignorar-caixa pede quatro números: esquerda,topo,direita,base (em pontos da tela)".into());
+                }
+                a.ignorar_caixa = Some((n[0].parse()?, n[1].parse()?, n[2].parse()?, n[3].parse()?));
+            }
             "--saida" => a.saida = Some(valor("--saida")?.into()),
             "--fps" => a.fps = valor("--fps")?.parse()?,
             "--kbps" => a.kbps = valor("--kbps")?.parse()?,
@@ -70,6 +112,19 @@ fn rodar() -> Res<()> {
             println!("monitor {}: {} {}x{} em ({}, {}) na placa {}", m.indice, m.nome, m.largura, m.altura, m.x, m.y, m.placa);
         }
         return Ok(());
+    }
+    if args.r8 {
+        let saida = args.saida.clone().ok_or("falta --saida <pasta> (fora do repositório)")?;
+        // Encerra sozinho: no máximo 10 minutos.
+        let op = remdesk_proto_fase2::r8::Opcoes { segundos: args.segundos.min(600), saida, apagar_aos: args.apagar_aos, acordar_aos: args.acordar_aos, bipes: args.bipes.clone() };
+        return remdesk_proto_fase2::r8::rodar(op);
+    }
+    if let Some(endereco) = args.servir {
+        let m = monitores.get(args.monitor).ok_or("monitor não existe; use --listar")?;
+        // Encerra sozinho em 15 minutos, no máximo.
+        let segundos = if args.segundos_dado { args.segundos.min(900) } else { 900 };
+        let op = remdesk_proto_fase2::servir::Opcoes { endereco, segundos, fps: args.fps, kbps: args.kbps, perfil: args.perfil, janela: args.janela.then_some(args.alternar), saida: args.saida.clone(), ignorar_caixa: args.ignorar_caixa };
+        return remdesk_proto_fase2::servir::servir(op, m);
     }
     medir(&args, &monitores)
 }
@@ -134,7 +189,7 @@ fn medir(args: &Args, monitores: &[remdesk_proto_fase2::captura::Monitor]) -> Re
     }
     diz(format!("pedido: {}x{} a no máximo {} quadros/s, {} kbit/s, perfil {}", w, h, args.fps, args.kbps, args.perfil));
 
-    let janela = args.janela.then(|| Janela::abrir(m.x, m.y, m.largura as i32, m.altura as i32, Modo::Rolar { mover_ms: 1, parar_ms: 0 }));
+    let janela = args.janela.then(|| Janela::abrir(m.x, m.y, m.largura as i32, m.altura as i32, Modo::Rolar { mover_ms: 1, piscar_ms: 0, parar_ms: 0 }));
     std::thread::sleep(Duration::from_millis(700));
 
     // Espera o compressor dizer que aceita a primeira entrada.

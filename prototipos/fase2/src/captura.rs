@@ -2,6 +2,7 @@
 
 use crate::relogio;
 use crate::Res;
+use windows::Win32::Foundation::RECT;
 use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
@@ -131,6 +132,11 @@ pub struct Info {
     pub t_presente_us: i64,
     /// Quantas atualizações da tela o Windows juntou neste quadro.
     pub acumulados: u32,
+    /// Tamanho da lista de regiões alteradas e movidas; zero quer dizer que o Windows
+    /// entregou um quadro "novo" sem nenhuma região alterada.
+    pub metadados: u32,
+    /// Caixa (esquerda, topo, direita, base) que envolve as regiões alteradas, e quantas eram.
+    pub caixa: Option<(i32, i32, i32, i32, u32)>,
 }
 
 pub struct Duplicacao {
@@ -165,7 +171,22 @@ impl Duplicacao {
             } else {
                 let textura: ID3D11Texture2D = recurso.as_ref().unwrap().cast()?;
                 ctx.CopyResource(destino, &textura);
-                Passo::Quadro(Info { t_captura_us, t_presente_us: relogio::qpc_para_us(info.LastPresentTime), acumulados: info.AccumulatedFrames })
+                // Caixa que envolve todas as regiões alteradas deste quadro (só para diagnóstico).
+                let mut caixa = None;
+                if info.TotalMetadataBufferSize > 0 {
+                    let mut rets = vec![RECT::default(); (info.TotalMetadataBufferSize as usize / std::mem::size_of::<RECT>()).max(1)];
+                    let mut usado = 0u32;
+                    if self.dup.GetFrameDirtyRects((rets.len() * std::mem::size_of::<RECT>()) as u32, rets.as_mut_ptr(), &mut usado).is_ok() {
+                        let n = usado as usize / std::mem::size_of::<RECT>();
+                        for r in &rets[..n] {
+                            caixa = Some(match caixa {
+                                None => (r.left, r.top, r.right, r.bottom, 1u32),
+                                Some((l, t, d, b, q)) => (r.left.min(l), r.top.min(t), r.right.max(d), r.bottom.max(b), q + 1),
+                            });
+                        }
+                    }
+                }
+                Passo::Quadro(Info { t_captura_us, t_presente_us: relogio::qpc_para_us(info.LastPresentTime), acumulados: info.AccumulatedFrames, metadados: info.TotalMetadataBufferSize, caixa })
             };
             drop(recurso);
             self.dup.ReleaseFrame()?;

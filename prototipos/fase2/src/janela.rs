@@ -21,8 +21,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy)]
 pub enum Modo {
-    /// Rola por `mover_ms` e fica parada por `parar_ms` (0 = nunca para).
-    Rolar { mover_ms: u64, parar_ms: u64 },
+    /// Rola por `mover_ms`; depois, por `piscar_ms`, só um quadradinho no canto
+    /// pisca (o resto fica parado, e o vídeo tem tempo de ficar nítido); depois
+    /// fica toda parada por `parar_ms`. Com os dois últimos em 0, nunca para.
+    Rolar { mover_ms: u64, piscar_ms: u64, parar_ms: u64 },
     Contador,
 }
 
@@ -161,7 +163,7 @@ unsafe fn laco(x: i32, y: i32, largura: i32, altura: i32, modo: Modo, parar: &At
     let inicio = std::time::Instant::now();
 
     match modo {
-        Modo::Rolar { mover_ms, parar_ms } => {
+        Modo::Rolar { mover_ms, piscar_ms, parar_ms } => {
             let fonte = CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 1 /* largura fixa */ | 0x30 /* família moderna */, w!("Consolas"));
             SelectObject(hdc, fonte.into());
             let mut tm = TEXTMETRICW::default();
@@ -185,14 +187,32 @@ unsafe fn laco(x: i32, y: i32, largura: i32, altura: i32, modo: Modo, parar: &At
                 linha(hdc, yy, &mut n);
                 yy += alt_linha;
             }
+            let mut pisca = false;
+            let mut volta = 0u32;
             while !parar.load(Ordering::SeqCst) {
                 bombear();
                 let t = inicio.elapsed().as_millis() as u64;
-                let rolando = parar_ms == 0 || t % (mover_ms + parar_ms) < mover_ms;
-                if rolando {
+                let fase = if piscar_ms + parar_ms == 0 { 0 } else { t % (mover_ms + piscar_ms + parar_ms) };
+                if fase < mover_ms {
                     let _ = ScrollDC(hdc, 0, -alt_linha, None, None, None, None);
                     linha(hdc, base, &mut n);
+                } else if fase < mover_ms + piscar_ms {
+                    // Troca a cada ~32 ms: mais rápido que isso e o Windows junta duas
+                    // trocas na mesma atualização da tela, e "nada mudou".
+                    volta += 1;
+                    if volta % 4 != 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(8));
+                        continue;
+                    }
+                    pisca = !pisca;
+                    let r = RECT { left: jw - 24, top: 4, right: jw - 4, bottom: 24 };
+                    SetBkColor(hdc, if pisca { COLORREF(0x00ffffff) } else { fundo });
+                    let _ = ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, Some(&r), PCWSTR::null(), 0, None);
+                    SetBkColor(hdc, fundo);
                 }
+                // O Windows junta os desenhos pequenos e só mostra de vez em quando;
+                // isto manda mostrar já.
+                let _ = GdiFlush();
                 std::thread::sleep(std::time::Duration::from_millis(8));
             }
             let _ = DeleteObject(fonte.into());
@@ -210,6 +230,7 @@ unsafe fn laco(x: i32, y: i32, largura: i32, altura: i32, modo: Modo, parar: &At
                     let txt: Vec<u16> = format!(" {n} ").encode_utf16().collect();
                     let r = RECT { left: 0, top: 0, right: jw, bottom: jh };
                     let _ = ExtTextOutW(hdc, 20, 40, ETO_OPAQUE, Some(&r), PCWSTR(txt.as_ptr()), txt.len() as u32, None);
+                    let _ = GdiFlush();
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }

@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>RemDesk - teste de vídeo (protótipo)</title>
+<style>
+  html, body { margin: 0; background: #111; color: #ddd; font: 13px/1.4 Consolas, monospace; }
+  #painel { padding: 6px 10px; white-space: pre-wrap; background: #1b1b1b; border-bottom: 1px solid #333; }
+  #tela { display: block; width: 100%; height: auto; }
+  .bom { color: #7d7; } .ruim { color: #f77; }
+</style>
+</head>
+<body>
+<div id="painel">Protótipo de teste do RemDesk (só mostra a tela). Conectando…</div>
+<canvas id="tela"></canvas>
+<script>
+"use strict";
+// Página de teste descartável (Portão 0, item G1). Recebe o vídeo H.264 por
+// WebSocket, descomprime com WebCodecs e desenha em um canvas. Quando chega a
+// imagem de refinamento (PNG), desenha por cima e confere os pixels.
+
+const painel = document.getElementById("painel");
+const tela = document.getElementById("tela");
+const ctx = tela.getContext("2d", { alpha: false, colorSpace: "srgb" });
+// Canvas de apoio, só para ler pixels.
+let apoio = null, actx = null;
+
+const agoraMs = () => performance.timeOrigin + performance.now();
+const E = {
+  suporte: {}, config: null, erro: null,
+  recebidos: 0, decodificados: 0, completos: 0, bytes: 0,
+  atrasos: [], atrasosTodos: [], fpsAgora: 0, contSeg: 0,
+  refinos: [], filaMax: 0, descartados: 0,
+};
+window.estado = E; // para o agente ler o resultado
+const capturaDe = new Map(); // timestamp do quadro -> instante da captura (ms)
+let decodificador = null, precisaCompleto = true;
+
+const mediana = (v) => { if (!v.length) return null; const s = [...v].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const percentil = (v, p) => { if (!v.length) return null; const s = [...v].sort((a, b) => a - b); return s[Math.min(s.length, Math.max(1, Math.ceil(p / 100 * s.length))) - 1]; };
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+function pintar() {
+  const c = E.config;
+  let t = "Protótipo de teste do RemDesk: só mostra a tela, não aceita mouse nem teclado.\n";
+  if (E.erro) t += "ERRO: " + E.erro + "\n";
+  if (c) {
+    t += `vídeo: ${c.codec} ${c.largura}x${c.altura}, compressor "${c.compressor}", monitor ${c.monitor}\n`;
+    t += "o navegador aceita esse vídeo? " + Object.entries(E.suporte).map(([k, v]) => `${k}: ${v ? "sim" : "NÃO"}`).join("; ") + "\n";
+  }
+  t += `quadros recebidos ${E.recebidos}, descomprimidos ${E.decodificados}, por segundo agora ${E.fpsAgora}; maior fila do descompressor ${E.filaMax}; descartados ${E.descartados}\n`;
+  const m = mediana(E.atrasosTodos), p = percentil(E.atrasosTodos, 95);
+  if (m !== null) t += `da captura até desenhado nesta página: mediana ${m.toFixed(1)} ms, 95% em até ${p.toFixed(1)} ms (${E.atrasosTodos.length} quadros)\n`;
+  const r = E.refinos[E.refinos.length - 1];
+  if (r) {
+    t += `refinamento nº ${r.n}: PNG de ${(r.png_bytes / 1024).toFixed(0)} KiB; desenhado ${r.atraso_ms.toFixed(0)} ms depois de a tela parar; `;
+    t += `pixels iguais aos do desktop? ${r.igual ? "SIM" : "NÃO"}`;
+    if (r.mad !== null) t += `; diferença média do vídeo para a imagem exata: ${r.mad.toFixed(2)} (de 0 a 255)`;
+    t += `\nrefinamentos: ${E.refinos.length}, com pixels iguais: ${E.refinos.filter((x) => x.igual).length}\n`;
+  }
+  painel.textContent = t;
+}
+
+async function configurar(c) {
+  E.config = c;
+  tela.width = c.largura; tela.height = c.altura;
+  apoio = new OffscreenCanvas(c.largura, c.altura);
+  actx = apoio.getContext("2d", { alpha: false, willReadFrequently: true, colorSpace: "srgb" });
+  if (!("VideoDecoder" in window)) { E.erro = "este navegador não tem WebCodecs (VideoDecoder)"; pintar(); return; }
+  const base = { codec: c.codec, codedWidth: c.largura, codedHeight: c.altura, optimizeForLatency: true };
+  for (const modo of ["no-preference", "prefer-hardware", "prefer-software"]) {
+    try { E.suporte[modo] = (await VideoDecoder.isConfigSupported({ ...base, hardwareAcceleration: modo })).supported; }
+    catch (e) { E.suporte[modo] = false; }
+  }
+  decodificador = new VideoDecoder({
+    output: (quadro) => {
+      const t = capturaDe.get(quadro.timestamp); capturaDe.delete(quadro.timestamp);
+      ctx.drawImage(quadro, 0, 0, tela.width, tela.height);
+      quadro.close();
+      E.decodificados++; E.contSeg++;
+      if (t !== undefined) { const a = agoraMs() - t; E.atrasos.push(a); E.atrasosTodos.push(a); if (E.atrasosTodos.length > 20000) E.atrasosTodos.shift(); }
+    },
+    error: (e) => { E.erro = "o descompressor falhou: " + e.message; pintar(); },
+  });
+  // Sem "description": o vídeo vem no formato Annex B, com SPS e PPS junto do quadro completo.
+  decodificador.configure({ ...base, hardwareAcceleration: "no-preference" });
+  pintar();
+}
+
+function quadroDeVideo(buf) {
+  const v = new DataView(buf);
+  const completo = v.getUint8(1) === 1, n = v.getUint32(4, true), tCaptura = v.getFloat64(8, true);
+  E.recebidos++; E.bytes += buf.byteLength - 16;
+  if (!decodificador || decodificador.state !== "configured") return;
+  if (precisaCompleto && !completo) { E.descartados++; return; }
+  if (decodificador.decodeQueueSize > 6 && !completo) { // ficou para trás: joga fora até o próximo completo
+    E.descartados++; precisaCompleto = true; ws.send(JSON.stringify({ tipo: "quero_completo" })); return;
+  }
+  precisaCompleto = false;
+  if (completo) E.completos++;
+  const ts = n * 1000;
+  capturaDe.set(ts, tCaptura);
+  decodificador.decode(new EncodedVideoChunk({ type: completo ? "key" : "delta", timestamp: ts, data: new Uint8Array(buf, 16) }));
+  E.filaMax = Math.max(E.filaMax, decodificador.decodeQueueSize);
+}
+
+async function refinamento(buf) {
+  const v = new DataView(buf);
+  const tam = v.getUint32(4, true);
+  const info = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, tam)));
+  const png = new Blob([new Uint8Array(buf, 8 + tam)], { type: "image/png" });
+  const antes = E.recebidos;
+  // Espera (até 250 ms) o descompressor devolver tudo o que recebeu, para comparar o
+  // último quadro de vídeo com a imagem exata. Não usa flush(): ele exigiria recomeçar
+  // por um quadro completo.
+  const t0 = performance.now();
+  const emDia = () => E.decodificados + E.descartados >= E.recebidos;
+  while (!emDia() && performance.now() - t0 < 250) await new Promise((r) => setTimeout(r, 5));
+  const videoEmDia = emDia();
+  const bitmap = await createImageBitmap(png, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+  const mudou = E.recebidos !== antes; // chegou vídeo novo no meio: a tela voltou a mexer
+  let mad = null, maior = null;
+  let pxVideo = null;
+  if (!mudou && videoEmDia) { actx.drawImage(tela, 0, 0); pxVideo = actx.getImageData(0, 0, apoio.width, apoio.height).data; }
+  ctx.drawImage(bitmap, 0, 0);
+  const tDesenho = agoraMs();
+  // Lê de volta o que ficou no canvas visível e confere com o resumo do desktop.
+  actx.drawImage(tela, 0, 0);
+  const px = actx.getImageData(0, 0, apoio.width, apoio.height).data;
+  const resumoCanvas = hex(await crypto.subtle.digest("SHA-256", px));
+  actx.drawImage(bitmap, 0, 0);
+  const resumoImagem = hex(await crypto.subtle.digest("SHA-256", actx.getImageData(0, 0, apoio.width, apoio.height).data));
+  bitmap.close();
+  let desvio = null, pctIguais = null, pctAte2 = null, madLuz = null;
+  if (pxVideo) {
+    // Compara o último quadro de vídeo (pxVideo) com a imagem exata (px), 1 pixel a cada 7.
+    let soma = 0, cont = 0, iguais = 0, ate2 = 0, pixels = 0, somaLuz = 0; maior = 0;
+    const luz = (p, i) => 0.2126 * p[i] + 0.7152 * p[i + 1] + 0.0722 * p[i + 2];
+    const sinal = [0, 0, 0];
+    for (let i = 0; i < px.length; i += 4 * 7) {
+      let pior = 0;
+      for (let k = 0; k < 3; k++) { const d = pxVideo[i + k] - px[i + k]; sinal[k] += d; const a = Math.abs(d); soma += a; if (a > pior) pior = a; cont++; }
+      if (pior > maior) maior = pior;
+      somaLuz += Math.abs(luz(pxVideo, i) - luz(px, i));
+      if (pior === 0) iguais++;
+      if (pior <= 2) ate2++;
+      pixels++;
+    }
+    mad = soma / cont;
+    desvio = sinal.map((x) => +(x / pixels).toFixed(2)); // vídeo menos exato, por canal (R, G, B)
+    pctIguais = +(100 * iguais / pixels).toFixed(1);
+    pctAte2 = +(100 * ate2 / pixels).toFixed(1);
+    madLuz = +(somaLuz / pixels).toFixed(2); // diferença média só do brilho (o vídeo guarda o brilho em resolução cheia)
+  }
+  const r = {
+    tipo: "refino_ok", n: info.n, png_bytes: info.png_bytes, atraso_ms: tDesenho - info.t_parou_ms, transporte_e_desenho_ms: tDesenho - info.t_pronto_ms,
+    igual: resumoCanvas === info.sha256, igual_imagem: resumoImagem === info.sha256, mudou_no_meio: mudou, video_em_dia: videoEmDia, mad, maior_diferenca: maior, desvio_rgb: desvio, pct_pixels_iguais: pctIguais, pct_pixels_ate_2: pctAte2, mad_brilho: madLuz,
+    sha256_pagina: resumoCanvas, sha256_desktop: info.sha256, decodificados: E.decodificados, recebidos: E.recebidos,
+  };
+  E.refinos.push(r);
+  ws.send(JSON.stringify(r));
+  pintar();
+}
+
+const ws = new WebSocket(`ws://${location.host}/ws`);
+ws.binaryType = "arraybuffer";
+let fila = Promise.resolve();
+ws.onmessage = (ev) => {
+  if (typeof ev.data === "string") { const m = JSON.parse(ev.data); if (m.tipo === "config") fila = fila.then(() => configurar(m)); return; }
+  const tipo = new Uint8Array(ev.data, 0, 1)[0];
+  // Tudo em ordem de chegada: um refinamento em andamento segura o vídeo que vier depois.
+  fila = fila.then(() => (tipo === 1 ? quadroDeVideo(ev.data) : refinamento(ev.data))).catch((e) => { E.erro = String(e); pintar(); });
+};
+ws.onclose = () => { E.erro = "a conexão com o protótipo fechou (ele encerra sozinho)"; pintar(); };
+
+setInterval(() => {
+  E.fpsAgora = E.contSeg; E.contSeg = 0;
+  const m = mediana(E.atrasos); E.atrasos = [];
+  if (ws.readyState === 1 && E.fpsAgora > 0) ws.send(JSON.stringify({ tipo: "estado", fps: E.fpsAgora, atraso_mediano_ms: m === null ? null : +m.toFixed(1), fila_max: E.filaMax, descartados: E.descartados }));
+  pintar();
+}, 1000);
+</script>
+</body>
+</html>

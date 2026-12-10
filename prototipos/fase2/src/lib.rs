@@ -9,7 +9,9 @@ pub mod compressor;
 pub mod conversor;
 pub mod estat;
 pub mod janela;
+pub mod r8;
 pub mod relogio;
+pub mod servir;
 
 /// Erro genérico dos protótipos: uma mensagem basta.
 pub type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
