@@ -25,7 +25,7 @@ O acesso é feito tanto por computador quanto pelo Galaxy S25 Ultra do dono. O l
 | Fase | O que entrega | Situação |
 |---|---|---|
 | 1 | Ligar o desktop de fora de casa | Construída e entregue para os testes do dono em 2026-12-10. As 10 tarefas do plano e o plano do vigia estão concluídos, e a revisão independente do ramo foi feita (nenhum problema crítico). Do aceite, já passaram os testes 3, 4 e 7 e o caminho do "não ligou". Faltam os testes que só o dono faz (1, 2 e 5 e o risco R6) e o fim dos sete dias na tomada (teste 6, começou em 2026-12-10 às 13:33). **O S22 subiu para o Android 16 em 2026-12-10, no meio do aceite**; o que foi refeito na versão nova está na Tarefa 10. O agente roda como serviço no S22, serve a página pelo Tailscale com o desktop cadastrado, volta sozinho depois de um reinício do aparelho (em cerca de 2 minutos) e é religado se o processo morrer (pelo vigia em 24 a 43 s no Android 15; no Android 16, pelo próprio sistema em 1 a 7 s ou pelo vigia). O ramo `fase1-ligar` foi juntado ao `main` em 2026-12-10, por decisão do dono |
-| 2 | Ver a tela e controlar mouse e teclado | Não iniciada |
+| 2 | Ver a tela e controlar mouse e teclado | Design escrito em 2026-12-10, **aguardando a aprovação do dono**: `docs/superpowers/specs/2026-12-10-remdesk-fase2-controle-remoto-design.md`, no ramo `fase2-controle`. Nenhum código e nenhum plano ainda |
 | Depois | Som, arquivos, área de transferência | Não iniciada |
 | Depois | Demais funcionalidades do RustDesk | Não iniciada |
 
@@ -33,7 +33,19 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 
 ## Estado atual (atualizado em 2026-12-10)
 
-- **O plano da fase 1 foi executado até o fim**, no ramo `fase1-ligar`. **Em 2026-12-10 o dono mandou juntar o ramo ao `main`:** o `main` avançou direto para o mesmo ponto do `fase1-ligar` (sem trocar de ramo na pasta: `git fetch . fase1-ligar:main`), e o ramo `fase1-ligar` continua existindo e é o ramo em uso na pasta. Repositório sem remoto. O que falta da fase 1 não é código: são os testes do dono e a espera dos sete dias (ver a Tarefa 10, abaixo, e os "Próximos passos").
+- **Fase 2: a conversa de design foi feita com o dono em 2026-12-10 e o design está escrito, aguardando a aprovação dele.** Arquivo: `docs/superpowers/specs/2026-12-10-remdesk-fase2-controle-remoto-design.md`. **A pasta passou para o ramo `fase2-controle`** (criado a partir do `main` em 2026-12-10, com os dois no mesmo ponto); os ramos `main` e `fase1-ligar` continuam onde estavam. Nenhum código, nenhum protótipo e nenhum plano da fase 2 existem ainda, e nada foi instalado nem configurado neste desktop.
+  - **O uso que o dono descreveu:** ele liga o desktop pelo S25, conecta pelo notebook (15 polegadas) e às vezes pelo computador da empresa, abre o Claude ou outro programa, põe um trabalho pesado para rodar e deixa processando. Quer texto nítido e mouse sem atraso enquanto mexe.
+  - **O que o dono decidiu na conversa:** a conexão continua pelo Tailscale, instalado em cada aparelho que controla; sem login automático do Windows; o RemDesk roda como serviço do Windows (construído em duas etapas: primeiro como programa comum, depois como serviço); a página pede uma senha própria do RemDesk, além da senha do Windows; o HTTPS usa o certificado do Tailscale com o nome atual da máquina (`desktop-air.tail7bce2d.ts.net`); som, arquivos e área de transferência (inclusive copiar e colar texto) ficam fora da fase 2.
+  - **Ideia levantada e retirada pelo dono no mesmo dia:** controlar o desktop sem o Tailscale no aparelho que controla (Tailscale só para ligar). Ele desistiu ao ouvir que a porta do desktop ficaria alcançável pela internet e que a escolha de conexão da fase 1 seria reaberta.
+  - **Propostas do agente no design** (vídeo comprimido pela placa e enviado por WebSocket, `tailscale serve` na frente do programa, regras da senha, teclado, ponteiro, etapas): estão na seção 14 do design, separadas em "o dono escolheu", "o dono ouviu e aceitou ou não se opôs" e "o dono ainda não ouviu".
+  - **Lido neste desktop em 2026-12-10, sem alterar nada:**
+    - O Tailscale daqui **não está no modo "executar sem supervisão"** (a chave `ForceDaemon` não existe nas preferências). Pela documentação do Tailscale, assim ele só conecta depois que alguém entra na conta do Windows; ou seja, o desktop ligado de longe fica na tela de login e inalcançável. Lido na configuração, **não testado** (o teste reinicia o desktop).
+    - Os certificados HTTPS do Tailscale estão desligados na rede do dono (`CertDomains` vazio) e não há configuração de `tailscale serve`. O dono aceitou ligar; ainda não ligou.
+    - Contas do Windows: `airod` é local e exige senha; não há login automático; existe uma conta **`admin`, ativa e marcada como "não exige senha"** (não foi testado se tem senha; o dono foi avisado e ainda não respondeu); existem `CodexSandboxOffline` e `CodexSandboxOnline`.
+    - A janela de permissão do Windows (UAC) está ligada e aparece na área de trabalho segura; o login não pede Ctrl+Alt+Del.
+    - Placa de vídeo, monitores e teclado: ver "Sobre o desktop do dono", abaixo.
+  - **Conferido na documentação em 2026-12-10:** AnyDesk e RustDesk, instalados, usam um serviço do Windows para mostrar a tela de login e a UAC; sem instalar, perdem a UAC (documentação dos dois). Do TeamViewer só foi achado, em guias de terceiros, que ele também usa um serviço. A Microsoft não documenta como um serviço captura essas telas: é o primeiro risco a validar (R1 do design). O decodificador de vídeo do navegador (WebCodecs) só funciona em página HTTPS ou em `127.0.0.1`. Capturar Alt+Tab pela página só existe no Chrome e no Edge, em tela cheia. Ligar o HTTPS do Tailscale publica o nome da máquina em uma lista pública de certificados.
+- **O plano da fase 1 foi executado até o fim**, no ramo `fase1-ligar`. **Em 2026-12-10 o dono mandou juntar o ramo ao `main`:** o `main` avançou direto para o mesmo ponto do `fase1-ligar` (sem trocar de ramo na pasta: `git fetch . fase1-ligar:main`), e o ramo `fase1-ligar` continua existindo (foi o ramo em uso na pasta até a fase 2 começar; desde 2026-12-10 a pasta está no ramo `fase2-controle`). Repositório sem remoto. O que falta da fase 1 não é código: são os testes do dono e a espera dos sete dias (ver a Tarefa 10, abaixo, e os "Próximos passos").
 - **Progresso das tarefas do plano** (`docs/superpowers/plans/2026-12-08-remdesk-fase1-ligar-remotamente.md`, confirmado pelo dono em 2026-12-08):
   - Tarefa 1 (MacAddr e pacote mágico): **concluída**.
   - Tarefa 2 (sonda por ping): **concluída**.
@@ -194,7 +206,7 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 - **Revisão independente concluída** sem perguntas pendentes. Cinco ajustes de uma segunda revisão já foram aplicados ao documento: filtro de origem para IPv4 e IPv6 do Tailscale; sonda por ping tratada como risco não testado (R7 e R8); bloqueio de tela do S22 como decisão do dono; testes que desligam o desktop marcados como feitos pelo dono; fase 1 declarada sem alerta.
 - **As decisões da seção 13 do design foram aprovadas junto com o documento.** O dono confirmou explicitamente que o desktop a ligar é o mesmo de desenvolvimento; por isso os testes que desligam a máquina são feitos por ele.
 - **Contexto de segurança física informado pelo dono:** mora sozinho, só a família visita de vez em quando, e não vê problema em o desktop e o S22 ficarem fisicamente acessíveis.
-- **Questão em aberto para a fase 2: login automático do Windows.** O dono perguntou se será necessário. A fase 1 não precisa. Na fase 2 a alternativa é o programa do desktop rodar como serviço e mostrar a tela de login. Detalhes na seção 16 do design da fase 1; decidir no design da fase 2. O contexto de segurança física abaixo pesa a favor do login automático.
+- **Login automático do Windows: decidido em 2026-12-10, na conversa de design da fase 2. O dono não quer.** O programa do desktop roda como serviço e mostra a tela de login; o dono digita a senha do Windows de longe. Se a validação do serviço falhar (riscos R1 a R4 do design da fase 2), a alternativa é o login automático e a decisão volta ao dono.
 
 ## Próximos passos
 
@@ -210,7 +222,7 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
      6. Deste desktop, `curl.exe -s http://100.69.211.78:8765/api/status` — a página ainda responde. O "tempo no ar" dela sozinho não prova nada (ver os achados da Tarefa 10).
    - **Como julgar:** passou sem ressalva se o processo é o mesmo do começo. Se houve mortes, o aceite depende de quantas e por quê: anotar cada uma (hora, motivo, em quanto tempo voltou, se foi o vigia ou o Android) e levar ao dono.
 3. **Depois do aceite, se o dono quiser:** os achados menores da revisão independente (lista na Tarefa 10) e a decisão sobre o limite do filtro de acesso, que precisa estar tomada antes da fase 2. Tudo isso muda o app e pede reinstalação, por isso ficou para depois dos sete dias. Trabalhar no ramo `fase1-ligar` (ou em um ramo novo a partir do `main`) e perguntar ao dono antes de avançar o `main` de novo.
-4. **A fase 2 (ver a tela e controlar mouse e teclado) não começou.** Começa por uma conversa de design com o dono, em uma sessão nova.
+4. **Fase 2: o design está escrito e aguarda a aprovação do dono** (`docs/superpowers/specs/2026-12-10-remdesk-fase2-controle-remoto-design.md`, ramo `fase2-controle`). Depois da aprovação, o passo seguinte é o plano de implementação, em uma sessão nova. O plano começa pela etapa 0 do design (validar os riscos com protótipos descartáveis). **Nada da fase 2 mexe no S22 antes de 2026-12-17, 13:35** (a etapa 3 do design, o link na página do S22, é a única que mexe nele).
 
 ### Pendências do dono
 
@@ -226,6 +238,7 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 - **Dúvida do dono já esclarecida (2026-12-09):** o S22 serve só para ligar o desktop. Ele precisa do Tailscale porque é ele quem recebe o comando vindo de fora e é nele que mora a página com o botão "Ligar". O cabo USB é só para instalar o app durante o desenvolvimento. Na fase 2, a tela vai direto entre o aparelho que controla e o desktop, sem passar pelo S22.
 - **S22 pronto do lado do Tailscale (conferido pelo `adb` em 2026-12-09):** VPN sempre ativada ligada para o Tailscale, "Bloquear conexões sem VPN" desligado, app fora da economia de bateria, bloqueio de tela removido.
 - **Como isso foi feito, caso precise repetir:** a One UI só abre os ajustes de VPN do Tailscale (a engrenagem) se o aparelho tiver PIN, padrão ou senha. O dono pôs um PIN temporário, ligou a VPN sempre ativada e tirou o PIN; o ajuste sobreviveu. Para conferir: `adb shell settings get secure always_on_vpn_app` deve devolver `com.tailscale.ipn`. O Tailscale volta sozinho depois de reiniciar o S22, com esse ajuste preservado (conferido no aceite 4, em 2026-12-10). Para a fase 2, desativar também a expiração da chave do desktop (hoje expira em 2027-06-07).
+- **Pendências do dono para a fase 2** (lista completa na seção 15 do design): ligar os certificados HTTPS no painel do Tailscale; instalar o Tailscale no notebook com a mesma conta; conferir a conta `admin` do Windows (se tem senha, se pode ser desativada); conferir o tempo de suspensão por ociosidade do Windows; dizer a resolução da tela do notebook.
 - **S22:** tudo configurado em 2026-12-09 (carga limitada a 80%, sem bloqueio de tela, tela apagando em 30 s, Tailscale sempre ativo, depuração por Wi-Fi pareada). Nada pendente no aparelho.
 - **Testes que desligam o desktop** (seção 12 do design) são feitos pelo dono, porque o desktop é a máquina onde o agente de IA trabalha.
 - **Roteador:** reservar o IP `192.168.31.200` para o desktop.
@@ -288,6 +301,14 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
 | 2026-12-10 | Juntar o ramo `fase1-ligar` ao `main` agora, antes dos testes do dono e do fim dos sete dias | Dono | O que falta não muda código; se um teste pedir correção, ela entra depois. O ramo `fase1-ligar` foi mantido |
 | 2026-12-10 | O dono atualizou o S22 para o Android 16 (One UI 8.0) durante o aceite: cinco atualizações seguidas, das 11:45 às 13:26 | Dono (informou) | Explica os reinícios do aparelho depois do reinício do aceite 4. Os sete dias contam das 13:33, já na versão nova |
 | 2026-12-10 | Repetir no Android 16 o teste de matar o processo do agente e zerar o contador do vigia em seguida | Dono | O vigia só tinha sido testado no Android 15. Resultado na Tarefa 10; o contador voltou a 0 às 13:32 |
+| 2026-12-10 | Fase 2: a conexão entre o aparelho que controla e o desktop continua pelo Tailscale | Dono | Ele levantou a ideia de usar o Tailscale só para ligar e controlar sem VPN; desistiu ao ouvir que a porta do desktop ficaria alcançável pela internet e que a escolha de conexão da fase 1 seria reaberta. Vai instalar o Tailscale no notebook e em outros computadores |
+| 2026-12-10 | Fase 2: sem login automático do Windows; o RemDesk roda como serviço e o dono digita a senha do Windows de longe | Dono | Mantém o desktop protegido por senha, e o serviço é o que mostra a tela de login, a janela de permissão (UAC) e a tela bloqueada. A construção em duas etapas (programa comum, depois serviço) foi proposta do agente; ele ouviu e mandou seguir |
+| 2026-12-10 | Fase 2: a página pede uma senha própria do RemDesk a cada conexão, com limite de tentativas | Dono | "São duas senhas": a do RemDesk e a do Windows. Protege se um aparelho da conta do Tailscale for roubado desbloqueado |
+| 2026-12-10 | Fase 2: HTTPS com o certificado do Tailscale, mantendo o nome `desktop-air` | Dono | O navegador só descomprime vídeo e captura teclas especiais em página HTTPS. Ele foi avisado de que o nome entra em uma lista pública de certificados e aceitou |
+| 2026-12-10 | Fase 2: copiar e colar texto entre o notebook e o desktop fica fora, junto com som e arquivos | Dono | Confirmou o escopo já registrado; o agente avisou que isso pode fazer falta com o Claude |
+| 2026-12-10 | Fase 2: um monitor por vez; fechar a página não bloqueia o Windows (há um botão "Bloquear"); sem botão de desligar; teclas especiais só em tela cheia; uma conexão por vez; os monitores de casa continuam mostrando tudo; no celular só o básico; o link na página do S22 vem depois de 2026-12-17 | Agente; o dono ouviu e disse "é isso aí, perfeito" | Seguem do uso que ele descreveu. Para mudar: seções 7 e 8 do design da fase 2 |
+| 2026-12-10 | Fase 2: o vídeo é comprimido pela placa (H.264) e enviado por WebSocket, descomprimido pelo navegador (WebCodecs); o `tailscale serve` fica na frente do programa, que escuta só em `127.0.0.1` | Agente; o dono ouviu a primeira parte e não se opôs, e **ainda não ouviu a segunda** | Menos código e controle da nitidez; a rede de casa não alcança o programa. Custo se errado: trocar o transporte por WebRTC, ou o programa cuidar do HTTPS sozinho (riscos R6 e R7 do design). As demais propostas que o dono ainda não ouviu estão na seção 14.3 do design |
+| 2026-12-10 | A pasta passou para o ramo novo `fase2-controle`, criado a partir do `main` | Agente; o dono ouviu e não se opôs | Para a fase 2 não se misturar com o ramo da fase 1 |
 
 As demais propostas do agente, aprovadas pelo dono junto com o design, estão na seção 13 do design.
 
@@ -307,6 +328,7 @@ As demais propostas do agente, aprovadas pelo dono junto com o design, estão na
 - Regra de resposta a ping (eco ICMPv4) ativa no perfil Público; testada a partir do S22 em 2026-12-09 e responde.
 - O link de rede está em 100 Mbps, embora a placa seja de 2.5 Gbps. Provável cabo ou porta do roteador. Não afeta a fase 1.
 - Este desktop é tanto a máquina de desenvolvimento quanto a máquina a ser ligada remotamente (confirmado pelo dono).
+- **Lido em 2026-12-10, para a fase 2:** Windows 11 Pro versão 10.0.26300; processador AMD Ryzen 7 5800X3D; 128 GB de memória; placa de vídeo NVIDIA GeForce RTX 4080 SUPER (driver 32.0.16.2147). Dois monitores: o principal, 2560×1440 a 143 Hz, e um segundo, 1920×1200, à esquerda (coordenadas negativas: x de −1920 a 0). Há dois drivers de monitor virtual instalados por programas de realidade virtual, sem tela ativa. Teclado no layout Estados Unidos (Internacional). Suspensão S3 disponível, hibernação desligada; o tempo de ociosidade até suspender não foi lido. Tailscale 1.106.4.
 
 ### Ferramentas de desenvolvimento neste desktop
 
@@ -335,7 +357,7 @@ Registrados caso a escolha de conexão seja reaberta.
 |---|---|
 | `AGENTS.md` | Este arquivo |
 | `CLAUDE.md` | Só aponta para este arquivo, para o Claude Code lê-lo |
-| `docs/superpowers/specs/` | Documentos de design, um por fase; o do vigia (`2026-12-09-remdesk-fase1-vigia-design.md`) complementa o da fase 1 |
+| `docs/superpowers/specs/` | Documentos de design, um por fase; o do vigia (`2026-12-09-remdesk-fase1-vigia-design.md`) complementa o da fase 1; o da fase 2 é `2026-12-10-remdesk-fase2-controle-remoto-design.md` |
 | `docs/superpowers/plans/` | Planos de implementação, um por fase; o do vigia (`2026-12-09-remdesk-fase1-vigia.md`) roda entre as Tarefas 9 e 10 da fase 1 |
 | `crates/remdesk-agent/` | Núcleo em Rust (pacote de ligar, sonda por ping, estado da máquina, configuração, regras de acesso, o `Agent` que junta tudo e a interface HTTP) |
 | `crates/remdesk-agent/assets/index.html` | A página de controle (HTML, CSS e JavaScript em um arquivo só), embutida no núcleo |

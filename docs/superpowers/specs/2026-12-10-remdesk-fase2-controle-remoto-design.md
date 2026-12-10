@@ -80,7 +80,7 @@ Tudo abaixo foi **lido neste desktop em 2026-12-10**, sem alterar nada. O que n�
 
 **O que o navegador exige** (conferido na documentação em 2026-12-10):
 
-- O decodificador de vídeo embutido do navegador (WebCodecs) só funciona em página segura (HTTPS). Uma página aberta em `127.0.0.1` também conta como segura, o que permite testar no próprio desktop.
+- O decodificador de vídeo embutido do navegador (WebCodecs) só funciona em página segura (HTTPS). Uma página aberta em `127.0.0.1` também conta como segura (está na documentação dos navegadores), o que permite testar no próprio desktop.
 - Capturar teclas especiais (Alt+Tab, Esc) só é possível com a API "Keyboard Lock": existe no Chrome e no Edge, não existe no Firefox nem no Safari, exige HTTPS e só vale com a página em tela cheia. A documentação não diz se a tecla Windows entra (risco R9).
 
 **Restrições de trabalho:**
@@ -112,9 +112,9 @@ Ligado de longe, o desktop para na tela de login.
 | **B. Serviço do Windows** | O RemDesk inicia com o Windows, antes do login, com os poderes do sistema. O dono digita a senha do Windows de longe e também vê a UAC e a tela bloqueada | É a parte mais difícil de construir, e os testes reiniciam o desktop |
 | **C. B em duas etapas** | Primeiro tela, mouse e teclado como programa comum; depois o serviço | Na primeira etapa só funciona com a conta já aberta |
 
-É assim que o AnyDesk, o TeamViewer e o RustDesk fazem (conferido na documentação deles em 2026-12-10): instalados, usam um serviço; sem instalar, viram programa comum e perdem a UAC. A documentação do AnyDesk diz que a tela fica em branco quando a UAC aparece.
+É assim que os programas do gênero fazem. Conferido em 2026-12-10 na documentação do AnyDesk e do RustDesk: instalados, usam um serviço que funciona antes do login; sem instalar, viram programa comum e perdem a UAC (a do AnyDesk diz que a tela fica em branco quando a UAC aparece). Do TeamViewer só foram achados guias de terceiros dizendo que ele também usa um serviço. Nenhuma dessas páginas explica como o serviço faz por dentro.
 
-**Escolha do dono: C, sem login automático.** Assim o desktop continua protegido pela senha do Windows, que só ele sabe.
+**Escolha do dono: serviço, sem login automático.** A construção em duas etapas (C) foi proposta minha; ele ouviu e não se opôs. Assim o desktop continua protegido pela senha do Windows, que só ele sabe.
 
 Ressalva registrada: a Microsoft não publica um manual de como um serviço captura essas telas; o que existe são relatos de outros desenvolvedores. Por isso é o primeiro risco a validar (R1). Se falhar, a alternativa é o caminho A, e a decisão volta ao dono.
 
@@ -239,7 +239,7 @@ O mesmo programa passa a rodar como serviço:
 - **Guarda a rede e a senha.** É o serviço que atende a página e mantém a conexão. Assim a conexão não cai quando alguém entra ou sai da conta.
 - **Lança um ajudante dentro da sessão** que está na tela do computador. É o ajudante que captura, comprime e injeta mouse e teclado. Quando a sessão muda (login, saída da conta), o serviço lança um ajudante novo na sessão nova.
 - **Acompanha a troca de ambiente.** O Windows mostra a tela de login, a UAC e a tela bloqueada em um ambiente separado do da área de trabalho. O ajudante percebe a troca e passa a capturar e a injetar no ambiente que está à vista. A página mostra a imagem de novo em até 3 s depois de cada troca.
-- **Ctrl+Alt+Del.** O Windows só aceita essa combinação vinda de um serviço, e só com uma política do Windows ligada (`SoftwareSASGeneration`). Mudar a política exige autorização do dono. Neste desktop o login não pede Ctrl+Alt+Del, então sem a política só se perde o botão.
+- **Ctrl+Alt+Del.** O Windows não aceita essa combinação vinda de um programa comum. Aceita de um serviço, se uma política do Windows estiver ligada para isso (`SoftwareSASGeneration`). Isso foi lido em 2026-12-10 em um texto da Microsoft e na documentação de outro programa do gênero; a página oficial da função não lista a regra, então é para conferir na hora de construir. Mudar a política exige autorização do dono. Neste desktop o login não pede Ctrl+Alt+Del, então sem a política só se perde o botão.
 - **Instalar e desinstalar** são comandos do próprio programa, rodados como administrador com autorização do dono. Desinstalar deixa o Windows como estava: sem o serviço, sem os arquivos e sem a configuração do `tailscale serve`.
 
 Só a sessão física do computador é atendida. Sessões de Área de Trabalho Remota do Windows ficam de fora.
@@ -255,7 +255,12 @@ Só a sessão física do computador é atendida. Sessões de Área de Trabalho R
 
 ### 8.4 O ponteiro do mouse
 
-O vídeo não leva o ponteiro. A página mostra o ponteiro do próprio notebook, com o desenho que o desktop informa (seta, mão, cursor de texto). Assim o ponteiro se mexe na hora, sem esperar o vídeo. Se algum programa esconder ou travar o ponteiro, a página acompanha.
+O vídeo não leva o ponteiro. O desktop informa à página, à parte, o desenho do ponteiro (seta, mão, cursor de texto), se ele está visível e onde está.
+
+- **No notebook**, a página mostra o ponteiro do próprio notebook com o desenho que o desktop informa. Assim o ponteiro se mexe na hora, sem esperar o vídeo.
+- **No celular**, que não tem ponteiro próprio, a página desenha o ponteiro por cima da imagem, na posição que o desktop informa.
+
+Se algum programa esconder o ponteiro, a página acompanha.
 
 ### 8.5 Mouse, teclado e toque
 
@@ -271,7 +276,7 @@ O vídeo não leva o ponteiro. A página mostra o ponteiro do próprio notebook,
 
 - **O dono define a senha no próprio desktop**, por um comando do programa. Ela nunca é definida pela página, e o agente de IA nunca a vê. Mínimo de 10 caracteres.
 - **Fica guardada só como resumo criptográfico lento** (do tipo usado para senhas, que não permite voltar ao texto), em um arquivo que as outras contas comuns do Windows não conseguem ler.
-- **É pedida toda vez que a página é aberta.** Se a conexão cair com a página ainda aberta, ela reconecta sozinha sem pedir a senha de novo, por até 5 minutos.
+- **É pedida toda vez que a página é aberta.** Se a conexão cair com a página ainda aberta, ela reconecta sozinha sem pedir a senha de novo, por até 5 minutos. As sessões abertas ficam só na memória do programa: se o programa ou o desktop reiniciar, a senha é sempre pedida de novo.
 - **Limite de tentativas:** depois de 5 senhas erradas, o programa recusa novas tentativas por 1 minuto; cada novo erro dobra a espera, até 15 minutos. O limite vale para todos os aparelhos juntos.
 - **Uma conexão por vez.** Uma conexão nova, com a senha certa, derruba a anterior.
 - **Registro:** o programa anota em arquivo cada conexão (início, fim e endereço do aparelho no Tailscale) e cada senha errada. A tela de senha mostra o último acesso e, se houver, quantas tentativas erradas ocorreram desde então.
@@ -298,7 +303,7 @@ HTTP e WebSocket, servidos em `127.0.0.1`. Como na fase 1, as mensagens não dep
 
 Pela conexão de trabalho passam:
 
-- **Do desktop para a página:** configuração do vídeo; quadros de vídeo; desenho e visibilidade do ponteiro; lista de monitores; tipo de tela à vista (área de trabalho, ou tela de login/UAC/bloqueio); sinal de vida a cada 1 s; medição de atraso; aviso de "outro aparelho assumiu".
+- **Do desktop para a página:** configuração do vídeo; quadros de vídeo; desenho, visibilidade e posição do ponteiro; lista de monitores; tipo de tela à vista (área de trabalho, ou tela de login/UAC/bloqueio); sinal de vida a cada 1 s; medição de atraso; aviso de "outro aparelho assumiu".
 - **Da página para o desktop:** movimento, botões e roda do mouse; tecla apertada e solta; texto; troca de monitor; pedido de quadro completo; ações (Ctrl+Alt+Del, bloquear); sinal de vida.
 
 **Medição de atraso:** cada comando da página leva a hora em que saiu. O programa marca o primeiro quadro capturado depois de aplicar o comando, e a página calcula o tempo entre o comando sair e esse quadro aparecer. É o número do painel de diagnóstico e dos testes de aceite.
@@ -336,9 +341,9 @@ Antes de construir o produto, validar com o teste mais barato possível. "Agente
 | # | Risco | Como validar | Quem |
 |---|---|---|---|
 | R1 | Um processo com poderes de sistema não consegue capturar a tela bloqueada e a UAC | Protótipo descartável: um programa mínimo, lançado com a conta do sistema dentro da sessão, grava uma imagem a cada 2 s. O dono bloqueia a tela (Win+L), desbloqueia e abre algo que peça permissão. O agente confere as imagens | Dono e agente juntos; pede autorização para lançar o programa |
-| R2 | Esse processo não consegue injetar mouse e teclado nessas telas | Mesmo protótipo: ele digita uma tecla e move o mouse na tela bloqueada e clica em "Não" na UAC | Dono e agente juntos |
+| R2 | Esse processo não consegue injetar mouse e teclado nessas telas, ou o campo de senha não aceita caracteres enviados como texto (seção 8.5) | Mesmo protótipo: na tela bloqueada, ele move o mouse e digita no campo de senha uma frase de teste (não a senha verdadeira), primeiro como texto e depois como teclas; o dono aperta o "olho" do campo e o agente confere a imagem. Na UAC, ele clica em "Não" | Dono e agente juntos |
 | R3 | A tela de login logo depois de ligar não é capturável, ou o compressor da placa não funciona antes do login | Protótipo de serviço mínimo que grava imagens e comprime alguns quadros desde a inicialização; o dono reinicia, espera 2 minutos na tela de login, entra e o agente lê os arquivos depois | Dono (reinicia o desktop) |
-| R4 | O Tailscale não conecta na tela de login, mesmo no modo "sem supervisão" (há relatos de falha) | O dono liga o modo, reinicia e, antes de entrar na conta, testa do S25 se o desktop responde no Tailscale | Dono |
+| R4 | O Tailscale não conecta na tela de login, mesmo no modo "sem supervisão" (há relatos de falha), ou o `tailscale serve` não atende antes do login | O dono liga o modo, reinicia e, antes de entrar na conta, abre no S25 o endereço HTTPS do desktop, onde o protótipo do R3 responde uma página mínima. R3 e R4 cabem no mesmo reinício | Dono |
 | R5 | O compressor da placa não entrega vídeo com atraso baixo a partir do programa | Protótipo: capturar e comprimir a tela por 30 s, gravar em arquivo e medir o tempo por quadro | Agente |
 | R6 | O navegador não descomprime esse vídeo, ou o texto fica borrado | Página de teste em `127.0.0.1` neste desktop; depois o dono olha no notebook e julga a nitidez. Se o texto colorido borrar, testar outros ajustes e formatos (HEVC, AV1) | Agente; depois o dono |
 | R7 | O `tailscale serve` não repassa WebSocket, não entrega os cabeçalhos de identidade nessa conexão ou acrescenta atraso demais | Depois de o dono ligar o HTTPS: um servidor de eco mínimo atrás do `serve`, aberto pelo nome do desktop | Agente; pede autorização para configurar o `serve` |
@@ -349,7 +354,7 @@ Antes de construir o produto, validar com o teste mais barato possível. "Agente
 
 O que acontece se falhar:
 
-- **R1, R2 ou R3:** o caminho do serviço não serve. A alternativa é o login automático com programa comum (abordagem A da seção 6.2), e a decisão volta ao dono.
+- **R1, R2 ou R3:** o caminho do serviço não serve. A alternativa é o login automático com programa comum (abordagem A da seção 6.2), e a decisão volta ao dono. Exceção: se no R2 só o envio como texto falhar, nas telas de login, bloqueio e UAC tudo passa a ir como tecla, pela posição, e a página avisa que ali vale o layout do teclado do desktop.
 - **R4:** investigar; se não houver jeito, a alternativa também passa pelo login automático, e a decisão volta ao dono.
 - **R5 ou R6:** trocar de formato de vídeo ou de compressor; em último caso, reabrir a escolha da seção 6.4.
 - **R7:** o programa passa a cuidar do HTTPS sozinho, com o certificado que o Tailscale emite, e pergunta ao Tailscale local quem é o aparelho.
@@ -379,7 +384,7 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 
 1. **(dono)** Notebook no Wi-Fi de casa, com Tailscale: abrir o endereço, digitar a senha, ver a tela, clicar e digitar. O painel de diagnóstico mostra atraso mediano de até 80 ms.
 2. **(dono)** Notebook fora de casa (4G/5G): o mesmo. O atraso mediano fica em até 80 ms mais o tempo de ida e volta da rede. O dono julga se o texto está nítido e o mouse confortável; o julgamento dele é o critério final.
-3. Sem o Tailscale, o endereço não abre. Pelo IP da rede de casa, a porta não responde. Um pedido direto a `127.0.0.1` sem os cabeçalhos de identidade recebe recusa.
+3. Pelo IP do desktop na rede de casa, a porta não responde. Um pedido direto a `127.0.0.1` sem os cabeçalhos de identidade recebe recusa. **(dono)** De um aparelho com o Tailscale desligado, o endereço não abre.
 4. Cinco senhas erradas levam ao bloqueio temporário, e a senha certa durante o bloqueio também é recusada.
 5. Conectar de um segundo aparelho derruba o primeiro, que mostra o aviso.
 6. **(dono)** Iniciar um trabalho, fechar a aba, reconectar minutos depois: o trabalho continuou e a tela está onde ficou.
@@ -396,7 +401,7 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 14. **(dono)** Abrir algo que peça permissão: a janela aparece na página e dá para responder.
 15. **(dono)** Botão "Bloquear": a tela bloqueada aparece; desbloquear de longe funciona.
 16. **(dono)** Sair da conta pelo menu do Windows: a tela de login aparece em até 10 s, sem a página pedir a senha do RemDesk de novo.
-17. **(dono)** Reiniciar pelo menu do Windows: a página mostra "Sem contato" e, quando o serviço volta, reconecta sozinha (pede a senha do RemDesk se passaram mais de 5 minutos) e mostra a tela de login.
+17. **(dono)** Reiniciar pelo menu do Windows: a página mostra "Sem contato" e, quando o serviço volta, volta a responder sozinha, pede a senha do RemDesk de novo e mostra a tela de login.
 18. **(dono)** Três dias seguidos com o desktop ligado sem o serviço cair (lido no registro do programa e no histórico de serviços do Windows).
 19. Desinstalar remove o serviço, os arquivos e a configuração do `tailscale serve`.
 
@@ -411,12 +416,14 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 1. O uso é o da seção 1: notebook como controle principal, S25 para ligar, trabalhos pesados deixados rodando.
 2. A conexão continua pelo Tailscale, instalado em cada aparelho que controla.
 3. Sem login automático do Windows.
-4. O RemDesk roda como serviço, construído em duas etapas.
+4. O RemDesk inicia junto com o Windows, como serviço.
 5. Senha própria do RemDesk, além da senha do Windows.
 6. HTTPS com o certificado do Tailscale, com o nome atual da máquina.
 7. Som, arquivos e área de transferência (inclusive copiar e colar texto) ficam fora.
 
-### 14.2 Propostas minhas que o dono ouviu e aceitou em 2026-12-10
+### 14.2 Propostas minhas que o dono ouviu em 2026-12-10
+
+Os itens 8 a 15 ele aceitou com "é isso aí, perfeito". Os itens 16 a 18 ele ouviu e não se opôs.
 
 8. Um monitor por vez, começando pelo principal, com botão para trocar.
 9. Fechar a página não bloqueia o Windows; há um botão "Bloquear".
@@ -426,30 +433,31 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 13. Os monitores de casa continuam mostrando tudo.
 14. O link na página do S22 vem depois de 2026-12-17.
 15. No celular, só o básico.
-16. O vídeo é comprimido pela placa e vai por uma conexão simples da página (abordagem A da seção 6.4).
-17. O trabalho fica no ramo `fase2-controle`, criado a partir do `main`.
+16. O serviço é construído em duas etapas: primeiro programa comum, depois serviço (abordagem C da seção 6.2).
+17. O vídeo é comprimido pela placa e vai por uma conexão simples da página (abordagem A da seção 6.4).
+18. O trabalho fica no ramo `fase2-controle`, criado a partir do `main`.
 
 ### 14.3 Propostas minhas que o dono ainda não ouviu
 
 Estas ele precisa conferir ao ler.
 
-18. **O `tailscale serve` fica na frente do programa**, que escuta só em `127.0.0.1`. Motivo: menos código, certificado renovado sozinho e a rede de casa não alcança o programa. Preço: mais uma peça do Tailscale em uso, e uma configuração do Tailscale neste desktop.
-19. **O programa só atende o login do dono no Tailscale.** Se um dia ele compartilhar o desktop com outra conta do Tailscale, essa conta não entra.
-20. **Regras da senha:** mínimo de 10 caracteres; definida só no desktop; pedida a cada abertura da página; reconexão sem senha por até 5 minutos com a página aberta; bloqueio depois de 5 erros, de 1 a 15 minutos.
-21. **Registro de acessos** em arquivo, e "último acesso" na tela de senha.
-22. **O ponteiro é o do notebook**, com o desenho do desktop, para responder na hora.
-23. **Teclado misto:** caracteres vão como texto, atalhos vão como tecla. Preço: algum programa pode estranhar o texto (risco R10).
-24. **Toque no celular:** toque é clique, toque longo é botão direito, dois dedos é a roda, e um botão abre o teclado.
-25. **Resolução nativa**, com ajuste à janela e opção de tamanho real.
-26. **O desktop não dorme enquanto há alguém conectado.** Depois de desconectar, vale a configuração do Windows; se o Windows estiver ajustado para suspender por ociosidade, um trabalho deixado rodando pode ser interrompido (pendência do dono, seção 15).
-27. **Painel de diagnóstico** na página, com atraso, quadros por segundo e uso de internet.
-28. **Metas de atraso:** até 80 ms em casa; fora, 80 ms mais a ida e volta da rede. O julgamento do dono é o critério final.
-29. **Botão Ctrl+Alt+Del depende de uma política do Windows** que só muda com autorização dele. Sem ela, o botão não existe; o login deste desktop não precisa dele.
-30. **A sonda da fase 1 continua por ping.** O design da fase 1 anotava que o programa do desktop avisaria que está no ar; isso fica para depois. Na etapa 3 o S22 ganha só o campo de endereço e o link.
-31. **Só Chrome e Edge** são garantidos.
-32. **Nenhuma dependência com licença GPL ou AGPL.** O vídeo usa o compressor da placa, que faz parte do driver.
-33. **Aceite da etapa 2 com três dias sem o serviço cair** (na fase 1 foram sete).
-34. **O protótipo dos riscos R1 a R3 roda com poderes de sistema neste desktop.** É descartável e é removido depois; cada execução pede autorização.
+19. **O `tailscale serve` fica na frente do programa**, que escuta só em `127.0.0.1`. Motivo: menos código, certificado renovado sozinho e a rede de casa não alcança o programa. Preço: mais uma peça do Tailscale em uso, e uma configuração do Tailscale neste desktop.
+20. **O programa só atende o login do dono no Tailscale.** Se um dia ele compartilhar o desktop com outra conta do Tailscale, essa conta não entra.
+21. **Regras da senha:** mínimo de 10 caracteres; definida só no desktop; pedida a cada abertura da página; reconexão sem senha por até 5 minutos com a página aberta; bloqueio depois de 5 erros, de 1 a 15 minutos.
+22. **Registro de acessos** em arquivo, e "último acesso" na tela de senha.
+23. **O ponteiro é o do notebook**, com o desenho do desktop, para responder na hora.
+24. **Teclado misto:** caracteres vão como texto, atalhos vão como tecla. Preço: algum programa pode estranhar o texto (risco R10).
+25. **Toque no celular:** toque é clique, toque longo é botão direito, dois dedos é a roda, e um botão abre o teclado.
+26. **Resolução nativa**, com ajuste à janela e opção de tamanho real.
+27. **O desktop não dorme enquanto há alguém conectado.** Depois de desconectar, vale a configuração do Windows; se o Windows estiver ajustado para suspender por ociosidade, um trabalho deixado rodando pode ser interrompido (pendência do dono, seção 15).
+28. **Painel de diagnóstico** na página, com atraso, quadros por segundo e uso de internet.
+29. **Metas de atraso:** até 80 ms em casa; fora, 80 ms mais a ida e volta da rede. O julgamento do dono é o critério final.
+30. **Botão Ctrl+Alt+Del depende de uma política do Windows** que só muda com autorização dele. Sem ela, o botão não existe; o login deste desktop não precisa dele.
+31. **A sonda da fase 1 continua por ping.** O design da fase 1 anotava que o programa do desktop avisaria que está no ar; isso fica para depois. Na etapa 3 o S22 ganha só o campo de endereço e o link.
+32. **Só Chrome e Edge** são garantidos.
+33. **Nenhuma dependência com licença GPL ou AGPL.** O vídeo usa o compressor da placa, que faz parte do driver.
+34. **Aceite da etapa 2 com três dias sem o serviço cair** (na fase 1 foram sete).
+35. **O protótipo dos riscos R1 a R3 roda com poderes de sistema neste desktop.** É descartável e é removido depois; cada execução pede autorização.
 
 ## 15. O que o dono precisa fazer
 
@@ -474,7 +482,7 @@ Estas ele precisa conferir ao ler.
 - Algoritmo do resumo da senha, entre os próprios para senhas.
 - Como o programa ajusta a qualidade à rede.
 - Visual da página, dentro do esboço da seção 7.
-- Bibliotecas, respeitada a regra de licenças (item 32).
+- Bibliotecas, respeitada a regra de licenças (item 33).
 
 Atenções para quem constrói:
 
