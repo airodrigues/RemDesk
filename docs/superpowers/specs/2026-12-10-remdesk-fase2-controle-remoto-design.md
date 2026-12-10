@@ -291,15 +291,24 @@ Se algum programa esconder o ponteiro, a página acompanha.
 - **Uma conexão por vez.** Uma conexão nova, com a senha certa, derruba a anterior.
 - **Registro:** o programa anota em arquivo cada conexão (início, fim e endereço do aparelho no Tailscale) e cada senha errada. A tela de senha mostra o último acesso e, se houver, quantas tentativas erradas ocorreram desde então.
 
-### 8.7 Etapa 3: a ligação com a página do S22
+### 8.7 Etapa 3: o link na página do S22 e a correção do filtro de acesso
 
-Depois do aceite da fase 1 (não antes de 2026-12-17, 13:35):
+Depois do aceite da fase 1 (não antes de 2026-12-17, 13:35). As duas mudanças vão na mesma reinstalação do app do S22.
+
+**O link:**
 
 - Cada máquina da lista do S22 ganha um campo opcional, "endereço de controle", editado na tela do app.
 - Na página do S22, a máquina com esse campo preenchido mostra um link "Conectar" quando está "ligado".
 - A sonda por ping continua como está. Entre o desktop responder ao ping e o serviço do RemDesk ficar pronto passam alguns segundos; se o dono tocar cedo demais, a página do desktop não abre e ele tenta de novo.
 
 Até essa etapa, o dono usa o favorito.
+
+**A correção do filtro de acesso** (decidida pelo dono em 2026-12-10):
+
+- Hoje o agente do S22 escuta em todas as redes do aparelho e decide quem entra só pelo endereço de origem da conexão. A revisão da fase 1 apontou que um aparelho mal-intencionado, já dentro da rede de casa, poderia forjar um endereço das faixas do Tailscale. Não foi testado se o ataque funciona de fato.
+- Depois da correção, o agente só aceita conexão que chegou pelo endereço do próprio S22 no Tailscale. A regra de origem que já existe continua valendo junto.
+- Qual das duas técnicas anotadas no `AGENTS.md` usar (conferir o endereço de destino de cada conexão, ou escutar só no endereço do Tailscale) fica a critério de quem constrói. Se o S22 estiver sem Tailscale, o agente não atende ninguém, e a notificação e a tela do app dizem isso.
+- Os comportamentos do aceite da fase 1 continuam: pelo Tailscale a página abre; pelo IP do Wi-Fi de casa, recusa.
 
 ## 9. Interface
 
@@ -388,7 +397,7 @@ Os riscos R1 a R4 são da etapa 2, mas são validados no começo, antes da etapa
 | 0 | Riscos da seção 11 validados com protótipos descartáveis | Dono ligar o HTTPS e o modo "sem supervisão" no Tailscale; autorizações pedidas na hora |
 | 1 | Programa comum: página, senha, tela, mouse e teclado, com a conta do Windows já aberta | Etapa 0 |
 | 2 | Serviço: inicia com o Windows; tela de login, UAC e tela bloqueada; Ctrl+Alt+Del; instalar e desinstalar | Etapa 1 |
-| 3 | Link "Conectar" na página do S22 | Aceite da fase 1 concluído (não antes de 2026-12-17, 13:35) |
+| 3 | No S22: link "Conectar" na página e correção do filtro de acesso | Aceite da fase 1 concluído (não antes de 2026-12-17, 13:35) |
 
 Os protótipos da etapa 0 são descartáveis: não viram produto.
 
@@ -424,6 +433,7 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 **Etapa 3:**
 
 20. **(dono)** Na página do S22, com o desktop "ligado", o link "Conectar" abre a página do desktop.
+21. No S22, depois da correção do filtro: pelo Tailscale a página abre e o pedido de ligar funciona; pelo IP do Wi-Fi de casa, a conexão é recusada ou nem se completa; os testes automáticos da regra nova passam, inclusive o de uma conexão com origem nas faixas do Tailscale que chegou por outro endereço do aparelho.
 
 ## 14. Decisões, para o dono conferir
 
@@ -437,44 +447,45 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 6. HTTPS com o certificado do Tailscale, com o nome atual da máquina.
 7. Som, arquivos e área de transferência (inclusive copiar e colar texto) ficam fora.
 8. Quando ele está fora, os monitores de casa ficam ligados, dormindo.
+9. O filtro de acesso do S22 (limite apontado na revisão da fase 1) é corrigido na etapa 3, junto com o link, depois de 2026-12-17.
 
 ### 14.2 Propostas minhas que o dono ouviu em 2026-12-10
 
-Os itens 9 a 16 ele aceitou com "é isso aí, perfeito". Os itens 17 a 19 ele ouviu e não se opôs.
+Os itens 10 a 17 ele aceitou com "é isso aí, perfeito". Os itens 18 a 20 ele ouviu e não se opôs.
 
-9. Um monitor por vez, começando pelo principal, com botão para trocar.
-10. Fechar a página não bloqueia o Windows; há um botão "Bloquear".
-11. Sem botão de desligar na página; usa-se o menu do Windows.
-12. Teclas especiais só em tela cheia, no Chrome ou no Edge.
-13. Uma conexão por vez; a nova derruba a anterior.
-14. Os monitores de casa continuam mostrando tudo.
-15. O link na página do S22 vem depois de 2026-12-17.
-16. No celular, só o básico.
-17. O serviço é construído em duas etapas: primeiro programa comum, depois serviço (abordagem C da seção 6.2).
-18. O vídeo é comprimido pela placa e vai por uma conexão simples da página (abordagem A da seção 6.4).
-19. O trabalho fica no ramo `fase2-controle`, criado a partir do `main`.
+10. Um monitor por vez, começando pelo principal, com botão para trocar.
+11. Fechar a página não bloqueia o Windows; há um botão "Bloquear".
+12. Sem botão de desligar na página; usa-se o menu do Windows.
+13. Teclas especiais só em tela cheia, no Chrome ou no Edge.
+14. Uma conexão por vez; a nova derruba a anterior.
+15. Os monitores de casa continuam mostrando tudo.
+16. O link na página do S22 vem depois de 2026-12-17.
+17. No celular, só o básico.
+18. O serviço é construído em duas etapas: primeiro programa comum, depois serviço (abordagem C da seção 6.2).
+19. O vídeo é comprimido pela placa e vai por uma conexão simples da página (abordagem A da seção 6.4).
+20. O trabalho fica no ramo `fase2-controle`, criado a partir do `main`.
 
 ### 14.3 Propostas minhas que o dono ainda não ouviu
 
 Estas ele precisa conferir ao ler.
 
-20. **O próprio programa cuida do HTTPS**, com o certificado do Tailscale, escutando só no endereço do Tailscale e perguntando ao Tailscale quem é cada aparelho (seção 6.5). Motivo: um programa de outra conta deste Windows não consegue se passar pelo RemDesk nem forjar quem está conectando. Preço: mais código nosso e uma regra de firewall, que pede autorização. O `tailscale serve` na frente, mais simples, fica como alternativa. O leitor independente apontou esse problema; a primeira versão deste documento usava o `tailscale serve`.
-21. **O programa só atende o login do dono no Tailscale**, e recusa conexões vindas do próprio desktop. Se um dia ele compartilhar o desktop com outra conta do Tailscale, essa conta não entra.
-22. **Regras da senha:** mínimo de 10 caracteres; definida só no desktop; pedida a cada abertura da página; reconexão sem senha por até 5 minutos com a página aberta; bloqueio depois de 5 erros, de 1 a 15 minutos, contado por aparelho.
-23. **Registro de acessos** em arquivo, e "último acesso" na tela de senha.
-24. **O ponteiro é o do notebook**, com o desenho do desktop, para responder na hora.
-25. **Teclado misto:** caracteres vão como texto, atalhos vão como tecla. Preço: algum programa pode estranhar o texto (risco R10).
-26. **Toque no celular:** toque é clique, toque longo é botão direito, dois dedos é a roda, e um botão abre o teclado.
-27. **Resolução nativa**, com ajuste à janela e opção de tamanho real; e, com a tela parada, uma imagem de refinamento com cor completa, para o texto ficar tão legível quanto no monitor.
-28. **O desktop não dorme enquanto há alguém conectado.** Depois de desconectar, vale a configuração do Windows; se o Windows estiver ajustado para suspender por ociosidade, um trabalho deixado rodando pode ser interrompido (pendência do dono, seção 15).
-29. **Painel de diagnóstico** na página, com atraso, quadros por segundo e uso de internet.
-30. **Metas de atraso:** até 80 ms em casa; fora, 80 ms mais a ida e volta da rede. O julgamento do dono é o critério final.
-31. **Botão Ctrl+Alt+Del depende de uma política do Windows** que só muda com autorização dele. Sem ela, o botão não existe; o login deste desktop não precisa dele.
-32. **A sonda da fase 1 continua por ping.** O design da fase 1 anotava que o programa do desktop avisaria que está no ar; isso fica para depois. Na etapa 3 o S22 ganha só o campo de endereço e o link.
-33. **Só Chrome e Edge** são garantidos.
-34. **Nenhuma dependência com licença GPL ou AGPL.** O vídeo usa o compressor da placa, que faz parte do driver.
-35. **Aceite da etapa 2 com três dias sem o serviço cair** (na fase 1 foram sete).
-36. **O protótipo dos riscos R1 a R3 roda com poderes de sistema neste desktop.** É descartável e é removido depois; cada execução pede autorização.
+21. **O próprio programa cuida do HTTPS**, com o certificado do Tailscale, escutando só no endereço do Tailscale e perguntando ao Tailscale quem é cada aparelho (seção 6.5). Motivo: um programa de outra conta deste Windows não consegue se passar pelo RemDesk nem forjar quem está conectando. Preço: mais código nosso e uma regra de firewall, que pede autorização. O `tailscale serve` na frente, mais simples, fica como alternativa. O leitor independente apontou esse problema; a primeira versão deste documento usava o `tailscale serve`.
+22. **O programa só atende o login do dono no Tailscale**, e recusa conexões vindas do próprio desktop. Se um dia ele compartilhar o desktop com outra conta do Tailscale, essa conta não entra.
+23. **Regras da senha:** mínimo de 10 caracteres; definida só no desktop; pedida a cada abertura da página; reconexão sem senha por até 5 minutos com a página aberta; bloqueio depois de 5 erros, de 1 a 15 minutos, contado por aparelho.
+24. **Registro de acessos** em arquivo, e "último acesso" na tela de senha.
+25. **O ponteiro é o do notebook**, com o desenho do desktop, para responder na hora.
+26. **Teclado misto:** caracteres vão como texto, atalhos vão como tecla. Preço: algum programa pode estranhar o texto (risco R10).
+27. **Toque no celular:** toque é clique, toque longo é botão direito, dois dedos é a roda, e um botão abre o teclado.
+28. **Resolução nativa**, com ajuste à janela e opção de tamanho real; e, com a tela parada, uma imagem de refinamento com cor completa, para o texto ficar tão legível quanto no monitor.
+29. **O desktop não dorme enquanto há alguém conectado.** Depois de desconectar, vale a configuração do Windows; se o Windows estiver ajustado para suspender por ociosidade, um trabalho deixado rodando pode ser interrompido (pendência do dono, seção 15).
+30. **Painel de diagnóstico** na página, com atraso, quadros por segundo e uso de internet.
+31. **Metas de atraso:** até 80 ms em casa; fora, 80 ms mais a ida e volta da rede. O julgamento do dono é o critério final.
+32. **Botão Ctrl+Alt+Del depende de uma política do Windows** que só muda com autorização dele. Sem ela, o botão não existe; o login deste desktop não precisa dele.
+33. **A sonda da fase 1 continua por ping.** O design da fase 1 anotava que o programa do desktop avisaria que está no ar; isso fica para depois. Na etapa 3 o S22 ganha o campo de endereço, o link e a correção do filtro.
+34. **Só Chrome e Edge** são garantidos.
+35. **Nenhuma dependência com licença GPL ou AGPL.** O vídeo usa o compressor da placa, que faz parte do driver.
+36. **Aceite da etapa 2 com três dias sem o serviço cair** (na fase 1 foram sete).
+37. **O protótipo dos riscos R1 a R3 roda com poderes de sistema neste desktop.** É descartável e é removido depois; cada execução pede autorização.
 
 ## 15. O que o dono precisa fazer
 
@@ -488,7 +499,7 @@ Estas ele precisa conferir ao ler.
 - **Se o navegador acusar certificado inválido** no endereço do desktop, não prosseguir nem digitar a senha.
 - **Fazer os testes marcados (dono)** nas seções 11 e 13 e contar o resultado.
 - **Desativar a expiração da chave do desktop** no Tailscale (expira em 2027-06-07).
-- **Dizer a resolução da tela do notebook**, quando lembrar; ajuda a ajustar a nitidez.
+- **Dizer, quando puder:** a resolução da tela do notebook, se ele é Windows e se o teclado tem a tecla ç. Ajuda a ajustar a nitidez e a conferir o teclado; os testes no notebook também mostram.
 
 ## 16. Fica a critério de quem constrói
 
@@ -501,7 +512,7 @@ Estas ele precisa conferir ao ler.
 - Algoritmo do resumo da senha, entre os próprios para senhas.
 - Como o programa ajusta a qualidade à rede.
 - Visual da página, dentro do esboço da seção 7.
-- Bibliotecas, respeitada a regra de licenças (item 34).
+- Bibliotecas, respeitada a regra de licenças (item 35).
 
 Atenções para quem constrói:
 
@@ -523,4 +534,3 @@ Nada disto é construído agora.
 - Dois monitores ao mesmo tempo, e ajustar a resolução do desktop à tela de quem controla.
 - Acesso sem Tailscale no aparelho que controla, se o computador da empresa virar necessidade.
 - Se o RemDesk travar por completo, o dono não tem como reiniciar o desktop de longe: a fase 1 só liga. Um jeito de forçar o reinício fica em aberto.
-- A correção do limite do filtro de acesso no S22 (fase 1) continua pendente; a fase 2 não a resolve, só não repete o problema no desktop.
