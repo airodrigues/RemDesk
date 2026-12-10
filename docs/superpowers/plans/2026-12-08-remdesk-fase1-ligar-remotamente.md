@@ -789,13 +789,13 @@ Ao salvar qualquer mudança, o serviço reinicia o núcleo com a lista nova. Na 
 **Files:**
 - Modify: `AGENTS.md`
 
-- [ ] **Step 1: Rodar tudo.** `cargo test --workspace` e `android\gradlew.bat -p android testDebugUnitTest`. Esperado: tudo verde (teste de aceite 7 do design). Rodar também `cargo clippy --workspace -- -D warnings`.
+- [x] **Step 1: Rodar tudo.** `cargo test --workspace` e `android\gradlew.bat -p android testDebugUnitTest`. Esperado: tudo verde (teste de aceite 7 do design). Rodar também `cargo clippy --workspace -- -D warnings`. **Feito em 2026-12-10: testes verdes (90, 5, 13 e 46). O clippy acusa um único aviso de estilo, já conhecido (`wol.rs:32`), que ficou como está; ver o `AGENTS.md`.**
 
-- [ ] **Step 2: Aceite 3 (quem está fora não entra).** Deste desktop, **pela rede local**: `curl.exe -i http://<IP do S22 no Wi-Fi>:8765/api/status` → `403`. E `curl.exe -i -X POST -H "X-RemDesk: 1" http://<IP do S22 no Wi-Fi>:8765/api/machines/<id>/wake` → `403`. Se o dono tiver instalado o Tailscale neste desktop, repetir o `GET` pelo IP Tailscale do S22 → `200`.
+- [x] **Step 2: Aceite 3 (quem está fora não entra).** **Feito em 2026-12-10: 403 pela rede de casa, 200 pelo Tailscale.** Deste desktop, **pela rede local**: `curl.exe -i http://<IP do S22 no Wi-Fi>:8765/api/status` → `403`. E `curl.exe -i -X POST -H "X-RemDesk: 1" http://<IP do S22 no Wi-Fi>:8765/api/machines/<id>/wake` → `403`. Se o dono tiver instalado o Tailscale neste desktop, repetir o `GET` pelo IP Tailscale do S22 → `200`.
 
 - [ ] **Step 3: Aceite 4 (volta sozinho).** Pré-requisitos, a confirmar com o dono antes: bloqueio de tela do S22 removido; VPN sempre ligada ativada para o Tailscale; e os apps **RemDesk e Tailscale** fora da economia de bateria ("Não restrito" nas configurações de bateria de cada app). Então `adb reboot`, não tocar no aparelho. Em até 5 minutos a página volta a abrir por um aparelho no Tailscale. Se não voltar, investigar com `adb logcat` antes de seguir. Conferir também que o vigia foi armado depois do reinício: quando o `adb` estiver de volta, `adb shell dumpsys alarm` cita `com.remdesk.agent/.WatchdogReceiver`.
 
-- [ ] **Step 3b: Caminho do tempo esgotado (parte do aceite 5).** Sem desligar nada: adicionar no app uma máquina de teste com MAC `AA:BB:CC:DD:EE:FF` e um IP livre da rede de casa, tocar "Ligar" na página e conferir que ela conta "ligando… n s" e, aos 3 minutos, mostra "não ligou" com a dica. Excluir a máquina de teste depois.
+- [x] **Step 3b: Caminho do tempo esgotado (parte do aceite 5).** **Feito em 2026-12-10, antes do passo 3 (precisa do `adb`, que o reinício derruba), com o IP `192.0.2.10`: "ligando… n s" até os 3 minutos e depois "não ligou" com a dica.** Sem desligar nada: adicionar no app uma máquina de teste com MAC `AA:BB:CC:DD:EE:FF` e um IP livre da rede de casa, tocar "Ligar" na página e conferir que ela conta "ligando… n s" e, aos 3 minutos, mostra "não ligou" com a dica. Excluir a máquina de teste depois.
 
 - [ ] **Step 4: Uma revisão independente do ramo inteiro** contra o design. É a única revisão por outro leitor nesta fase (regra do dono). Correções: aplicar aqui mesmo, com teste, sem nova rodada.
 
