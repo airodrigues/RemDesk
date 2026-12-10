@@ -27,10 +27,10 @@ class MachineFormTest {
 
     @Test
     fun ipv4() {
-        assertTrue(MachineForm.isValidIpv4("192.168.31.200"))
+        assertTrue(MachineForm.isValidIpv4("192.0.2.10"))
         assertTrue(MachineForm.isValidIpv4("0.0.0.0"))
         assertTrue(MachineForm.isValidIpv4("255.255.255.255"))
-        for (s in listOf("", "192.168.31", "192.168.31.256", "a.b.c.d", "192.168.31.200 ", "::1")) {
+        for (s in listOf("", "192.0.2", "192.0.2.256", "a.b.c.d", "192.0.2.10 ", "::1")) {
             assertFalse(s, MachineForm.isValidIpv4(s))
         }
     }
@@ -39,7 +39,7 @@ class MachineFormTest {
     @Test
     fun ipv4_recusa_o_que_o_nucleo_recusa() {
         val ruins = listOf(
-            "192.168.031.200", "01.2.3.4", "1.2.3.4.5", "1..2.3", "1.2.3.", ".1.2.3", "+1.2.3.4", "-1.2.3.4",
+            "192.0.2.010", "01.2.3.4", "1.2.3.4.5", "1..2.3", "1.2.3.", ".1.2.3", "+1.2.3.4", "-1.2.3.4",
             " 1.2.3.4", "1.2.3.4\n", "1,2,3,4", "１.2.3.4", "1.2.3.1000", "0x10.2.3.4",
         )
         for (s in ruins) assertFalse(s, MachineForm.isValidIpv4(s))

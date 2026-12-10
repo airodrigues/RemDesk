@@ -35,7 +35,7 @@ object MachineForm {
 
     /**
      * Quatro números de 0 a 255 separados por ponto, sem espaços e sem zero à
-     * esquerda (o núcleo recusa `192.168.031.200`).
+     * esquerda (o núcleo recusa `192.0.2.010`).
      */
     fun isValidIpv4(input: String): Boolean {
         val parts = input.split('.')
