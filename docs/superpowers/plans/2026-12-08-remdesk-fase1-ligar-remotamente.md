@@ -808,4 +808,4 @@ Ao salvar qualquer mudança, o serviço reinicia o núcleo com a lista nova. Na 
 
 - [x] **Step 6: Atualizar o `AGENTS.md`** com o estado final, o que o dono ainda precisa testar e como instalar o app de novo. Commit: `git commit -am "docs: fase 1 entregue para testes do dono"`.
 
-- [ ] **Step 7: Decidir a integração.** Usar a habilidade `superpowers:finishing-a-development-branch` para perguntar ao dono como juntar o ramo `fase1-ligar` ao `main`.
+- [x] **Step 7: Decidir a integração.** **Em 2026-12-10 o dono escolheu juntar ao `main` agora; o `main` avançou direto para o ponto do `fase1-ligar`.** Usar a habilidade `superpowers:finishing-a-development-branch` para perguntar ao dono como juntar o ramo `fase1-ligar` ao `main`.
