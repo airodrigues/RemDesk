@@ -1,7 +1,7 @@
 # RemDesk — Fase 2: ver a tela e controlar o desktop de fora de casa
 
 Data: 2026-12-10
-Estado: rascunho, aguardando a aprovação do dono
+Estado: aprovado pelo dono em 2026-12-10
 
 ## 1. Intenção
 
@@ -438,6 +438,8 @@ Os testes marcados **(dono)** travam a sessão, reiniciam o desktop ou precisam 
 21. **(dono, guiado pelo agente)** No S22, depois da correção do filtro: pelo Tailscale a página abre e o pedido de ligar funciona; pelo IP do Wi-Fi de casa, recusa, como hoje; e a prova do ataque (notebook no Wi-Fi de casa, Tailscale desligado, usando como seu um endereço do Tailscale) não consegue abrir a página nem mandar ligar. Os testes automáticos da regra nova passam.
 
 ## 14. Decisões, para o dono conferir
+
+O dono aprovou o documento inteiro em 2026-12-10, o que inclui as propostas das seções 14.2 e 14.3. A aprovação não autoriza instalar nem configurar nada: cada instalação, regra de firewall e teste que reinicia o desktop é pedido na hora.
 
 ### 14.1 Ditas ou escolhidas pelo dono em 2026-12-10
 
