@@ -258,13 +258,16 @@ O agente guia, o dono faz, o agente confere só lendo.
   (& "C:\Program Files\Tailscale\tailscale.exe" status --json | ConvertFrom-Json).CertDomains
   ```
   Esperado: aparece `desktop-air.tail7bce2d.ts.net`. Em 2026-12-10 a lista veio vazia.
-- [ ] **G2.2: Modo "executar sem supervisão".** O dono clica no ícone do Tailscale perto do relógio, **Preferences**, **Run unattended**, e confirma o aviso. Alternativa, se o menu não tiver a opção: o dono roda `tailscale set --unattended` (a opção existe na versão 1.106.4 instalada; lido na ajuda do comando). **Conferência (só leitura):**
+  **Em 2026-12-10 (G2):** documentação conferida (`tailscale.com/docs/how-to/set-up-https-certificates`): o caminho é o mesmo. Detalhe a mais: ligar o HTTPS não publica nada sozinho; o nome só entra na lista pública quando se pede o certificado da máquina (`tailscale cert`, G3). A lista continuava vazia; falta o dono ligar.
+- [x] **G2.2: Modo "executar sem supervisão".** O dono clica no ícone do Tailscale perto do relógio, **Preferences**, **Run unattended**, e confirma o aviso. Alternativa, se o menu não tiver a opção: o dono roda `tailscale set --unattended` (a opção existe na versão 1.106.4 instalada; lido na ajuda do comando). **Conferência (só leitura):**
   ```powershell
   & "C:\Program Files\Tailscale\tailscale.exe" debug prefs | Select-String "ForceDaemon"
   ```
   Esperado: `"ForceDaemon": true`. Em 2026-12-10 a linha não existia. Isso só é provado de verdade no G8.
+  **Feito em 2026-12-10:** o dono estava fora de casa e autorizou o agente a ligar pelo comando; o agente rodou `tailscale set --unattended` (código 0, sem pedir permissão de administrador). A conferência mostrou `"ForceDaemon": true`, o Tailscale continuou conectado e o serviço `Tailscale` está com início automático. Documentação conferida no mesmo dia (`tailscale.com/docs/how-to/run-unattended`): o menu é o mesmo do plano.
 - [ ] **G2.3: Tailscale no notebook**, com a mesma conta, e Chrome ou Edge. **Conferência:** `tailscale status` neste desktop lista o notebook; `tailscale ping <nome do notebook>` responde. Anotar o nome e o endereço dele.
 - [ ] **G2.4: Perguntar ao dono, sem travar o portão:** a conta `admin` do Windows (é dele? tem senha? pode ser desativada?) o tempo de suspensão por ociosidade; e a expiração da chave deste desktop no Tailscale (2027-06-07), que ele pode desativar no painel. Registrar as respostas.
+  **Lido em 2026-12-10, sem mudar nada:** plano de energia "Desempenho Máximo"; na tomada, o Windows nunca suspende e nunca apaga a tela por ociosidade. Conta `admin`: ativa, sem senha, último uso em 26/06/2026 (falta o dono dizer se é dele e se pode ser desativada). Expiração da chave do desktop: continua (o dono pode desligar no painel, página Machines).
 
 ### G3 — Certificado, escuta e identidade (R7, a parte que tem de funcionar)
 
