@@ -1,0 +1,1183 @@
+# RemDesk Fase 2 — Ver a tela e controlar o desktop: plano de implementação
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task (o dono exige execução nativa: o próprio agente implementa, sem subagentes por tarefa). Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Um programa no desktop Windows que, por uma página HTTPS aberta pelo Tailscale, mostra a tela e aceita mouse e teclado; primeiro como programa comum, depois como serviço que também mostra a tela de login, a UAC e a tela bloqueada.
+
+**Architecture:** A lógica que não depende do Windows (senha, limite de tentativas, sessão, identidade, posição do mouse, teclas, ritmo de envio, mensagens) fica em uma biblioteca pura, `remdesk-host-core`, testada no PC sem tela. O programa `remdesk` (`remdesk-host`) junta essa lógica com as partes do Windows (captura, compressor da placa, injeção, HTTPS com o certificado do Tailscale) atrás de abstrações. Na etapa 2, o mesmo programa roda como serviço, que guarda a rede e a senha e lança um ajudante dentro da sessão para capturar e injetar.
+
+**Tech Stack:** Rust estável 1.100 (tokio, axum com WebSocket, rustls, argon2, crate `windows`), Media Foundation (compressor H.264 da placa), Desktop Duplication, WebCodecs no navegador, `tailscale.exe` (certificado e identidade), Kotlin (só na etapa 3).
+
+**Spec:** `docs/superpowers/specs/2026-12-10-remdesk-fase2-controle-remoto-design.md` — ler inteiro antes de começar. Ler também o `AGENTS.md` da raiz. As seções citadas neste plano ("seção 8.6") são do design.
+
+---
+
+## Resumo para o dono
+
+**A ordem das coisas:**
+
+1. **Portão 0 (etapa 0 do design):** nove passos de validação, com programas de teste descartáveis. Nenhum código do produto é escrito antes de o portão fechar. Se um risco falhar, a decisão volta para você, como o design prevê.
+2. **Etapa 1 (Tarefas 1 a 13):** o programa comum. Você vê a tela e usa mouse e teclado com a conta do Windows já aberta.
+3. **Etapa 2 (Tarefas 14 a 18):** o serviço. Tela de login, UAC, tela bloqueada, instalar e desinstalar.
+4. **Etapa 3 (Tarefas 19 a 22):** o S22. Só depois de 2026-12-17, 13:35, e do aceite da fase 1. Começa pelo teste do ataque.
+
+**O que você precisa fazer no portão** (eu guio na hora, um passo por vez):
+
+- Ligar os certificados HTTPS no painel do Tailscale e o modo "executar sem supervisão" neste desktop.
+- Instalar o Tailscale no notebook, com a mesma conta.
+- Estar ao lado do desktop em três testes: monitores dormindo e desligados (G1), tela bloqueada e UAC (G7), digitação nos programas (G6).
+- Com o notebook em casa: a prova contra a rede de casa (G4) e o julgamento da nitidez e das teclas (G5).
+- Desligar o desktop e ligá-lo pela página do S22 (G8). É o mesmo gesto do aceite 1 da fase 1, que ainda está pendente; os dois são feitos de uma vez.
+
+**Cada ponto em que eu paro e peço sua autorização** (marcado com **[AUTORIZAÇÃO]** no plano):
+
+| Onde | O que eu peço |
+|---|---|
+| G1 | Apagar os monitores por comando durante 1 minuto (se você preferir, espera o tempo normal do Windows) |
+| G2 | Você mesmo liga o HTTPS e o modo "sem supervisão"; eu só confiro, lendo |
+| G3 | Regra de firewall temporária: porta 443, só na interface do Tailscale, só para o programa de teste |
+| G4 | Captura de pacotes no desktop (`pktmon`, que já vem no Windows) e três ajustes temporários de rede no notebook, com os comandos para desfazer |
+| G5 | Servir a tela deste desktop **só para ver**, sem senha, por até 15 minutos, só para aparelhos da sua conta do Tailscale |
+| G7 | Instalar e rodar um serviço de teste com a conta do sistema, por 6 minutos; eu entrego o comando de remoção antes |
+| G8 | O mesmo serviço de teste iniciando com o Windows, para um único reinício; removido logo depois |
+| Tarefa 13 | Regra de firewall do produto (etapa 1) |
+| Tarefa 16 | Política do Windows para o botão Ctrl+Alt+Del (só se você quiser o botão) |
+| Tarefa 17 | Instalar o serviço do RemDesk |
+| Tarefa 22 | Reinstalar o app no S22 |
+
+Nada é instalado no desktop além disso. As bibliotecas novas (seção "Dependências novas") são baixadas pelo Cargo durante a compilação, como na fase 1; nenhuma é GPL ou AGPL.
+
+**Regras que o design não fixa e este plano escolhe.** Confira; qualquer uma pode mudar:
+
+1. **O contador de senhas erradas de um aparelho volta a zero quando a senha certa entra por ele**, e fica só na memória: reiniciar o programa zera. O design diz como o bloqueio cresce, não quando acaba.
+2. **Quem foi derrubado por outro aparelho não reconecta sozinho.** Sem isso, as duas páginas ficariam se derrubando.
+3. **Porta 443** (o endereço fica sem número de porta). O modo de desenvolvimento usa `127.0.0.1:8770`.
+4. **A senha tem no máximo 1024 bytes** (proteção contra travar o programa com uma senha gigante).
+5. **A página só é aceita pelo nome exato** (`desktop-air.tail7bce2d.ts.net`), não pelo IP nem pelo nome curto: o certificado só vale para esse nome.
+6. **Compressor:** primeiro a interface de vídeo do próprio Windows (Media Foundation), que usa a placa e não pede biblioteca nova. Se não der o atraso baixo, a interface direta da NVIDIA.
+7. **Refinamento com a tela parada:** imagem sem perda (PNG). Se ficar grande ou lenta demais no teste, só o pedaço que mudou; em último caso, JPEG de qualidade alta com cor completa.
+8. **Números do teste do compressor (R5):** mediana de até 20 ms por quadro e 95% dos quadros em até 40 ms, em 2560×1440. São números do plano, tirados da meta de 80 ms do design.
+9. **Onde ficam os arquivos:** etapa 1, em `%LOCALAPPDATA%\RemDesk`; serviço, em `C:\ProgramData\RemDesk` (só o sistema e administradores leem) e o programa em `C:\Program Files\RemDesk`.
+10. **Uma revisão independente só, no fim da etapa 2**, antes de juntar ao `main`: é a etapa que roda com poderes de sistema.
+11. **Os programas de teste ficam em `prototipos/fase2/`** e são apagados do repositório no fim da etapa 2.
+12. **Nos meus testes neste desktop eu uso uma senha de teste aleatória, em pasta separada.** A sua senha eu nunca vejo nem leio.
+13. **No teste da UAC, o clique de teste é dado onde você deixar o ponteiro** (em cima de "Não"), e o programa de teste **nunca aperta Enter** no campo de senha.
+
+---
+
+## Global Constraints
+
+- Falar com o dono em português, em linguagem simples. Todo texto visível na página é em português.
+- Nenhum código do RustDesk é copiado (AGPL-3.0). Nenhuma dependência GPL ou AGPL. Não declarar licença nos `Cargo.toml`.
+- Trabalhar no ramo `fase2-controle`. A pasta é compartilhada: commits só com caminhos exatos (nunca `git add -A`), sem stash, reset ou troca de ramo.
+- Dependências Rust: adicionar com `cargo add`, na versão estável que ele escolher; não fixar versão de memória nem usar pré-lançamento.
+- **Pedir autorização do dono na hora** antes de: instalar qualquer coisa; criar serviço, regra de firewall ou política do Windows; mudar configuração do Tailscale; rodar programa com a conta do sistema; mexer na rede do notebook. A aprovação do design e deste plano não vale como autorização.
+- **O agente nunca desliga, suspende, trava nem reinicia este desktop**, e nunca responde a uma janela de permissão (UAC). Esses passos são do dono.
+- **Não tocar no S22 (`com.remdesk.agent`) antes de 2026-12-17, 13:35**, nem pelo `adb`. Usar a página dele para ligar o desktop é uso normal e pode.
+- **Nenhum código de produto antes de o Portão 0 fechar** (item G9), salvo decisão do dono.
+- O login do dono no Tailscale, o IP `100.111.150.85` e o nome `desktop-air…` não entram no código-fonte nem nos testes: vêm da configuração ou são lidos do Tailscale na hora. Nos testes usar `dono@example.com`, `pc.example.ts.net`, `100.64.0.1` (o desktop) e `100.64.0.7` (um aparelho).
+- **A senha do RemDesk do dono nunca passa pelo agente:** o agente não roda `remdesk set-password` na pasta de dados do dono, não lê o arquivo do resumo da senha e não pede a senha no chat.
+- O `tailscale funnel` nunca é ligado. O programa nunca escuta em `0.0.0.0` nem no endereço da rede de casa.
+- Valores do design, copiados: senha com mínimo de `10` caracteres; bloqueio depois de `5` erros, `60` s, dobrando até `900` s, por aparelho; reconexão sem senha por até `300` s; sinal de vida a cada `1` s; "Sem contato com o desktop." depois de `3` s; refinamento em até `1` s; imagem em até `2` s ao conectar; imagem de volta em até `3` s depois de uma troca de ambiente; atraso mediano de até `80` ms em casa.
+- Tempo decorrido sempre com relógio monotônico (`Instant`); hora do sistema só para registrar "quando".
+- Ao fim de cada item do portão e de cada tarefa, atualizar o `AGENTS.md` ("Estado atual", "Próximos passos", "Registro de decisões") no mesmo commit. Mensagens de commit em português, com a linha de coautoria do agente.
+
+## Review Focus
+
+Entradas e falhas que o design implica mas não detalha, da mais provável para a menos. Cada uma tem um teste na tarefa dona do código.
+
+1. **O serviço inicia antes de o Tailscale ter endereço** (todo reinício do desktop), ou o certificado ainda não pode ser obtido: o programa espera e tenta de novo; nunca escuta em outro endereço e nunca desiste. → Tarefa 7 (`listen.rs`) e G8.
+2. **A página derrubada por outro aparelho tenta reconectar sozinha:** é recusada; as duas páginas não ficam se derrubando. → Tarefa 3.
+3. **Tecla presa:** a conexão cai ou a página perde o foco com Ctrl, Alt, Shift ou um botão do mouse apertado; ou um caractere de AltGr chega com Ctrl e Alt ainda apertados no desktop. Tudo é solto. → Tarefa 5.
+4. **Os monitores mudam com alguém conectado** (um monitor é desligado, a resolução muda, o monitor escolhido some): o programa manda a lista nova, cai para o principal e não clica fora do lugar. → Tarefa 4.
+5. **Senha não definida, arquivo da senha estragado ou senha gigante:** nunca vira "sem senha = entra"; a página diz o que falta. → Tarefa 1 e Tarefa 8.
+
+---
+
+## Estrutura de arquivos
+
+```
+Cargo.toml                           (modificar) exclude = ["prototipos"]
+prototipos/fase2/                    DESCARTÁVEL — um pacote Cargo próprio, fora do espaço de trabalho
+  Cargo.toml
+  src/lib.rs                         o que os testes compartilham: captura, compressor, tailscale, tls
+  src/bin/proto-video.rs             G1, G5: captura + compressor + página de teste
+  src/bin/proto-rede.rs              G3, G4: certificado, escuta no Tailscale, whois
+  src/bin/proto-teclas.rs            G6: injeta texto na janela em foco
+  src/bin/proto-sistema.rs           G7, G8: serviço mínimo + ajudante com a conta do sistema
+  assets/video.html, teclas.html     páginas de teste
+  scripts/*.ps1                      instalar/remover o serviço de teste e a regra de firewall
+crates/remdesk-host-core/            lógica pura; compila e testa em qualquer sistema
+  src/lib.rs
+  src/password.rs                    regras e resumo da senha
+  src/limiter.rs                     limite de tentativas por aparelho
+  src/identity.rs                    resposta do whois e quem pode entrar
+  src/origin.rs                      conferência de Host e Origin
+  src/session.rs                     sessão, reconexão, uma conexão por vez
+  src/geometry.rs                    monitores e conversão de posição do mouse
+  src/keys.rs                        tabela de teclas e regra texto/tecla/AltGr
+  src/pressed.rs                     o que está apertado; soltar tudo
+  src/pacing.rs                      "nada de fila", ajuste de qualidade, tela parada
+  src/proto.rs                       mensagens da conexão de trabalho
+  src/config.rs                      configuração do programa
+  src/accesslog.rs                   registro de acessos e "último acesso"
+  src/listen.rs                      decisão de quando e onde escutar; renovação
+crates/remdesk-host/                 o programa `remdesk` (só Windows)
+  src/main.rs                        subcomandos: run, set-password; etapa 2: install, uninstall, service, helper
+  src/tailscale.rs                   chama tailscale.exe: ip, cert, whois
+  src/server.rs                      rotas, login, WebSocket, cabeçalhos
+  src/capture.rs                     Desktop Duplication + ponteiro
+  src/encode.rs                      compressor da placa atrás de `VideoEncoder`
+  src/refine.rs                      imagem de refinamento
+  src/inject.rs                      SendInput
+  src/power.rs                       manter acordado enquanto há conexão
+  src/pipeline.rs                    liga captura → compressor → conexão, e entrada → injeção
+  assets/index.html                  a página
+  (etapa 2) src/service.rs, src/helper.rs, src/ipc.rs, src/desktop.rs, src/sas.rs, src/install.rs
+crates/remdesk-agent/, android/      (etapa 3) filtro de acesso, campo "endereço de controle", link "Conectar"
+```
+
+## Dependências novas previstas
+
+Para o dono ver. A licença é a que o crates.io informa em 2026-12-10; a versão é a que o `cargo add` escolher.
+
+| Biblioteca | Para quê | Licença |
+|---|---|---|
+| `windows` | Falar com o Windows: captura, compressor, mouse e teclado, sessões, serviço | MIT ou Apache-2.0 |
+| `windows-service` | Esqueleto de serviço do Windows (etapa 2) | MIT ou Apache-2.0 |
+| `rustls` | HTTPS | Apache-2.0, ISC ou MIT |
+| `ring` | Criptografia usada pelo `rustls` | Apache-2.0 e ISC |
+| `axum-server` (ou `tokio-rustls`, MIT ou Apache-2.0) | Servir o `axum` em HTTPS | MIT |
+| `tokio-tungstenite` (vem com o recurso `ws` do `axum`) | WebSocket | MIT |
+| `argon2` | Resumo lento da senha | MIT ou Apache-2.0 |
+| `rand` | Sortear o código da sessão | MIT ou Apache-2.0 |
+| `subtle` | Comparar segredos sem vazar tempo | BSD-3-Clause |
+| `png` | Imagem de refinamento e desenho do ponteiro | MIT ou Apache-2.0 |
+| `jpeg-encoder` (**só se** o PNG não servir, regra 7) | Refinamento em JPEG | (MIT ou Apache-2.0) e IJG |
+
+Sem biblioteca nova: o compressor (Media Foundation faz parte do Windows; o compressor em si faz parte do driver da placa), a captura, o Ctrl+Alt+Del (`sas.dll`, do Windows) e as chamadas ao `tailscale.exe` já instalado. **Se a interface direta da NVIDIA for necessária (regra 6):** o cabeçalho `nvEncodeAPI.h` tem licença MIT e a biblioteca que ele chama já vem com o driver; as declarações são escritas à mão, sem biblioteca nova.
+
+O crates.io só mostra a licença da biblioteca de cima. **A árvore inteira é conferida** no primeiro commit de cada pacote que ganhar dependência (G1 e Tarefas 1, 8 e 14):
+
+```powershell
+cargo tree -e normal --format "{l} | {p}" | Sort-Object -Unique | Select-String -Pattern "GPL|AGPL|LGPL|MPL|SSPL|unknown|^ \|"
+```
+
+Esperado: nenhuma linha com GPL ou AGPL. Qualquer outra linha que apareça (LGPL, MPL, licença ausente) é mostrada ao dono antes de seguir. Se o primeiro build pedir uma ferramenta que não está instalada (NASM, CMake, LLVM), parar: é ponto de **[AUTORIZAÇÃO]** ou de trocar de biblioteca.
+
+---
+
+## Portão 0 — validar os riscos, antes de qualquer código de produto
+
+É a etapa 0 do design (seção 11). Os itens estão na ordem do que cada um precisa. Cada um diz quem executa, o que conta como "passou" (escrito antes do teste) e o que acontece se falhar. **Resultados são registrados no `AGENTS.md` e nesta lista, com data, no mesmo commit.**
+
+Regras dos programas de teste, que valem para todos os itens:
+
+- Ficam em `prototipos/fase2/`, não viram produto e não são instalados para ficar.
+- Só mostram a tela **para ver**; nenhum aceita mouse ou teclado vindos da rede.
+- Todo programa de teste encerra sozinho por tempo (o limite está em cada item) e não se reinicia.
+- O que roda com a conta do sistema (G7, G8) é copiado antes para `C:\Program Files\RemDeskProto\` (pasta em que só administradores escrevem), segue um roteiro fixo embutido, não obedece a nada vindo de fora e **nunca envia Enter** em campo de senha.
+- Esta sessão do agente não tem poderes de administrador (lido em 2026-12-10). Comandos elevados são disparados com `Start-Process -Verb RunAs` depois do "sim" do dono no chat, e **é o dono que clica em "Sim" na janela de permissão**.
+- As imagens capturadas ficam fora do repositório (podem mostrar a tela do dono); para o repositório vão só as conclusões.
+
+| Risco | Item | Quem | Precisa de |
+|---|---|---|---|
+| R5 | G1 | Agente | nada |
+| R6 | G1 (agente) e G5 (dono) | Agente; dono | G5 precisa de G2 e G3 |
+| R8 | G1 | Dono e agente juntos | nada |
+| R7 | G3 (o que funciona) e G4 (a prova contra a rede de casa) | Agente e dono | G2 |
+| R9 | G5 | Dono | G2, G3, notebook com Tailscale |
+| R10 | G6 | Dono e agente juntos | nada |
+| R1, R2 | G7 | Dono e agente juntos | nada |
+| R3, R4 | G8 | Dono (desliga e liga) | G2, G3, G7 |
+| R11 | **fora do portão** | Dono | etapa 1 pronta (Tarefa 13); o design manda medir com o programa de verdade |
+
+### G1 — Vídeo neste desktop (R5, a parte do agente no R6, R8)
+
+- [ ] **G1.1: Criar `prototipos/fase2/`** (pacote próprio) e pôr `exclude = ["prototipos"]` no `Cargo.toml` da raiz. `cargo add windows` com os recursos de Direct3D 11, DXGI e Media Foundation. Conferir a árvore de licenças (comando acima).
+- [ ] **G1.2: `proto-video --monitor <n> --segundos 30 --saida <pasta>`.** Captura com Desktop Duplication, converte para o formato do compressor na própria placa e comprime em H.264 pelo Media Foundation, pedindo compressor de hardware, modo de baixa latência e nenhum quadro B. Grava `video.h264` e `quadros.csv` (número, instante da captura, instante em que o quadro comprimido saiu, bytes, se é quadro completo) e imprime o nome do compressor que o Windows escolheu. Para a tela mudar durante a medição, o protótipo abre um terminal rolando texto sem parar no monitor capturado.
+- [ ] **G1.3: Medir o R5** nos dois monitores. **Passa se:** o compressor é o da placa (o nome diz NVIDIA); cada quadro sai antes de o seguinte entrar (nada fica retido); mediana de até `20` ms e 95% dos quadros em até `40` ms entre captura e quadro comprimido, em 2560×1440. **Se falhar:** repetir com a interface direta da NVIDIA (regra 6 do resumo). Se ainda falhar: parar e levar ao dono (seção 6.4 do design).
+- [ ] **G1.4: `proto-video --servir 127.0.0.1:8770`** (página de teste `video.html`, por WebSocket): a página mostra se o navegador aceita o vídeo (`VideoDecoder.isConfigSupported`), descomprime com WebCodecs em um `canvas` e mostra quadros por segundo. Quando a tela para por 300 ms, o protótipo manda a imagem de refinamento (PNG) e registra o tamanho, o tempo para gerar e o resumo SHA-256 dos pixels; a página desenha, calcula o mesmo resumo do `canvas` e mostra. Encerra sozinho em 15 minutos.
+- [ ] **G1.5: Medir a parte do agente no R6.** Abrir a página no navegador embutido; se ele não aceitar H.264, usar o Chrome do dono (com o aval dele). **Passa se:** o vídeo aparece e acompanha a tela; com a tela parada, o resumo da página é igual ao do protótipo (pixels idênticos) e o refinamento chega em até `1` s depois de a tela parar. Anotar o tamanho do PNG com uma tela cheia de texto. **Se o PNG passar de 1 s:** aplicar a regra 7 (só o pedaço que mudou; depois JPEG) e medir de novo. **Se o navegador não descomprimir:** trocar o perfil do H.264; se nem assim, parar (seção 6.4).
+- [ ] **G1.6: R8, com o dono ao lado.** O protótipo roda por 4 minutos com uma janelinha sempre visível que troca um número a cada 500 ms (sem isso, tela apagada e tela sem mudança dariam o mesmo resultado) e registra cada quadro e cada erro da captura. **[AUTORIZAÇÃO]** para apagar os monitores por comando (ou o dono espera o tempo normal do Windows). Duas rodadas de 1 minuto: (a) monitores dormindo, do jeito que ficam quando o dono está fora; aos 30 s o protótipo pede ao Windows tela ligada e injeta um movimento de mouse de 1 ponto, para ver se a tela acorda sozinha; (b) monitores desligados no botão. **Passa se**, nas duas, os quadros continuam chegando na resolução do monitor, com intervalo de até `3` s (contando o tempo de refazer a captura). **Se falhar em (b) e passar em (a):** registrar "dormindo sim, desligado no botão não"; é como o dono já usa. **Se falhar em (a):** levar ao dono as saídas da seção 11 (adaptador que simula monitor, ou os monitores virtuais já instalados).
+- [ ] **G1.7: Registrar e commitar** (`prototipos/fase2/…`, `Cargo.toml`, `AGENTS.md`, este plano).
+
+### G2 — Pré-requisitos do dono no Tailscale
+
+O agente guia, o dono faz, o agente confere só lendo.
+
+- [ ] **G2.1: Certificados HTTPS.** Antes, conferir na documentação atual do Tailscale ("Enabling HTTPS") onde fica a chave. Em 2026-12-10 o caminho conhecido é: painel de administração (`login.tailscale.com/admin`), página **DNS**, seção **HTTPS Certificates**, botão **Enable HTTPS**. Lembrar o dono do que ele já aceitou: o nome `desktop-air.tail7bce2d.ts.net` entra em uma lista pública de certificados. **Conferência (só leitura):**
+  ```powershell
+  (& "C:\Program Files\Tailscale\tailscale.exe" status --json | ConvertFrom-Json).CertDomains
+  ```
+  Esperado: aparece `desktop-air.tail7bce2d.ts.net`. Em 2026-12-10 a lista veio vazia.
+- [ ] **G2.2: Modo "executar sem supervisão".** O dono clica no ícone do Tailscale perto do relógio, **Preferences**, **Run unattended**, e confirma o aviso. Alternativa, se o menu não tiver a opção: o dono roda `tailscale set --unattended` (a opção existe na versão 1.106.4 instalada; lido na ajuda do comando). **Conferência (só leitura):**
+  ```powershell
+  & "C:\Program Files\Tailscale\tailscale.exe" debug prefs | Select-String "ForceDaemon"
+  ```
+  Esperado: `"ForceDaemon": true`. Em 2026-12-10 a linha não existia. Isso só é provado de verdade no G8.
+- [ ] **G2.3: Tailscale no notebook**, com a mesma conta, e Chrome ou Edge. **Conferência:** `tailscale status` neste desktop lista o notebook; `tailscale ping <nome do notebook>` responde. Anotar o nome e o endereço dele.
+- [ ] **G2.4: Perguntar ao dono, sem travar o portão:** a conta `admin` do Windows (é dele? tem senha? pode ser desativada?) o tempo de suspensão por ociosidade; e a expiração da chave deste desktop no Tailscale (2027-06-07), que ele pode desativar no painel. Registrar as respostas.
+
+### G3 — Certificado, escuta e identidade (R7, a parte que tem de funcionar)
+
+- [ ] **G3.1: `proto-rede`.** Lê o endereço do desktop no Tailscale (`tailscale ip -4`) e o nome (`tailscale status --json`); pede o certificado (`tailscale cert --cert-file … --key-file … <nome>`, que pode levar até 1 minuto na primeira vez) para uma pasta em `%LOCALAPPDATA%\RemDeskProto\`; escuta **só** em `<endereço do Tailscale>:443`; registra em arquivo **toda conexão aceita, antes do HTTPS** (hora e endereço de quem chegou); para cada pedido roda `tailscale whois --json <ip:porta>` e responde uma página com o login e o nome do aparelho. Encerra sozinho em 30 minutos.
+- [ ] **G3.2: [AUTORIZAÇÃO] Regra de firewall temporária.** Texto a pedir: "Criar uma regra de firewall temporária que libera a porta 443, só na interface do Tailscale, só para o programa de teste?" Depois do sim (elevado; o dono clica na janela de permissão):
+  ```powershell
+  New-NetFirewallRule -DisplayName "RemDesk prototipo (temporaria)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 443 -InterfaceAlias "Tailscale" -Program "<caminho do proto-rede.exe>"
+  ```
+  Para remover: `Remove-NetFirewallRule -DisplayName "RemDesk prototipo (temporaria)"`. Se o Windows mostrar a pergunta "permitir que este aplicativo se comunique", a resposta é do dono e a recomendada é **Cancelar** (a regra acima já basta; a pergunta criaria uma regra larga demais).
+- [ ] **G3.3: Conferir daqui.** `Get-NetTCPConnection -LocalPort 443 -State Listen` mostra só o endereço do Tailscale. `curl.exe -m 5 https://192.168.31.200/` e `curl.exe -m 5 https://127.0.0.1/` não conectam. `curl.exe https://<nome>/` (do próprio desktop) abre sem erro de certificado; anotar o que o whois diz do próprio desktop (em 2026-12-10 ele respondia; o produto recusa essa origem na Tarefa 2).
+- [ ] **G3.4: (dono) Abrir `https://desktop-air.tail7bce2d.ts.net/` no S25 Ultra**, no 4G/5G. **Passa se:** o cadeado aparece sem aviso; a página mostra o login do dono e o nome do S25; o registro mostra a conexão vinda de `100.99.115.48`. Anotar a validade do certificado.
+- [ ] **G3.5: Registrar e commitar. Se falhar** o certificado, a escuta ou a identidade: a alternativa é o `tailscale serve` na frente (seção 6.5), com os limites dele; **a decisão volta ao dono** e as Tarefas 2, 7 e 8 são replanejadas.
+
+### G4 — A prova contra a rede de casa (R7, a parte que tem de falhar)
+
+Com o `proto-rede` no ar e o notebook **no Wi-Fi de casa, com o Tailscale desligado**. O agente guia; o dono roda os comandos em um PowerShell de administrador do notebook.
+
+- [ ] **G4.1: [AUTORIZAÇÃO]** para (1) capturar pacotes neste desktop com o `pktmon` do Windows, elevado, só na porta 443, e (2) três ajustes temporários de rede no notebook: uma rota, um endereço a mais no Wi-Fi e a remoção dos dois. Antes de começar, entregar ao dono os comandos de desfazer do item G4.6.
+- [ ] **G4.2: Controle** (sem ele, "não conectou" pode ser só um teste malfeito). No notebook, `ping 192.168.31.200` responde. No desktop, o `pktmon` fica contando pacotes para a porta 443 (conferir a sintaxe com `pktmon help` na hora; ao fim, `pktmon stop` e `pktmon filter remove`). Nos itens G4.3 e G4.4, o controle vale se a captura mostrar os pacotes do notebook **chegando pela placa de rede com fio**.
+- [ ] **G4.3: Prova (a): passar pelo endereço de casa.** No notebook:
+  ```powershell
+  route add 100.111.150.85 mask 255.255.255.255 192.168.31.200
+  ```
+  ```powershell
+  curl.exe -vk --connect-timeout 5 https://100.111.150.85/
+  ```
+  **Passa se:** o `curl` não conecta **e** o registro do `proto-rede` não tem conexão aceita **e** a captura mostra que os pacotes chegaram (controle).
+- [ ] **G4.4: Prova (b): o mesmo, usando como seu o endereço do S25 no Tailscale.** No notebook (conferir antes o nome do adaptador com `Get-NetAdapter`):
+  ```powershell
+  netsh interface ipv4 add address "Wi-Fi" 100.99.115.48 255.255.255.255
+  ```
+  ```powershell
+  curl.exe -vk --interface 100.99.115.48 --connect-timeout 5 https://100.111.150.85/
+  ```
+  **Passa** pelos mesmos três critérios.
+- [ ] **G4.5: Anotar o que barrou** (a captura diz se o pacote foi descartado na entrada ou se a resposta saiu pelo túnel). Lido em 2026-12-10: este Windows não aceita, em uma placa, pacote endereçado ao IP de outra (`WeakHostReceive` desligado em todas); a prova confirma ou desmente.
+- [ ] **G4.6: Desfazer no notebook e conferir:**
+  ```powershell
+  route delete 100.111.150.85
+  ```
+  ```powershell
+  netsh interface ipv4 delete address "Wi-Fi" 100.99.115.48
+  ```
+  `route print` e `ipconfig` sem sobras; religar o Tailscale do notebook. No desktop, parar a captura.
+- [ ] **G4.7: Registrar e commitar. Se (a) ou (b) conectar:** a barreira 1 do design precisa de outro meio. **Parar tudo**: nada do produto é construído até o dono decidir (seção 11).
+
+### G5 — Nitidez e teclas no notebook (a parte do dono no R6, e o R9)
+
+- [ ] **G5.1: [AUTORIZAÇÃO]** Texto a pedir: "Servir a tela deste desktop, só para ver, sem senha, por até 15 minutos, só para aparelhos da sua conta do Tailscale?" O `proto-video --servir-tailscale` usa a escuta, o certificado e o whois do G3, **recusa quem não tiver o login do dono**, não aceita entrada nenhuma e encerra em 15 minutos. Ajustar a regra de firewall temporária para este programa.
+- [ ] **G5.2: (dono) R6 no notebook**, no Chrome ou no Edge, em casa: olhar a tela parada e rolando um texto, em "ajustado à janela" e em "tamanho real", nos dois monitores. A tela do notebook é 1920×1080: o monitor principal aparece a 75% no modo ajustado. **O critério é o julgamento do dono**; anotar as palavras dele e o que a página mostra (se o notebook aceita o vídeo e se usa a placa dele para descomprimir). **Se o texto parado não ficar tão legível quanto no monitor:** seção 11, R5/R6.
+- [ ] **G5.3: (dono) R9**, na página `teclas.html` (mostra cada tecla recebida, com `code`, `key` e modificadores), em tela cheia, no Chrome e no Edge: Alt+Tab, Esc, tecla Windows, Ctrl+W, Ctrl+T, Ctrl+Alt+Del. Anotar em uma tabela o que chegou à página. Aproveitar para anotar o que o notebook manda ao digitar "ação, é, ã, ç, à" e uma tecla com AltGr (isso alimenta os testes da Tarefa 5). **O que não chegar vira botão na página** (Tarefa 12).
+- [ ] **G5.4: Registrar e commitar.**
+
+### G6 — Texto nos programas que o dono usa (R10)
+
+- [ ] **G6.1: `proto-teclas --espera 5`.** Programa comum, sem poderes a mais: espera 5 s e injeta, como texto, a frase `ação, é, ã, ç, à — teste 123` na janela em foco. O dono põe o foco, a cada rodada, no Bloco de Notas, no Claude, no terminal e no campo de endereço do navegador, e diz o que apareceu. **Passa** em cada programa em que a frase chega igual. **Se falhar em algum:** aquele programa recebe as teclas pela posição (modo `PositionOnly` da Tarefa 5), com aviso na página sobre layouts diferentes.
+- [ ] **G6.2: Registrar e commitar.**
+
+### G7 — Conta do sistema dentro da sessão (R1 e R2)
+
+- [ ] **G7.1: `proto-sistema`**, com dois papéis no mesmo executável. **Serviço:** descobre a sessão que está na tela, lança o ajudante dentro dela com a conta do sistema e encerra quando o ajudante sair. **Ajudante:** a cada 2 s descobre qual ambiente está à vista, passa a capturar nele (refazendo a captura quando o Windows troca) e grava uma imagem com o nome do ambiente em `C:\ProgramData\RemDeskProto\` (pasta legível só pelo sistema, por administradores e pela conta do dono). Segue o roteiro do item G7.3 e **encerra sozinho 6 minutos depois de iniciar**, aconteça o que acontecer.
+- [ ] **G7.2: [AUTORIZAÇÃO]** Texto a pedir: "Instalar e rodar agora, por 6 minutos, um serviço de teste (`RemDeskProto`) com a conta do sistema neste desktop?" **Antes do sim, entregar ao dono o comando de remoção** (`prototipos/fase2/scripts/remover-proto-sistema.ps1`: para e apaga o serviço, apaga `C:\Program Files\RemDeskProto\` e `C:\ProgramData\RemDeskProto\`). O script de instalação copia o executável para `C:\Program Files\RemDeskProto\` e cria o serviço com início manual, sem reinício automático.
+- [ ] **G7.3: O roteiro, com o dono ao lado** (uma janela de console mostra cada passo e toca um bipe):
+  1. **Bloqueio.** O dono aperta Win+L. Na tela bloqueada o ajudante: grava imagens; move o ponteiro e confere a posição; aperta uma tecla para o campo de senha aparecer; digita **como texto** `Teste-ação-123`; espera 10 s para o dono apertar o "olho" do campo; grava a imagem; apaga o campo; digita **como teclas, pela posição**, `Teste-acao-123`; espera o "olho"; grava; apaga o campo. **Nunca envia Enter.** Depois disso o ajudante para de capturar e de injetar até a área de trabalho voltar, para não gravar o dono digitando a senha verdadeira.
+  2. O dono desbloqueia com a senha dele.
+  3. **UAC.** O dono abre algo que peça permissão (por exemplo, o Bloco de Notas com "Executar como administrador"). O ajudante grava imagens e move o ponteiro; o dono então **põe o ponteiro em cima de "Não"** e não clica; ao bipe, o ajudante dá um clique onde o ponteiro está.
+- [ ] **G7.4: Ler o resultado.** **R1 passa se** as imagens da tela bloqueada e da UAC mostram o conteúdo de verdade (não preto), com o nome do ambiente seguro, e a primeira imagem boa depois de cada troca vem em até `3` s. **R2 passa se** o ponteiro se moveu nas duas telas, as duas frases aparecem no campo (o texto com acento e as teclas) e o clique fechou a UAC.
+- [ ] **G7.5: Remover** (script do G7.2), conferir que o serviço e as duas pastas sumiram (`sc.exe query RemDeskProto` responde que não existe), apagar as imagens copiadas, **registrar e commitar. Se R1 ou R2 falhar:** o caminho do serviço não serve; a alternativa é o login automático (abordagem A da seção 6.2) e **a decisão volta ao dono**. Exceção do design: se só o texto falhar, nas telas seguras tudo vai como tecla (a Tarefa 5 já prevê; a Tarefa 15 liga esse modo).
+
+### G8 — Ligado de longe, antes do login (R3 e R4)
+
+Só depois de G2, G3 e G7 terem passado. **Este teste desliga o desktop: a sessão do agente acaba no meio.**
+
+- [ ] **G8.1: Acrescentar ao `proto-sistema` o modo de inicialização.** Desde que o serviço sobe: registra a hora; tenta a cada 2 s até existir uma sessão na tela e lança o ajudante nela (imagens a cada 2 s, mais 5 s de compressão de vídeo com o nome do compressor e o tempo por quadro); espera o endereço do Tailscale existir, tentando a cada 2 s e registrando quanto demorou; pede o certificado e roda o whois **com a conta do sistema** (ponto de atenção: até aqui os dois só foram chamados pela conta do dono); serve a página mínima do G3. **Encerra tudo 10 minutos depois de o Windows subir, ou 3 minutos depois de alguém entrar na conta.** Sem reinício automático.
+- [ ] **G8.2: [AUTORIZAÇÃO]** Texto a pedir: "Instalar o serviço de teste para iniciar junto com o Windows, para um único reinício, e manter a regra de firewall temporária até eu ler o resultado?" Entregar de novo o comando de remoção.
+- [ ] **G8.3: Passar o bastão antes de o dono desligar.** Escrever no `AGENTS.md`: que o teste está em curso, onde ficam os arquivos (`C:\ProgramData\RemDeskProto\`), o que ler neles, os critérios do G8.5 e o comando de remoção. Commitar. Entregar ao dono o roteiro do G8.4 por escrito.
+- [ ] **G8.4: (dono) O teste.** É também o **aceite 1 da fase 1**, que está pendente; anotar os dois resultados.
+  1. Salvar o que estiver aberto. Deixar os monitores como ficam quando ele está fora. Desligar o desktop pelo "Desligar" do Windows.
+  2. No S25, no 4G/5G, abrir a página do S22 e tocar em "Ligar". Anotar se ligou e em quantos segundos. **Se ficar em "ligando…" e não ligar** (pode ser o Android 16 barrando o pacote; ver "Pendências do dono" no `AGENTS.md`): ligar pelo botão do gabinete e seguir; o teste da fase 2 continua valendo, e o achado da fase 1 fica anotado à parte.
+  3. Sem tocar no desktop, esperar 2 minutos na tela de login. Nesse tempo, abrir no S25 `https://desktop-air.tail7bce2d.ts.net/` e anotar o que apareceu.
+  4. Entrar na conta e abrir uma sessão nova do agente.
+- [ ] **G8.5: Ler o resultado** (sessão nova). **R3 passa se** há imagens de antes do login mostrando a tela de login, na resolução do monitor (o Windows subiu com tela mesmo com os monitores dormindo), e o compressor da placa produziu quadros antes do login. **R4 passa se** a página abriu no S25 antes do login, mostrando o login do dono, e o registro mostra o endereço do Tailscale pronto e o certificado obtido pela conta do sistema. Anotar os tempos: do serviço no ar até o Tailscale ter endereço, e até a página responder (isso dimensiona a espera da Tarefa 7).
+- [ ] **G8.6: Remover tudo** (serviço, as duas pastas, a regra de firewall temporária) e conferir. **Registrar e commitar. Se R3 falhar:** como no G7. **Se só a parte dos monitores falhar:** saídas do R8. **Se R4 falhar:** investigar (modo sem supervisão, ordem de início dos serviços, permissão da conta do sistema para falar com o Tailscale); sem jeito, a alternativa passa pelo login automático e **a decisão volta ao dono**.
+
+### G9 — Fechar o portão
+
+- [ ] **G9.1: Tabela de resultados** dos onze riscos no `AGENTS.md` (passou, falhou, não testado e por quê; R11 fica para a Tarefa 13).
+- [ ] **G9.2: Conferir que nada ficou no sistema:** nenhum serviço `RemDeskProto`, nenhuma regra "RemDesk prototipo", nenhuma pasta `RemDeskProto` em `Program Files`, `ProgramData` ou `%LOCALAPPDATA%`, nenhuma captura do `pktmon` rodando, o notebook sem a rota e sem o endereço a mais.
+- [ ] **G9.3: Replanejar.** Reler as Tarefas 8 a 22 com os resultados na mão e corrigir este plano: qual compressor, qual formato de refinamento, quais atalhos viram botão, em quais programas e telas vale o modo "pela posição", os tempos de espera na inicialização. Cada decisão devolvida ao dono é tomada por ele antes de a tarefa correspondente começar.
+- [ ] **G9.4: O dono confirma o começo da etapa 1.**
+
+---
+
+## Etapa 1 — programa comum
+
+As Tarefas 1 a 7 são lógica pura (`remdesk-host-core`), com o teste escrito antes do código. **Nenhuma delas depende de risco, exceto onde dito**; mesmo assim só começam depois do G9, salvo decisão do dono. As Tarefas 8 a 13 dependem do Windows e da página: estão descritas por inteiro, mas em esboço, e são detalhadas no G9.3.
+
+| Tarefa | Depende de | Se o risco falhou |
+|---|---|---|
+| 1, 3, 4, 6 | nenhum | — |
+| 2 | R7 | Com `tailscale serve`, a identidade vem de cabeçalhos: `parse_whois` e `admit` mudam |
+| 5 | R2, R9, R10 (só os valores anotados no G5.3) | O modo `PositionOnly` já existe para isso |
+| 7 | R4, R7 | A espera pela rede e a renovação mudam com `tailscale serve` |
+| 8 | R7 (e R4 na etapa 2) | Replanejar com `tailscale serve` |
+| 9 | R5, R6, R8 | Trocar compressor ou formato atrás de `VideoEncoder` |
+| 10 | R10 | Modo `PositionOnly` por programa |
+| 12 | R6, R9 | Atalhos que não chegam viram botões |
+| 13 | R11 | Ajustar qualidade e resolução |
+
+### Task 1: Senha e limite de tentativas
+
+**Files:**
+- Create: `crates/remdesk-host-core/Cargo.toml`, `src/lib.rs`, `src/password.rs`, `src/limiter.rs`
+
+**Interfaces:**
+- Produces:
+  ```rust
+  // lib.rs
+  #[derive(Clone, PartialEq, Eq, Hash, Debug)] pub struct DeviceId(pub String);   // identificador estável do aparelho no Tailscale
+
+  // password.rs
+  pub const MIN_PASSWORD_CHARS: usize = 10;
+  pub const MAX_PASSWORD_BYTES: usize = 1024;
+  #[derive(Debug, PartialEq)] pub enum PasswordError { TooShort, TooLong, HashFailed }
+  pub fn hash_password(plain: &str) -> Result<String, PasswordError>;          // Argon2id, texto no formato PHC
+  #[derive(Debug, PartialEq)] pub enum Verify { Ok, Wrong, NotSet, Corrupt }
+  pub fn verify_password(stored: Option<&str>, plain: &str) -> Verify;
+
+  // limiter.rs
+  pub const FREE_FAILURES: u32 = 4;                 // o 5º erro bloqueia
+  pub const FIRST_BLOCK: Duration = Duration::from_secs(60);
+  pub const MAX_BLOCK: Duration = Duration::from_secs(900);
+  #[derive(Debug, PartialEq)] pub enum Gate { Allowed, Blocked { retry_after_secs: u64 } }
+  pub struct LoginLimiter { /* por DeviceId: erros seguidos e fim do bloqueio */ }
+  impl LoginLimiter {
+      pub fn new() -> Self;
+      pub fn check(&self, dev: &DeviceId, now: Instant) -> Gate;
+      pub fn on_failure(&mut self, dev: &DeviceId, now: Instant) -> Gate;   // o que passa a valer depois deste erro
+      pub fn on_success(&mut self, dev: &DeviceId);                         // zera o contador daquele aparelho
+  }
+  ```
+
+Regra do limite: erros 1 a 4 não bloqueiam; o 5º bloqueia por 60 s; cada erro seguinte dobra (120, 240, 480, 900, 900…). Quem chama consulta `check` **antes** de conferir a senha: durante o bloqueio, nem a senha certa é conferida. `retry_after_secs` arredonda para cima.
+
+- [ ] **Step 1: Criar o pacote** (`cargo add argon2`; nesta e nas próximas tarefas, cada dependência entra com `cargo add` na tarefa que primeiro a usa: `serde`, `serde_json`, `subtle`; conferir a árvore de licenças) e **escrever os testes que falham:**
+
+  ```rust
+  // password.rs
+  #[test] fn minimo_de_10_contado_em_letras_nao_em_bytes() {
+      assert_eq!(hash_password("123456789"), Err(PasswordError::TooShort));
+      assert_eq!(hash_password("açãoçãoçã"), Err(PasswordError::TooShort));   // 9 letras, 15 bytes
+      assert!(hash_password("açãoçãoçãé").is_ok());                           // 10 letras
+  }
+  #[test] fn confere_certa_e_errada() {
+      let h = hash_password("correta cavalo 1").unwrap();
+      assert!(h.starts_with("$argon2id$"));
+      assert_eq!(verify_password(Some(&h), "correta cavalo 1"), Verify::Ok);
+      assert_eq!(verify_password(Some(&h), "correta cavalo 2"), Verify::Wrong);
+  }
+  #[test] fn sem_senha_ou_com_arquivo_estragado_nunca_abre() {
+      assert_eq!(verify_password(None, "qualquer coisa"), Verify::NotSet);
+      assert_eq!(verify_password(Some(""), ""), Verify::Corrupt);
+      assert_eq!(verify_password(Some("lixo"), "lixo"), Verify::Corrupt);
+  }
+  #[test] fn senha_gigante_e_recusada_sem_calcular() {
+      let h = hash_password("correta cavalo 1").unwrap();
+      assert_eq!(hash_password(&"a".repeat(MAX_PASSWORD_BYTES + 1)), Err(PasswordError::TooLong));
+      assert_eq!(verify_password(Some(&h), &"a".repeat(MAX_PASSWORD_BYTES + 1)), Verify::Wrong);
+  }
+
+  // limiter.rs
+  fn dev(s: &str) -> DeviceId { DeviceId(s.into()) }
+  const S: fn(u64) -> Duration = Duration::from_secs;
+  #[test] fn quatro_erros_passam_o_quinto_bloqueia_60s() {
+      let t = Instant::now(); let mut l = LoginLimiter::new(); let a = dev("a");
+      for _ in 0..4 { assert_eq!(l.on_failure(&a, t), Gate::Allowed); }
+      assert_eq!(l.on_failure(&a, t), Gate::Blocked { retry_after_secs: 60 });
+      assert_eq!(l.check(&a, t + S(59)), Gate::Blocked { retry_after_secs: 1 });
+      assert_eq!(l.check(&a, t + S(60)), Gate::Allowed);
+  }
+  #[test] fn cada_novo_erro_dobra_ate_15_minutos() {
+      let mut t = Instant::now(); let mut l = LoginLimiter::new(); let a = dev("a");
+      for _ in 0..4 { l.on_failure(&a, t); }
+      for esperado in [60, 120, 240, 480, 900, 900] {
+          assert_eq!(l.on_failure(&a, t), Gate::Blocked { retry_after_secs: esperado });
+          t += S(esperado);
+      }
+  }
+  #[test] fn o_bloqueio_e_por_aparelho() {
+      let t = Instant::now(); let mut l = LoginLimiter::new();
+      for _ in 0..5 { l.on_failure(&dev("a"), t); }
+      assert_eq!(l.check(&dev("b"), t), Gate::Allowed);
+  }
+  #[test] fn acerto_zera_so_aquele_aparelho() {
+      let t = Instant::now(); let mut l = LoginLimiter::new();
+      for _ in 0..4 { l.on_failure(&dev("a"), t); l.on_failure(&dev("b"), t); }
+      l.on_success(&dev("a"));
+      assert_eq!(l.on_failure(&dev("a"), t), Gate::Allowed);
+      assert_eq!(l.on_failure(&dev("b"), t), Gate::Blocked { retry_after_secs: 60 });
+  }
+  ```
+
+- [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-host-core` → não compila por símbolos ausentes.
+- [ ] **Step 3: Implementar** `password.rs` (parâmetros padrão do `argon2`, sal aleatório) e `limiter.rs`.
+- [ ] **Step 4: Rodar e ver passar.** `cargo test -p remdesk-host-core` → 8 testes.
+- [ ] **Step 5: Commit.** `git add crates/remdesk-host-core Cargo.lock AGENTS.md` e `git commit -m "feat(fase2): senha e limite de tentativas por aparelho"`
+
+---
+
+### Task 2: Identidade e origem
+
+**Files:**
+- Create: `crates/remdesk-host-core/src/identity.rs`, `src/origin.rs`
+- Modify: `src/lib.rs`
+
+**Interfaces:**
+- Produces:
+  ```rust
+  // identity.rs
+  #[derive(Clone, Debug, PartialEq)]
+  pub struct WhoIs { pub stable_id: String, pub node_name: String, pub login: String, pub tagged: bool }
+  pub fn parse_whois(json: &str) -> Option<WhoIs>;       // saída de `tailscale whois --json`
+  #[derive(Debug, PartialEq)] pub enum Refusal { Loopback, OwnMachine, UnknownDevice, Tagged, OtherLogin }
+  pub struct IdentityPolicy { pub owner_login: String, pub own_addrs: Vec<IpAddr>, pub dev_loopback: bool }
+  impl IdentityPolicy { pub fn admit(&self, peer: IpAddr, whois: Option<&WhoIs>) -> Result<DeviceId, Refusal>; }
+
+  // origin.rs
+  pub fn host_ok(host_header: &str, expected_host: &str, port: u16) -> bool;
+  pub fn origin_ok(origin: Option<&str>, expected_origin: &str, required: bool) -> bool;
+  ```
+
+Formato lido neste desktop em 2026-12-10 (`tailscale` 1.106.4): `Node.StableID`, `Node.Name` (termina em ponto), `Node.Tags` (**a chave não existe** em aparelho sem tag), `UserProfile.LoginName`. Endereço desconhecido: o comando sai com código 1 e `peer not found` (quem chama passa `None`). **O whois do próprio desktop responde normalmente**; por isso `admit` confere o endereço antes de olhar o whois.
+
+Ordem de `admit`: origem `127.0.0.0/8` ou `::1` → com `dev_loopback`, `Ok(DeviceId("dev-loopback"))`; sem, `Loopback`. Origem em `own_addrs` (comparada depois de `to_canonical()`) → `OwnMachine`. `whois` ausente → `UnknownDevice`. `tagged` → `Tagged`. Login diferente do dono (sem diferenciar maiúsculas) → `OtherLogin`. Senão `Ok(DeviceId(stable_id))`.
+
+`host_ok`: aceita só `expected_host`, com ou sem `:port`, sem diferenciar maiúsculas. `origin_ok`: ausente → `!required`; presente → igual a `expected_origin`; `"null"` → recusa.
+
+- [ ] **Step 1: Escrever os testes que falham:**
+
+  ```rust
+  // identity.rs
+  const CEL: &str = r#"{"Node":{"StableID":"nABC","Name":"celular.example.ts.net.","Addresses":["100.64.0.7/32"]},"UserProfile":{"LoginName":"dono@example.com"},"CapMap":null}"#;
+  fn pol(dev_loopback: bool) -> IdentityPolicy { IdentityPolicy { owner_login: "dono@example.com".into(),
+      own_addrs: vec!["100.64.0.1".parse().unwrap(), "fd7a:115c:a1e0::1".parse().unwrap()], dev_loopback } }
+  fn ip(s: &str) -> IpAddr { s.parse().unwrap() }
+  #[test] fn le_a_resposta_do_whois() {
+      assert_eq!(parse_whois(CEL), Some(WhoIs { stable_id: "nABC".into(), node_name: "celular.example.ts.net".into(),
+                                                login: "dono@example.com".into(), tagged: false }));
+  }
+  #[test] fn tags_marcam_aparelho_sem_dono() {
+      let j = CEL.replace(r#""StableID""#, r#""Tags":["tag:servidor"],"StableID""#);
+      assert!(parse_whois(&j).unwrap().tagged);
+  }
+  #[test] fn resposta_ruim_e_none() { for s in ["", "{", "{}", r#"{"Node":{}}"#, "peer not found"] { assert_eq!(parse_whois(s), None, "{s}"); } }
+  #[test] fn admite_o_aparelho_do_dono() {
+      assert_eq!(pol(false).admit(ip("100.64.0.7"), parse_whois(CEL).as_ref()), Ok(DeviceId("nABC".into())));
+      let maiusc = WhoIs { login: "Dono@Example.com".into(), ..parse_whois(CEL).unwrap() };
+      assert!(pol(false).admit(ip("100.64.0.7"), Some(&maiusc)).is_ok());
+  }
+  #[test] fn recusas() {
+      let w = parse_whois(CEL).unwrap(); let p = pol(false);
+      assert_eq!(p.admit(ip("100.64.0.9"), None), Err(Refusal::UnknownDevice));
+      assert_eq!(p.admit(ip("100.64.0.7"), Some(&WhoIs { login: "outra@example.com".into(), ..w.clone() })), Err(Refusal::OtherLogin));
+      assert_eq!(p.admit(ip("100.64.0.7"), Some(&WhoIs { tagged: true, ..w.clone() })), Err(Refusal::Tagged));
+      // o próprio desktop: recusado mesmo com um whois que diz que é do dono
+      assert_eq!(p.admit(ip("100.64.0.1"), Some(&w)), Err(Refusal::OwnMachine));
+      assert_eq!(p.admit(ip("::ffff:100.64.0.1"), Some(&w)), Err(Refusal::OwnMachine));
+      assert_eq!(p.admit(ip("fd7a:115c:a1e0::1"), Some(&w)), Err(Refusal::OwnMachine));
+      assert_eq!(p.admit(ip("127.0.0.1"), Some(&w)), Err(Refusal::Loopback));
+      assert_eq!(p.admit(ip("::1"), None), Err(Refusal::Loopback));
+  }
+  #[test] fn modo_de_desenvolvimento_so_abre_o_loopback() {
+      assert_eq!(pol(true).admit(ip("127.0.0.1"), None), Ok(DeviceId("dev-loopback".into())));
+      assert_eq!(pol(true).admit(ip("100.64.0.9"), None), Err(Refusal::UnknownDevice));
+      assert_eq!(pol(true).admit(ip("100.64.0.1"), None), Err(Refusal::OwnMachine));
+  }
+
+  // origin.rs
+  #[test] fn host_so_pelo_nome_exato() {
+      for (h, ok) in [("pc.example.ts.net", true), ("pc.example.ts.net:443", true), ("PC.Example.TS.net", true),
+                      ("pc.example.ts.net:8443", false), ("pc", false), ("100.64.0.1", false), ("100.64.0.1:443", false),
+                      ("outro.example.ts.net", false), ("pc.example.ts.net.evil.com", false), ("", false)] {
+          assert_eq!(host_ok(h, "pc.example.ts.net", 443), ok, "{h}");
+      }
+  }
+  #[test] fn origin_igual_ou_ausente() {
+      let e = "https://pc.example.ts.net";
+      assert!(origin_ok(None, e, false));
+      assert!(!origin_ok(None, e, true));
+      assert!(origin_ok(Some("https://pc.example.ts.net"), e, true));
+      for o in ["http://pc.example.ts.net", "https://pc.example.ts.net:8443", "https://evil.example.com", "null", ""] {
+          assert!(!origin_ok(Some(o), e, false), "{o}");
+      }
+  }
+  ```
+
+- [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-host-core`
+- [ ] **Step 3: Implementar** `identity.rs` (leitura com `serde_json`) e `origin.rs`.
+- [ ] **Step 4: Rodar e ver passar.**
+- [ ] **Step 5: Commit** dos arquivos da tarefa: `feat(fase2): identidade pelo Tailscale e conferencia de Host e Origin`.
+
+---
+
+### Task 3: Sessão, reconexão e uma conexão por vez
+
+**Files:**
+- Create: `crates/remdesk-host-core/src/session.rs`
+- Modify: `src/lib.rs`
+
+**Interfaces:**
+- Produces:
+  ```rust
+  pub const RECONNECT_GRACE: Duration = Duration::from_secs(300);
+  #[derive(Clone, Copy, PartialEq, Eq, Debug)] pub struct ConnId(pub u64);
+  #[derive(Debug, PartialEq)] pub enum Attach { Ok { conn: ConnId, replaced: Option<ConnId> }, Refused }
+  pub struct SessionManager { /* no máximo uma sessão: aparelho, código, conexão atual, início da contagem */ }
+  impl SessionManager {
+      pub fn new() -> Self;
+      /// Depois da senha certa. Encerra a sessão anterior; devolve a conexão que deve receber "outro aparelho assumiu".
+      pub fn open(&mut self, dev: DeviceId, token: String, now: Instant) -> Option<ConnId>;
+      /// Na abertura do WebSocket.
+      pub fn attach(&mut self, token: &str, dev: &DeviceId, now: Instant) -> Attach;
+      /// O WebSocket fechou: começa a contagem dos 300 s, se `conn` ainda era a conexão atual.
+      pub fn detach(&mut self, conn: ConnId, now: Instant);
+      pub fn current(&self) -> Option<ConnId>;
+  }
+  ```
+
+O código da sessão (32 bytes aleatórios, em hexadecimal) é sorteado por quem chama (Tarefa 8) e fica só na memória da página: recarregar a página pede a senha de novo. `attach` compara o código em tempo constante (`subtle`).
+
+- [ ] **Step 1: Escrever os testes que falham** (`dev` e `S` como na Tarefa 1):
+
+  ```rust
+  fn ok(a: Attach) -> ConnId { match a { Attach::Ok { conn, .. } => conn, _ => panic!("recusado") } }
+  #[test] fn sessao_nova_derruba_a_anterior_e_ela_nao_volta_sozinha() {
+      let t = Instant::now(); let mut m = SessionManager::new();
+      assert_eq!(m.open(dev("a"), "tok-a".into(), t), None);
+      let c1 = ok(m.attach("tok-a", &dev("a"), t));
+      assert_eq!(m.open(dev("b"), "tok-b".into(), t), Some(c1));
+      assert_eq!(m.attach("tok-a", &dev("a"), t), Attach::Refused);
+      assert_eq!(m.current(), None);
+      let c2 = ok(m.attach("tok-b", &dev("b"), t));
+      m.detach(c1, t);                                   // o fechamento atrasado da conexão antiga não afeta a nova
+      assert_eq!(m.current(), Some(c2));
+  }
+  #[test] fn reconecta_sem_senha_por_ate_300_s() {
+      let t = Instant::now(); let mut m = SessionManager::new();
+      m.open(dev("a"), "tok".into(), t);
+      let c = ok(m.attach("tok", &dev("a"), t)); m.detach(c, t + S(10));
+      let c = ok(m.attach("tok", &dev("a"), t + S(309))); m.detach(c, t + S(400));
+      assert_eq!(m.attach("tok", &dev("a"), t + S(700)), Attach::Refused);
+  }
+  #[test] fn sessao_aberta_e_nunca_usada_vence_em_300_s() {
+      let t = Instant::now(); let mut m = SessionManager::new();
+      m.open(dev("a"), "tok".into(), t);
+      assert_eq!(m.attach("tok", &dev("a"), t + S(300)), Attach::Refused);
+  }
+  #[test] fn codigo_de_outro_aparelho_ou_errado_e_recusado() {
+      let t = Instant::now(); let mut m = SessionManager::new();
+      m.open(dev("a"), "tok".into(), t);
+      assert_eq!(m.attach("tok", &dev("b"), t), Attach::Refused);
+      for errado in ["", "to", "tok2", "TOK"] { assert_eq!(m.attach(errado, &dev("a"), t), Attach::Refused, "{errado}"); }
+      assert!(matches!(m.attach("tok", &dev("a"), t), Attach::Ok { .. }));
+  }
+  #[test] fn segunda_conexao_com_o_mesmo_codigo_substitui_a_primeira() {
+      let t = Instant::now(); let mut m = SessionManager::new();
+      m.open(dev("a"), "tok".into(), t);
+      let c1 = ok(m.attach("tok", &dev("a"), t));
+      assert_eq!(m.attach("tok", &dev("a"), t), Attach::Ok { conn: ConnId(c1.0 + 1), replaced: Some(c1) });
+  }
+  ```
+
+- [ ] **Step 2: Rodar e ver falhar.**
+- [ ] **Step 3: Implementar** `session.rs`.
+- [ ] **Step 4: Rodar e ver passar.**
+- [ ] **Step 5: Commit:** `feat(fase2): sessao, reconexao e uma conexao por vez`.
+
+---
+
+### Task 4: Monitores e posição do mouse
+
+**Files:**
+- Create: `crates/remdesk-host-core/src/geometry.rs`
+- Modify: `src/lib.rs`
+
+**Interfaces:**
+- Produces:
+  ```rust
+  #[derive(Clone, Debug, PartialEq, Serialize)]
+  pub struct Monitor { pub id: u32, pub x: i32, pub y: i32, pub w: u32, pub h: u32, pub primary: bool }  // pixels físicos
+  #[derive(Clone, Debug, PartialEq, Default)] pub struct Layout { pub monitors: Vec<Monitor> }
+  impl Layout {
+      pub fn pick(&self, wanted: Option<u32>) -> Option<&Monitor>;       // o pedido; se sumiu ou None, o principal; sem monitores, None
+      pub fn virtual_bounds(&self) -> Option<(i32, i32, u32, u32)>;      // x, y, largura, altura da área que junta todos
+      pub fn to_pixel(&self, monitor: u32, nx: u16, ny: u16) -> Option<(i32, i32)>;
+      pub fn to_absolute(&self, monitor: u32, nx: u16, ny: u16) -> Option<(i32, i32)>;   // 0..=65535 na área virtual
+  }
+  ```
+
+A página manda a posição como fração do monitor mostrado: `nx`, `ny` de 0 a 65535. `px = x + round(nx × (w − 1) / 65535)`. Para o Windows (movimento absoluto na área virtual): `ax = round((px − vx) × 65535 / (vw − 1))`; o mesmo para y.
+
+- [ ] **Step 1: Escrever os testes que falham.** Dois monitores como os do dono: o segundo à esquerda, em coordenadas negativas.
+
+  ```rust
+  fn casa() -> Layout { Layout { monitors: vec![
+      Monitor { id: 1, x: 0, y: 0, w: 2560, h: 1440, primary: true },
+      Monitor { id: 2, x: -1920, y: 120, w: 1920, h: 1200, primary: false } ] } }
+  #[test] fn area_virtual_comeca_no_negativo() { assert_eq!(casa().virtual_bounds(), Some((-1920, 0, 4480, 1440))); }
+  #[test] fn cantos_em_pixels() {
+      let l = casa();
+      assert_eq!(l.to_pixel(1, 0, 0), Some((0, 0)));
+      assert_eq!(l.to_pixel(1, 65535, 65535), Some((2559, 1439)));
+      assert_eq!(l.to_pixel(2, 0, 0), Some((-1920, 120)));
+      assert_eq!(l.to_pixel(2, 65535, 65535), Some((-1, 1319)));
+  }
+  #[test] fn cantos_no_formato_do_windows() {
+      let l = casa();
+      assert_eq!(l.to_absolute(2, 0, 0), Some((0, 5465)));             // (-1920, 120)
+      assert_eq!(l.to_absolute(2, 65535, 65535), Some((28078, 60070))); // (-1, 1319)
+      assert_eq!(l.to_absolute(1, 0, 0), Some((28093, 0)));            // (0, 0)
+      assert_eq!(l.to_absolute(1, 65535, 65535), Some((65535, 65535)));
+  }
+  #[test] fn monitor_que_sumiu_cai_para_o_principal() {
+      let l = casa();
+      assert_eq!(l.pick(Some(2)).unwrap().id, 2);
+      assert_eq!(l.pick(Some(7)).unwrap().id, 1);
+      assert_eq!(l.pick(None).unwrap().id, 1);
+      assert_eq!(l.to_pixel(7, 0, 0), None);                           // posição em monitor que não existe é descartada
+      assert_eq!(Layout::default().pick(None), None);
+      assert_eq!(Layout::default().to_absolute(1, 0, 0), None);
+  }
+  #[test] fn um_monitor_so_de_um_pixel_nao_divide_por_zero() {
+      let l = Layout { monitors: vec![Monitor { id: 1, x: 0, y: 0, w: 1, h: 1, primary: true }] };
+      assert_eq!(l.to_absolute(1, 65535, 65535), Some((0, 0)));
+  }
+  ```
+
+  (Conta de `28078`: pixel −1 fica a 1919 da borda; 1919 × 65535 / 4479 = 28078,07.)
+
+- [ ] **Step 2: Rodar e ver falhar.**
+- [ ] **Step 3: Implementar** `geometry.rs` com aritmética de 64 bits.
+- [ ] **Step 4: Rodar e ver passar.**
+- [ ] **Step 5: Commit:** `feat(fase2): monitores e conversao de posicao do mouse`.
+
+---
+
+### Task 5: Teclas, AltGr e "nenhuma tecla presa"
+
+**Files:**
+- Create: `crates/remdesk-host-core/src/keys.rs`, `src/pressed.rs`
+- Modify: `src/lib.rs`
+
+**Interfaces:**
+- Produces:
+  ```rust
+  // keys.rs — a página manda os fatos; a decisão é aqui, onde tem teste
+  #[derive(Clone, Debug, PartialEq, Deserialize)]
+  pub struct KeyEvent { pub code: String, pub key: String, pub down: bool,
+                        pub ctrl: bool, pub alt: bool, pub meta: bool, pub altgr: bool }
+  #[derive(Clone, Copy, PartialEq, Debug)] pub enum KeyMode { Mixed, PositionOnly }
+  #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct Scan { pub code: u16, pub extended: bool }
+  #[derive(Clone, PartialEq, Debug)] pub enum KeyAction { Text { s: String, altgr: bool }, Key { scan: Scan, down: bool }, Ignore }
+  pub fn scan_of(code: &str) -> Option<Scan>;                  // `KeyboardEvent.code` → código de varredura (conjunto 1)
+  pub fn classify(ev: &KeyEvent, mode: KeyMode) -> KeyAction;
+
+  // pressed.rs
+  #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Deserialize)] #[serde(rename_all = "snake_case")]
+  pub enum Button { Left, Right, Middle }
+  #[derive(Clone, PartialEq, Debug)] pub enum Inject { Text(String), Key { scan: Scan, down: bool }, Button { b: Button, down: bool } }
+  pub struct Pressed { /* teclas e botões apertados no desktop por esta conexão */ }
+  impl Pressed {
+      pub fn new() -> Self;
+      pub fn key(&mut self, a: KeyAction) -> Vec<Inject>;
+      pub fn button(&mut self, b: Button, down: bool) -> Vec<Inject>;
+      pub fn release_all(&mut self) -> Vec<Inject>;            // foco perdido, conexão caída, troca de sessão
+  }
+  ```
+
+Regra de `classify` em `Mixed` (seção 8.5), nesta ordem:
+1. `key` é `"Dead"` → `Ignore` (o caractere pronto vem no evento seguinte).
+2. `key` tem exatamente um caractere **e** (`altgr` **ou** nem `ctrl`, nem `alt`, nem `meta`) → ao apertar, `Text`; ao soltar, `Ignore`.
+3. Senão → `Key` com `scan_of(code)`; `code` desconhecido → `Ignore`.
+
+Em `PositionOnly`, só a regra 3. `Pressed::key`: `Text` com `altgr` solta antes os Ctrl e Alt que estiverem apertados (o Windows enxerga AltGr como Ctrl+Alt; sem isso o texto chegaria como atalho); soltar uma tecla que não está apertada não gera nada; apertar de novo uma tecla já apertada passa (repetição).
+
+- [ ] **Step 1: Escrever os testes que falham.** Antes, conferir com as anotações do G5.3 que os valores de `key`, `code` e `altgr` abaixo são os que o Chrome do notebook manda; se forem outros, corrigir os testes primeiro e registrar.
+
+  ```rust
+  // keys.rs
+  fn ev(code: &str, key: &str, mods: &str) -> KeyEvent { KeyEvent { code: code.into(), key: key.into(), down: true,
+      ctrl: mods.contains('c'), alt: mods.contains('a'), meta: mods.contains('m'), altgr: mods.contains('g') } }
+  fn sc(code: u16, extended: bool) -> Scan { Scan { code, extended } }
+  #[test] fn tabela_de_teclas() {
+      for (code, s) in [("KeyA", sc(0x1E, false)), ("Digit1", sc(0x02, false)), ("Enter", sc(0x1C, false)),
+          ("NumpadEnter", sc(0x1C, true)), ("Escape", sc(0x01, false)), ("Tab", sc(0x0F, false)), ("Space", sc(0x39, false)),
+          ("Backspace", sc(0x0E, false)), ("ShiftLeft", sc(0x2A, false)), ("ShiftRight", sc(0x36, false)),
+          ("ControlLeft", sc(0x1D, false)), ("ControlRight", sc(0x1D, true)), ("AltLeft", sc(0x38, false)),
+          ("AltRight", sc(0x38, true)), ("MetaLeft", sc(0x5B, true)), ("ContextMenu", sc(0x5D, true)),
+          ("F1", sc(0x3B, false)), ("F12", sc(0x58, false)), ("Delete", sc(0x53, true)), ("Insert", sc(0x52, true)),
+          ("Home", sc(0x47, true)), ("End", sc(0x4F, true)), ("PageUp", sc(0x49, true)), ("PageDown", sc(0x51, true)),
+          ("ArrowUp", sc(0x48, true)), ("ArrowDown", sc(0x50, true)), ("ArrowLeft", sc(0x4B, true)), ("ArrowRight", sc(0x4D, true)),
+          ("NumpadDivide", sc(0x35, true)), ("IntlBackslash", sc(0x56, false)), ("IntlRo", sc(0x73, false))] {
+          assert_eq!(scan_of(code), Some(s), "{code}");
+      }
+      assert_eq!(scan_of("TeclaQueNaoExiste"), None);
+  }
+  #[test] fn toda_tecla_de_um_teclado_comum_tem_entrada() {
+      /* lista com os `code` das 104 teclas do padrão americano mais IntlBackslash, IntlRo e NumpadComma (ABNT2):
+         for c in LISTA { assert!(scan_of(c).is_some(), "{c}"); } */
+  }
+  #[test] fn caractere_vai_como_texto() {
+      for k in ["a", "A", "ç", "é", "ã", "1", "?", " "] {
+          assert_eq!(classify(&ev("KeyX", k, ""), KeyMode::Mixed), KeyAction::Text { s: k.into(), altgr: false }, "{k}");
+      }
+      let solta = KeyEvent { down: false, ..ev("KeyA", "a", "") };
+      assert_eq!(classify(&solta, KeyMode::Mixed), KeyAction::Ignore);
+      assert_eq!(classify(&ev("Quote", "Dead", ""), KeyMode::Mixed), KeyAction::Ignore);
+  }
+  #[test] fn atalho_vai_como_tecla_pela_posicao() {
+      assert_eq!(classify(&ev("KeyC", "c", "c"), KeyMode::Mixed), KeyAction::Key { scan: sc(0x2E, false), down: true });
+      assert_eq!(classify(&ev("Tab", "Tab", "a"), KeyMode::Mixed), KeyAction::Key { scan: sc(0x0F, false), down: true });
+      assert_eq!(classify(&ev("KeyR", "r", "m"), KeyMode::Mixed), KeyAction::Key { scan: sc(0x13, false), down: true });
+      assert_eq!(classify(&ev("Enter", "Enter", ""), KeyMode::Mixed), KeyAction::Key { scan: sc(0x1C, false), down: true });
+      assert_eq!(classify(&ev("KeyE", "e", "ca"), KeyMode::Mixed), KeyAction::Key { scan: sc(0x12, false), down: true }); // Ctrl+Alt de verdade
+  }
+  #[test] fn caractere_de_altgr_vai_como_texto() {
+      assert_eq!(classify(&ev("KeyE", "é", "cag"), KeyMode::Mixed), KeyAction::Text { s: "é".into(), altgr: true });
+      assert_eq!(classify(&ev("Comma", "ç", "cag"), KeyMode::Mixed), KeyAction::Text { s: "ç".into(), altgr: true });
+  }
+  #[test] fn modo_pela_posicao_nunca_manda_texto() {
+      assert_eq!(classify(&ev("KeyA", "a", ""), KeyMode::PositionOnly), KeyAction::Key { scan: sc(0x1E, false), down: true });
+      assert_eq!(classify(&ev("Quote", "Dead", ""), KeyMode::PositionOnly), KeyAction::Key { scan: sc(0x28, false), down: true });
+  }
+
+  // pressed.rs
+  fn dn(code: u16, ext: bool) -> KeyAction { KeyAction::Key { scan: sc(code, ext), down: true } }
+  fn up(code: u16, ext: bool) -> KeyAction { KeyAction::Key { scan: sc(code, ext), down: false } }
+  fn iup(code: u16, ext: bool) -> Inject { Inject::Key { scan: sc(code, ext), down: false } }
+  #[test] fn soltar_tudo_solta_teclas_e_botoes_e_so_uma_vez() {
+      let mut p = Pressed::new();
+      p.key(dn(0x1D, false)); p.key(dn(0x2A, false)); p.button(Button::Left, true);
+      let solto = p.release_all();
+      assert_eq!(solto.len(), 3);
+      assert!(solto.contains(&iup(0x1D, false)) && solto.contains(&iup(0x2A, false))
+              && solto.contains(&Inject::Button { b: Button::Left, down: false }));
+      assert!(p.release_all().is_empty());
+  }
+  #[test] fn soltar_o_que_nao_esta_apertado_nao_gera_nada() {
+      let mut p = Pressed::new();
+      assert!(p.key(up(0x1D, false)).is_empty());
+      assert!(p.button(Button::Right, false).is_empty());
+  }
+  #[test] fn repeticao_de_tecla_apertada_passa() {
+      let mut p = Pressed::new();
+      assert_eq!(p.key(dn(0x1E, false)).len(), 1);
+      assert_eq!(p.key(dn(0x1E, false)).len(), 1);
+      assert_eq!(p.release_all().len(), 1);
+  }
+  #[test] fn texto_de_altgr_solta_ctrl_e_alt_antes() {
+      let mut p = Pressed::new();
+      p.key(dn(0x1D, false)); p.key(dn(0x38, true));                   // o navegador manda Ctrl esquerdo + Alt direito
+      let saida = p.key(KeyAction::Text { s: "é".into(), altgr: true });
+      assert_eq!(saida.last(), Some(&Inject::Text("é".into())));
+      assert!(saida.contains(&iup(0x1D, false)) && saida.contains(&iup(0x38, true)) && saida.len() == 3);
+      assert!(p.key(up(0x38, true)).is_empty() && p.key(up(0x1D, false)).is_empty());   // as solturas de verdade já não geram nada
+  }
+  #[test] fn texto_comum_nao_mexe_no_shift() {
+      let mut p = Pressed::new(); p.key(dn(0x2A, false));
+      assert_eq!(p.key(KeyAction::Text { s: "A".into(), altgr: false }), vec![Inject::Text("A".into())]);
+  }
+  ```
+
+- [ ] **Step 2: Rodar e ver falhar.**
+- [ ] **Step 3: Implementar** `keys.rs` (tabela estática) e `pressed.rs`.
+- [ ] **Step 4: Rodar e ver passar.**
+- [ ] **Step 5: Commit:** `feat(fase2): tabela de teclas, regra do AltGr e soltar tudo`.
+
+---
+
+### Task 6: "Nada de fila", ajuste de qualidade e tela parada
+
+**Files:**
+- Create: `crates/remdesk-host-core/src/pacing.rs`
+- Modify: `src/lib.rs`
+
+**Interfaces:**
+- Produces:
+  ```rust
+  /// Guarda só o item mais recente. Quem captura põe; quem comprime tira.
+  pub struct LatestSlot<T> { /* Option<T>, contador de pulados */ }
+  impl<T> LatestSlot<T> { pub fn new() -> Self; pub fn put(&mut self, v: T); pub fn take(&mut self) -> Option<T>; pub fn skipped(&self) -> u64; }
+
+  /// No máximo um quadro comprimido esperando a rede. Enquanto ele não escoa, nada novo é comprimido.
+  pub struct SendGate { /* instante em que o quadro em voo foi entregue à conexão */ }
+  impl SendGate { pub fn new() -> Self; pub fn can_encode(&self) -> bool;
+                  pub fn on_handed(&mut self, now: Instant); pub fn on_drained(&mut self, now: Instant) -> Duration; }
+
+  pub const MIN_KBPS: u32 = 1_000; pub const START_KBPS: u32 = 8_000; pub const MAX_KBPS: u32 = 30_000;
+  pub struct RateController { /* taxa atual, quadros bons seguidos */ }
+  impl RateController { pub fn new() -> Self; pub fn kbps(&self) -> u32;
+                        pub fn on_drained(&mut self, drain: Duration, frame_interval: Duration) -> u32; }
+
+  pub const IDLE_AFTER: Duration = Duration::from_millis(300);
+  #[derive(Debug, PartialEq)] pub enum IdleStep { Nothing, SendRefine, Heartbeat }
+  pub struct IdleTracker { /* último quadro novo, se o refinamento já foi, último sinal de vida */ }
+  impl IdleTracker { pub fn new(now: Instant) -> Self; pub fn on_frame(&mut self, now: Instant); pub fn tick(&mut self, now: Instant) -> IdleStep; }
+  ```
+
+Regras (números do plano; a seção 16 do design deixa o ajuste a critério de quem constrói): o quadro levou mais que um intervalo de quadro para escoar → taxa × 0,7 (piso `MIN_KBPS`) e zera a contagem; levou até meio intervalo → conta um bom; 30 bons seguidos → taxa × 1,1 (teto `MAX_KBPS`) e zera. `IdleTracker::tick`: 300 ms sem quadro novo e refinamento ainda não enviado → `SendRefine` (uma vez por parada); senão, 1 s desde o último quadro ou sinal → `Heartbeat`; senão `Nothing`.
+
+- [ ] **Step 1: Escrever os testes que falham:**
+
+  ```rust
+  const MS: fn(u64) -> Duration = Duration::from_millis;
+  #[test] fn so_o_mais_recente_fica_e_os_pulados_sao_contados() {
+      let mut s = LatestSlot::new(); s.put(1); s.put(2); s.put(3);
+      assert_eq!((s.take(), s.take(), s.skipped()), (Some(3), None, 2));
+  }
+  #[test] fn nao_comprime_enquanto_o_quadro_anterior_nao_escoou() {
+      let t = Instant::now(); let mut g = SendGate::new();
+      assert!(g.can_encode()); g.on_handed(t); assert!(!g.can_encode());
+      assert_eq!(g.on_drained(t + MS(40)), MS(40)); assert!(g.can_encode());
+  }
+  #[test] fn rede_lenta_baixa_a_taxa_ate_o_piso() {
+      let mut r = RateController::new(); assert_eq!(r.kbps(), 8_000);
+      assert_eq!(r.on_drained(MS(40), MS(16)), 5_600);
+      for _ in 0..20 { r.on_drained(MS(40), MS(16)); }
+      assert_eq!(r.kbps(), MIN_KBPS);
+  }
+  #[test] fn trinta_quadros_bons_seguidos_sobem_a_taxa_ate_o_teto() {
+      let mut r = RateController::new();
+      for _ in 0..29 { assert_eq!(r.on_drained(MS(5), MS(16)), 8_000); }
+      assert_eq!(r.on_drained(MS(5), MS(16)), 8_800);
+      for _ in 0..30 * 20 { r.on_drained(MS(5), MS(16)); }
+      assert_eq!(r.kbps(), MAX_KBPS);
+  }
+  #[test] fn quadro_mediano_nem_sobe_nem_desce_mas_zera_a_sequencia() {
+      let mut r = RateController::new();
+      for _ in 0..29 { r.on_drained(MS(5), MS(16)); }
+      assert_eq!(r.on_drained(MS(12), MS(16)), 8_000);
+      assert_eq!(r.on_drained(MS(5), MS(16)), 8_000);
+  }
+  #[test] fn tela_parada_manda_um_refinamento_e_depois_so_sinal_de_vida() {
+      let t = Instant::now(); let mut i = IdleTracker::new(t); i.on_frame(t);
+      assert_eq!(i.tick(t + MS(299)), IdleStep::Nothing);
+      assert_eq!(i.tick(t + MS(300)), IdleStep::SendRefine);
+      assert_eq!(i.tick(t + MS(600)), IdleStep::Nothing);
+      assert_eq!(i.tick(t + MS(1_300)), IdleStep::Heartbeat);
+      assert_eq!(i.tick(t + MS(1_400)), IdleStep::Nothing);
+      assert_eq!(i.tick(t + MS(2_300)), IdleStep::Heartbeat);
+      i.on_frame(t + MS(2_400));                                       // a tela voltou a mudar
+      assert_eq!(i.tick(t + MS(2_700)), IdleStep::SendRefine);
+  }
+  ```
+
+- [ ] **Step 2: Rodar e ver falhar.**
+- [ ] **Step 3: Implementar** `pacing.rs`.
+- [ ] **Step 4: Rodar e ver passar.**
+- [ ] **Step 5: Commit:** `feat(fase2): nada de fila, ajuste de qualidade e tela parada`.
+
+---
+
+### Task 7: Mensagens, configuração, registro de acessos e espera pela rede
+
+**Files:**
+- Create: `crates/remdesk-host-core/src/proto.rs`, `src/config.rs`, `src/accesslog.rs`, `src/listen.rs`
+- Modify: `src/lib.rs`
+
+**Interfaces:**
+- Produces:
+  ```rust
+  // proto.rs — texto (JSON, campo "t") para controle; binário para vídeo, refinamento e desenho do ponteiro
+  #[derive(Debug, PartialEq, Deserialize)] #[serde(tag = "t", rename_all = "snake_case")]
+  pub enum ClientMsg {
+      MouseMove { x: u16, y: u16 }, MouseButton { b: Button, down: bool }, Wheel { dx: i32, dy: i32 },
+      Key(KeyEvent), Text { s: String }, Blur, Monitor { id: u32 }, Keyframe,
+      Action { a: ActionKind }, Ping { t0: f64 },
+  }
+  #[derive(Debug, PartialEq, Deserialize, Serialize)] #[serde(rename_all = "snake_case")] pub enum ActionKind { CtrlAltDel, Lock }
+  #[derive(Debug, PartialEq, Serialize)] #[serde(rename_all = "snake_case")] pub enum ScreenKind { Desktop, Secure }
+  #[derive(Debug, PartialEq, Serialize)] #[serde(tag = "t", rename_all = "snake_case")]
+  pub enum ServerMsg {
+      Hello { monitors: Vec<Monitor>, monitor: u32, screen: ScreenKind, ctrl_alt_del: bool, position_only: bool },
+      VideoConfig { codec: String, w: u32, h: u32 }, Monitors { monitors: Vec<Monitor>, monitor: u32 },
+      Screen { kind: ScreenKind, position_only: bool }, Cursor { x: u16, y: u16, visible: bool },
+      Alive { ts_us: u64 }, Pong { t0: f64, ts_us: u64 }, TakenOver,
+  }
+  pub const MAX_TEXT_MSG: usize = 16 * 1024; pub const MAX_TEXT_CHARS: usize = 256;
+  #[derive(Debug, PartialEq)] pub enum ProtoError { TooBig, Malformed }
+  pub fn parse_client(text: &str) -> Result<ClientMsg, ProtoError>;
+  pub fn video_frame(key: bool, capture_us: u64, annexb: &[u8]) -> Vec<u8>;      // [1, key, capture_us LE (8), dados]
+  pub fn refine_frame(capture_us: u64, png: &[u8]) -> Vec<u8>;                   // [2, 0, capture_us LE (8), dados]
+  pub fn cursor_shape(hot_x: u16, hot_y: u16, w: u16, h: u16, rgba: &[u8]) -> Vec<u8>;  // [3, 0, hot_x, hot_y, w, h (LE), dados]
+
+  // config.rs
+  #[derive(Clone, Debug, PartialEq, Deserialize)]
+  pub struct HostConfig { pub name: String, pub owner_login: String,
+                          #[serde(default = "default_port")] pub port: u16,        // 443
+                          #[serde(default)] pub dev_loopback: bool }
+  #[derive(Clone, Copy, PartialEq, Debug)] pub enum RunMode { Program, Service }
+  #[derive(Debug, PartialEq)] pub enum ConfigError { Json(String), EmptyName, EmptyOwner }
+  impl HostConfig { pub fn from_json(s: &str) -> Result<Self, ConfigError>;
+                    pub fn dev_loopback_effective(&self, mode: RunMode) -> bool; }   // sempre false em Service
+
+  // accesslog.rs — uma linha JSON por evento
+  #[derive(Debug, PartialEq, Serialize, Deserialize)] #[serde(tag = "ev", rename_all = "snake_case")]
+  pub enum AccessEvent { Connect { ts: u64, addr: String }, Disconnect { ts: u64, addr: String },
+                         WrongPassword { ts: u64, addr: String }, Blocked { ts: u64, addr: String } }
+  #[derive(Debug, PartialEq, Serialize)] pub struct LoginScreenInfo { pub last_access: Option<u64>, pub failed_since: u32 }
+  pub fn line(ev: &AccessEvent) -> String;
+  pub fn summarize(log: &str) -> LoginScreenInfo;        // linha estragada é pulada
+
+  // listen.rs
+  #[derive(Debug, PartialEq)] pub enum ListenStep { WaitTailscale, FetchCert, Bind(SocketAddr) }
+  pub const RETRY_EVERY: Duration = Duration::from_secs(2);
+  pub const CERT_RECHECK_EVERY: Duration = Duration::from_secs(12 * 3600);
+  pub fn next_step(tailscale_v4: Option<Ipv4Addr>, cert_ready: bool, port: u16, dev_loopback: bool) -> ListenStep;
+  ```
+
+`next_step`: com `dev_loopback` → `Bind(127.0.0.1:8770)`, sempre. Sem endereço do Tailscale → `WaitTailscale` (quem chama tenta de novo em `RETRY_EVERY`, para sempre). Com endereço e sem certificado → `FetchCert`. Com os dois → `Bind(<endereço do Tailscale>:port)`. **Nunca devolve outro endereço.** A cada `CERT_RECHECK_EVERY` quem chama roda `tailscale cert` de novo (o Tailscale renova quando falta pouco) e recarrega o certificado se o arquivo mudou.
+
+- [ ] **Step 1: Escrever os testes que falham:**
+
+  ```rust
+  // proto.rs
+  #[test] fn le_as_mensagens_da_pagina() {
+      assert_eq!(parse_client(r#"{"t":"mouse_move","x":65535,"y":0}"#), Ok(ClientMsg::MouseMove { x: 65535, y: 0 }));
+      assert_eq!(parse_client(r#"{"t":"mouse_button","b":"right","down":true}"#), Ok(ClientMsg::MouseButton { b: Button::Right, down: true }));
+      assert_eq!(parse_client(r#"{"t":"action","a":"ctrl_alt_del"}"#), Ok(ClientMsg::Action { a: ActionKind::CtrlAltDel }));
+      assert_eq!(parse_client(r#"{"t":"blur"}"#), Ok(ClientMsg::Blur));
+      assert!(matches!(parse_client(r#"{"t":"key","code":"KeyA","key":"a","down":true,"ctrl":false,"alt":false,"meta":false,"altgr":false}"#), Ok(ClientMsg::Key(_))));
+  }
+  #[test] fn mensagem_ruim_e_erro_nunca_panico() {
+      for s in ["", "{", "[]", r#"{"t":"nao_existe"}"#, r#"{"t":"mouse_move","x":70000,"y":0}"#, r#"{"t":"mouse_move"}"#] {
+          assert_eq!(parse_client(s), Err(ProtoError::Malformed), "{s}");
+      }
+      assert_eq!(parse_client(&format!(r#"{{"t":"text","s":"{}"}}"#, "a".repeat(MAX_TEXT_CHARS + 1))), Err(ProtoError::Malformed));
+      assert_eq!(parse_client(&" ".repeat(MAX_TEXT_MSG + 1)), Err(ProtoError::TooBig));
+  }
+  #[test] fn cabecalho_do_quadro_de_video() {
+      let f = video_frame(true, 0x0102030405060708, &[9, 9]);
+      assert_eq!(f, vec![1, 1, 8, 7, 6, 5, 4, 3, 2, 1, 9, 9]);
+      assert_eq!(&refine_frame(1, &[7])[..2], &[2, 0]);
+      assert_eq!(cursor_shape(1, 2, 3, 4, &[5]), vec![3, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5]);
+  }
+  #[test] fn mensagens_do_desktop_saem_com_o_campo_t() {
+      assert_eq!(serde_json::to_string(&ServerMsg::TakenOver).unwrap(), r#"{"t":"taken_over"}"#);
+      assert!(serde_json::to_string(&ServerMsg::Alive { ts_us: 5 }).unwrap().contains(r#""t":"alive""#));
+  }
+
+  // config.rs
+  #[test] fn le_config_com_padroes() {
+      let c = HostConfig::from_json(r#"{"name":"pc.example.ts.net","owner_login":"dono@example.com"}"#).unwrap();
+      assert_eq!((c.port, c.dev_loopback), (443, false));
+  }
+  #[test] fn recusa_config_sem_nome_ou_sem_dono() {
+      assert_eq!(HostConfig::from_json(r#"{"name":"","owner_login":"dono@example.com"}"#), Err(ConfigError::EmptyName));
+      assert_eq!(HostConfig::from_json(r#"{"name":"pc.example.ts.net","owner_login":" "}"#), Err(ConfigError::EmptyOwner));
+      assert!(matches!(HostConfig::from_json("{"), Err(ConfigError::Json(_))));
+  }
+  #[test] fn o_servico_ignora_o_modo_de_desenvolvimento() {
+      let c = HostConfig::from_json(r#"{"name":"pc.example.ts.net","owner_login":"dono@example.com","dev_loopback":true}"#).unwrap();
+      assert!(c.dev_loopback_effective(RunMode::Program));
+      assert!(!c.dev_loopback_effective(RunMode::Service));
+  }
+
+  // accesslog.rs
+  #[test] fn ultimo_acesso_e_erros_desde_entao() {
+      let a = |ev| line(&ev) + "\n"; let addr = || "100.64.0.7".to_string();
+      let log = a(AccessEvent::WrongPassword { ts: 10, addr: addr() }) + &a(AccessEvent::Connect { ts: 20, addr: addr() })
+              + &a(AccessEvent::Disconnect { ts: 30, addr: addr() }) + "linha estragada\n"
+              + &a(AccessEvent::WrongPassword { ts: 40, addr: addr() }) + &a(AccessEvent::Blocked { ts: 41, addr: addr() })
+              + &a(AccessEvent::WrongPassword { ts: 42, addr: addr() });
+      assert_eq!(summarize(&log), LoginScreenInfo { last_access: Some(20), failed_since: 2 });
+      assert_eq!(summarize(""), LoginScreenInfo { last_access: None, failed_since: 0 });
+  }
+
+  // listen.rs
+  #[test] fn espera_o_tailscale_e_o_certificado_e_so_escuta_no_endereco_dele() {
+      let ts: Ipv4Addr = "100.64.0.1".parse().unwrap();
+      assert_eq!(next_step(None, false, 443, false), ListenStep::WaitTailscale);
+      assert_eq!(next_step(None, true, 443, false), ListenStep::WaitTailscale);       // sem endereço, nem com certificado
+      assert_eq!(next_step(Some(ts), false, 443, false), ListenStep::FetchCert);
+      assert_eq!(next_step(Some(ts), true, 443, false), ListenStep::Bind("100.64.0.1:443".parse().unwrap()));
+  }
+  #[test] fn modo_de_desenvolvimento_so_escuta_no_loopback() {
+      assert_eq!(next_step(Some("100.64.0.1".parse().unwrap()), true, 443, true), ListenStep::Bind("127.0.0.1:8770".parse().unwrap()));
+      assert_eq!(next_step(None, false, 443, true), ListenStep::Bind("127.0.0.1:8770".parse().unwrap()));
+  }
+  ```
+
+- [ ] **Step 2: Rodar e ver falhar.**
+- [ ] **Step 3: Implementar** os quatro arquivos.
+- [ ] **Step 4: Rodar e ver passar.** `cargo test --workspace` → os testes da fase 1 (90, 5 e 13) continuam verdes.
+- [ ] **Step 5: Commit:** `feat(fase2): mensagens, configuracao, registro de acessos e espera pela rede`.
+
+---
+
+### Task 8: O programa, o HTTPS e o login (esboço; depende de R7)
+
+**Files:** Create `crates/remdesk-host/Cargo.toml`, `src/main.rs`, `src/tailscale.rs`, `src/server.rs`.
+
+**Interfaces:**
+- Consumes: Tarefas 1, 2, 3 e 7.
+- Produces:
+  ```rust
+  // tailscale.rs — chama "C:\Program Files\Tailscale\tailscale.exe" pelo caminho completo
+  #[async_trait] pub trait Tailnet: Send + Sync {
+      async fn own_v4(&self) -> Option<Ipv4Addr>;                     // `tailscale ip -4`
+      async fn own_addrs(&self) -> Vec<IpAddr>;
+      async fn whois(&self, peer: SocketAddr) -> Option<WhoIs>;       // `tailscale whois --json`
+      async fn fetch_cert(&self, name: &str, cert: &Path, key: &Path) -> Result<(), String>;   // `tailscale cert`
+  }
+  // server.rs
+  pub struct AppState { /* HostConfig, Arc<dyn Tailnet>, Mutex<LoginLimiter>, Mutex<SessionManager>, pasta de dados */ }
+  pub fn router(state: AppState) -> Router;
+  ```
+  `remdesk run --config <arquivo> [--data-dir <pasta>]` e `remdesk set-password [--data-dir <pasta>]` (lê a senha duas vezes do console, sem eco; grava só o resumo). Rotas: `GET /` (página; cabeçalhos `Cache-Control: no-store`, `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`), `GET /api/hello` (`LoginScreenInfo` e o nome da máquina), `POST /api/login`, `GET /api/session`.
+
+- [ ] **Step 1: Testes primeiro**, com um `Tailnet` falso e `tower::ServiceExt::oneshot` (sem HTTPS, que fica na camada de baixo):
+  - origem sem whois, de outro login, com tag, do próprio desktop ou do loopback → `403` em **qualquer** caminho, inclusive `GET /`;
+  - `Host` diferente do nome configurado → `403`; `POST` sem `Origin` igual → `403`;
+  - senha errada → `401` `{"error":"Senha incorreta."}` e uma linha `wrong_password` no registro; 5ª errada → `429` com `retry_after_secs: 60`; **senha certa durante o bloqueio → `429`**; outro aparelho com a senha certa → `200`;
+  - senha não definida → `503` `{"error":"A senha do RemDesk ainda não foi definida neste desktop."}`; arquivo estragado → `503` com texto próprio; nunca `200`;
+  - senha certa → `200` com o código da sessão; `GET /api/session` sem código, com código errado ou de outro aparelho → `401`; segundo login derruba o primeiro.
+- [ ] **Step 2: Implementar.** O código da sessão vai no cabeçalho `Sec-WebSocket-Protocol` da abertura do WebSocket, para a recusa acontecer antes de a conexão existir. `cargo add` de `rustls` com o provedor `ring` (sem o provedor padrão) e de `axum-server`; conferir a árvore de licenças e que o build não pede ferramenta nova. O laço de escuta segue `next_step` (Tarefa 7). Arquivos em `%LOCALAPPDATA%\RemDesk\` na etapa 1.
+- [ ] **Step 3: Conferir à mão** (modo de desenvolvimento, pasta de dados temporária e senha de teste aleatória de 20 caracteres, gerada na hora): login certo e errado em `http://127.0.0.1:8770/`; `Get-NetTCPConnection` mostra a escuta só em `127.0.0.1`. Sem o modo de desenvolvimento e com o Tailscale: a escuta só no endereço do Tailscale. **A regra de firewall do produto só é pedida na Tarefa 13.**
+- [ ] **Step 4: Commit.**
+
+### Task 9: Captura, compressor, refinamento e ponteiro (esboço; depende de R5, R6, R8)
+
+**Files:** Create `crates/remdesk-host/src/capture.rs`, `src/encode.rs`, `src/refine.rs`.
+
+**Interfaces:**
+- Produces:
+  ```rust
+  pub trait ScreenSource { fn layout(&self) -> Layout; fn select(&mut self, monitor: u32) -> Result<(), CaptureError>;
+                           fn next(&mut self, wait: Duration) -> Result<Captured, CaptureError>; }   // Frame | PointerOnly | Nothing | Lost
+  pub trait VideoEncoder { fn config(&self) -> (String /*codec*/, u32, u32); fn set_kbps(&mut self, kbps: u32);
+                           fn force_keyframe(&mut self); fn encode(&mut self, frame: &Frame) -> Result<Encoded, EncodeError>; }
+  pub fn refine_png(frame: &Frame) -> Vec<u8>;
+  ```
+- [ ] Escrever o código de novo dentro do pacote (o protótipo é referência de leitura, não é copiado inteiro). O processo se declara ciente da escala de cada monitor (DPI), para as medidas serem em pixels físicos. `Lost` (o Windows trocou de modo ou de ambiente) refaz a captura e relê o `Layout`. Um quadro por entrada, sem quadro B; um quadro completo a pedido e ao conectar.
+- [ ] **Conferência à mão:** os dois monitores; mudar a resolução de um com o programa rodando; HDR, se algum monitor tiver (cores lavadas?); ponteiro de seta, mão, texto e escondido; vídeo protegido aparece preto (esperado).
+
+### Task 10: Injeção e energia (esboço; depende de R10)
+
+**Files:** Create `crates/remdesk-host/src/inject.rs`, `src/power.rs`.
+
+- [ ] `pub fn inject(layout: &Layout, monitor: u32, what: &[Inject], moves: …)` com `SendInput`: texto como caractere Unicode, tecla pelo código de varredura, mouse em posição absoluta na área virtual (`to_absolute`, Tarefa 4), roda vertical e horizontal. `power.rs`: enquanto houver conexão, pede ao Windows sistema e tela acordados; ao desconectar, devolve. Não muda as configurações de energia.
+- [ ] **Conferência à mão:** clique nos quatro cantos de cada monitor cai no pixel certo (com escala de 100% e com outra escala); a frase "ação, é, ã, ç, à" no Bloco de Notas; soltar tudo ao derrubar a conexão com o Ctrl apertado (aceite 9).
+
+### Task 11: A conexão de trabalho (esboço)
+
+**Files:** Create `crates/remdesk-host/src/pipeline.rs`; Modify `src/server.rs`.
+
+- [ ] Liga as peças: captura → `LatestSlot` → (se `SendGate::can_encode`) compressor → WebSocket; `RateController` ajusta a taxa; `IdleTracker` decide refinamento e sinal de vida; entrada da página → `parse_client` → `classify` → `Pressed` → injeção. `Blur`, queda da conexão e `TakenOver` chamam `release_all`. Troca de monitor: `select`, `VideoConfig` e quadro completo. Mudança de `Layout`: mensagem `Monitors`.
+- [ ] **Teste automático** com `ScreenSource`, `VideoEncoder` e injetor falsos: conexão lenta (o lado que lê não lê) → o compressor não é chamado de novo e `skipped` cresce, sem memória crescendo; conexão cai com tecla apertada → o injetor falso recebe as solturas; segundo aparelho → o primeiro recebe `taken_over` e fecha.
+
+### Task 12: A página (esboço; depende de R6 e R9)
+
+**Files:** Create `crates/remdesk-host/assets/index.html` (um arquivo só, sem bibliotecas, embutido com `include_str!`).
+
+Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conectar`; `Último acesso: {data e hora}`; `{n} tentativas erradas desde então.`; `Senha incorreta.`; `Muitas tentativas. Tente de novo em {N} s.`; `Sem contato com o desktop.` (3 s sem notícia; a última imagem fica esmaecida); `Outro aparelho assumiu a conexão.`; barra com `Monitor {n} ▾`, `Ctrl+Alt+Del` (só se `ctrl_alt_del`), `Bloquear`, `Tela cheia` e `⋯` (tamanho real ou ajustado; diagnóstico com atraso, quadros por segundo e uso de internet; no celular, abrir o teclado).
+
+- [ ] **Teste automático:** `GET /` devolve a página com esses textos e os cabeçalhos da Tarefa 8.
+- [ ] Implementar: WebCodecs em `canvas`; refinamento por cima do último quadro; ponteiro do próprio notebook com o desenho do desktop (no celular, desenhado por cima); tela cheia com captura de teclas (Chrome e Edge); atalhos que o G5.3 mostrou que não chegam viram botões; toque (toque é clique, toque longo é botão direito, dois dedos é a roda); reconexão sozinha com o código da sessão por até 300 s; atraso medido como a seção 9 define.
+- [ ] **A lógica da página não tem teste automático.** Lista de conferência à mão, a repetir sempre que a página mudar:
+  1. Senha errada, senha certa, bloqueio com a contagem regressiva.
+  2. A imagem aparece em até 2 s; com a tela parada, o texto fica igual ao do monitor em até 1 s.
+  3. Tamanho real e ajustado; o clique cai no lugar nos dois modos e nos dois monitores.
+  4. O ponteiro muda de desenho (seta, mão, texto) e some quando o programa o esconde.
+  5. Tirar o foco com Ctrl apertado; voltar; o Ctrl não ficou preso no desktop.
+  6. Derrubar o programa: "Sem contato com o desktop." em até 5 s, imagem esmaecida; religar: a página reconecta sozinha.
+  7. Abrir em uma segunda aba com a senha: a primeira mostra "Outro aparelho assumiu a conexão." e **não** reconecta.
+  8. Recarregar a página pede a senha de novo.
+  9. Tela cheia: Alt+Tab, Esc e os atalhos do navegador vão para o desktop; fora dela, ficam no notebook.
+  10. O painel de diagnóstico bate com um relógio de milissegundos na tela: em uma captura de tela com o relógio de verdade e a cópia dele na página lado a lado, a diferença fica perto do atraso que o painel mostra.
+  11. Largura de celular: barra, teclado, toque e toque longo.
+  12. A página dentro de uma moldura de outro site não abre.
+
+### Task 13: Aceite da etapa 1 (depende de R11)
+
+- [ ] **Step 1:** `cargo test --workspace` e `cargo clippy --workspace -- -D warnings` (aceite 12).
+- [ ] **Step 2: [AUTORIZAÇÃO] Regra de firewall do produto:** porta 443, só na interface do Tailscale, só para o `remdesk.exe`. O dono define a senha dele com `remdesk set-password`, no terminal dele, sem o agente olhar. Lembrá-lo de não salvar essa senha no navegador (seção 10).
+- [ ] **Step 3: O agente confere** os aceites 3 (as duas primeiras frases), 4, 5, 7, 9 e 10 da seção 13, no modo de desenvolvimento e, o que precisa de outro aparelho, guiando o dono.
+- [ ] **Step 4: Entregar ao dono o roteiro** dos aceites 1, 2, 3 (aparelho com o Tailscale desligado), 6, 8 e 11, e do **R11** (notebook no 4G/5G; ler o painel; `tailscale ping desktop-air` diz se o caminho é direto). **Se o R11 falhar:** ajustar qualidade e resolução; se for retransmissão, investigar a rede.
+- [ ] **Step 5: Registrar no `AGENTS.md`** e commitar. O dono confirma o começo da etapa 2.
+
+---
+
+## Etapa 2 — serviço do Windows
+
+**Depende de R1, R2, R3 e R4 terem passado.** Se algum falhou e o dono escolheu o login automático, esta etapa é trocada por um plano novo, menor, e as tarefas abaixo não são feitas. Esboço; detalhado no G9.3 e de novo depois da Tarefa 13.
+
+### Task 14: Serviço e ajudante
+
+**Files:** Create `crates/remdesk-host/src/service.rs`, `src/helper.rs`, `src/ipc.rs`.
+
+- [ ] O **serviço** (conta do sistema) fica com a rede, a senha, o limite e a sessão: é o `router` da Tarefa 8 com `RunMode::Service` (o modo de desenvolvimento é ignorado; já testado na Tarefa 7). O **ajudante** é o mesmo executável (`remdesk helper`), lançado pelo serviço dentro da sessão que está na tela, e fica com a captura, o compressor e a injeção (Tarefas 9 e 10).
+- [ ] Os dois conversam por um canal local que só a conta do sistema abre (as mensagens são as de `proto.rs`, mais os quadros). **Teste automático** do enquadramento das mensagens nesse canal, na lógica pura.
+- [ ] Mudança de sessão (login, saída da conta) e ajudante que morre: o serviço lança outro; a conexão com a página **não cai** (aceite 16). Só a sessão física é atendida.
+- [ ] Conferir a árvore de licenças depois do `cargo add windows-service`.
+
+### Task 15: Troca de ambiente (login, UAC, bloqueio)
+
+**Files:** Create `crates/remdesk-host/src/desktop.rs`.
+
+- [ ] O ajudante percebe a troca do ambiente à vista, passa a capturar e a injetar nele e avisa a página (`Screen { kind, position_only }`); imagem de volta em até 3 s. Se o G7 mostrou que o texto não entra nas telas seguras, `position_only` vai `true` nelas e a página avisa que ali vale o layout do teclado do desktop.
+
+### Task 16: Ctrl+Alt+Del e "Bloquear"
+
+**Files:** Create `crates/remdesk-host/src/sas.rs`.
+
+- [ ] Antes de escrever: conferir na documentação da Microsoft a regra da função `SendSAS` e da política `SoftwareSASGeneration` (seção 8.2 diz que isso não foi confirmado na página oficial).
+- [ ] **[AUTORIZAÇÃO]** para ligar a política (só para serviços), **se o dono quiser o botão**. Sem ela, `ctrl_alt_del` vai `false` e o botão não aparece. "Bloquear" bloqueia a sessão a partir do ajudante.
+
+### Task 17: Instalar e desinstalar
+
+**Files:** Create `crates/remdesk-host/src/install.rs`.
+
+- [ ] `remdesk install` e `remdesk uninstall`, rodados como administrador. Instalar: copia o programa para `C:\Program Files\RemDesk\`; cria `C:\ProgramData\RemDesk\` legível só pelo sistema e por administradores (resumo da senha, chave do certificado, registro); grava o login do dono lido do Tailscale, **mostrando-o para o dono confirmar**; cria o serviço com início automático e reinício se cair (caminho entre aspas); cria a regra de firewall (porta 443, interface do Tailscale, este programa). Desinstalar desfaz tudo isso. A senha do serviço é definida pelo dono com `remdesk set-password`, elevado.
+- [ ] **[AUTORIZAÇÃO]** Texto a pedir: "Instalar agora o serviço do RemDesk neste desktop (inicia com o Windows, conta do sistema, regra de firewall na interface do Tailscale)?" Remover antes a regra da Tarefa 13.
+- [ ] **Conferir o aceite 19:** depois de `uninstall`, `sc.exe query RemDesk` não acha o serviço, as duas pastas não existem e `Get-NetFirewallRule` não lista a regra.
+
+### Task 18: Aceite da etapa 2, revisão e entrega
+
+- [ ] **Step 1:** testes e `clippy`. Apagar `prototipos/fase2/` e o `exclude` do `Cargo.toml`.
+- [ ] **Step 2: Uma revisão independente do ramo inteiro** contra o design (a única da fase 2; regra do dono), com atenção à seção 10: o serviço não pode virar caminho para outra conta do Windows. Correções aplicadas aqui, com teste, sem nova rodada.
+- [ ] **Step 3: Passar o bastão no `AGENTS.md` e entregar ao dono o roteiro** dos aceites 13 a 18 (todos reiniciam, travam ou saem da conta). O aceite 18 são três dias: anotar o início e o que ler no fim (registro do programa e histórico de serviços do Windows).
+- [ ] **Step 4: Perguntar ao dono como juntar o ramo ao `main`** (habilidade `superpowers:finishing-a-development-branch` no Claude Code).
+
+---
+
+## Etapa 3 — o S22
+
+**Não começa antes de 2026-12-17, 13:35, nem antes de o aceite 6 da fase 1 ser lido e julgado** (procedimento em "Próximos passos" do `AGENTS.md`). Pode correr em paralelo com as etapas 1 e 2, em sessão própria.
+
+### Task 19: O ataque funciona hoje?
+
+- [ ] É a prova do G4 apontada para o S22 (seção 8.7), com o notebook no Wi-Fi de casa e o Tailscale desligado, e com as mesmas **[AUTORIZAÇÕES]** e os mesmos comandos de desfazer: (a) rota para `100.69.211.78` passando por `192.168.31.245` e `curl.exe -m 5 http://100.69.211.78:8765/api/status`; (b) o mesmo com o endereço do S25 como origem; em cada uma, também o pedido de ligar com `X-RemDesk: 1`. Controle: pelo IP do Wi-Fi a resposta continua `403` (o pacote chega). Ler o registro do agente pelo `adb`. Só manda conexões; não reinstala nem reinicia nada.
+- [ ] **Registrar o resultado.** Ele decide a Tarefa 20.
+
+### Task 20: Correção do filtro de acesso
+
+**Files:** Modify `crates/remdesk-agent/src/access.rs`, `src/http.rs`, `android/…/AgentService.kt` (e o que a técnica pedir).
+
+- [ ] **Se o ataque funcionou:** escolher a técnica com o resultado na mão (o que conta é por qual rede a conexão entrou; seção 8.7) e **mostrar a escolha ao dono antes de construir**. Teste primeiro: a regra nova, em função pura, recusa a conexão que entrou pelo Wi-Fi mesmo com origem na faixa do Tailscale.
+- [ ] **Se não funcionou:** a correção se resume a uma defesa a mais e ao registro da prova; o dono decide se quer a defesa.
+- [ ] Nos dois casos: S22 sem Tailscale não atende ninguém, e a notificação e a tela dizem isso (teste Kotlin do texto).
+
+### Task 21: Campo "endereço de controle" e link "Conectar"
+
+**Files:** Modify `crates/remdesk-agent/src/config.rs`, `src/agent.rs`, `assets/index.html`; `android/…/ConfigStore.kt`, `MachineForm.kt`, `MainActivity.kt`, `res/layout/dialog_machine.xml`.
+
+- [ ] **Testes primeiro.** Rust: `MachineConfig` aceita `control_url` ausente (arquivos antigos continuam valendo) e só aceita endereço começando com `https://`; `/api/status` devolve o campo; a página contém `Conectar`. Kotlin: `MachineForm.isValidControlUrl` (vazio é válido; `http://` e texto solto, não), ida e volta no `ConfigStore`, e um `machines.json` antigo, sem o campo, continua lendo.
+- [ ] A página mostra o link só com o campo preenchido e a máquina "ligado". A sonda continua por ping.
+
+### Task 22: Reinstalar no S22 e aceite da etapa 3
+
+- [ ] **[AUTORIZAÇÃO]** para reinstalar o app no S22. Depois: o agente voltou sozinho, o vigia está armado, a lista de máquinas continua lá.
+- [ ] **Aceites 20 e 21** (dono, guiado): o link abre a página do desktop; pelo Tailscale abre e liga; pelo Wi-Fi de casa recusa; a prova da Tarefa 19 repetida não abre nem liga.
+- [ ] `cargo test --workspace` e `android\gradlew.bat -p android testDebugUnitTest`. Registrar no `AGENTS.md`.
