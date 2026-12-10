@@ -253,12 +253,12 @@ Regras dos programas de teste, que valem para todos os itens:
 
 O agente guia, o dono faz, o agente confere só lendo.
 
-- [ ] **G2.1: Certificados HTTPS.** Antes, conferir na documentação atual do Tailscale ("Enabling HTTPS") onde fica a chave. Em 2026-12-10 o caminho conhecido é: painel de administração (`login.tailscale.com/admin`), página **DNS**, seção **HTTPS Certificates**, botão **Enable HTTPS**. Lembrar o dono do que ele já aceitou: o nome `desktop-air.tail7bce2d.ts.net` entra em uma lista pública de certificados. **Conferência (só leitura):**
+- [x] **G2.1: Certificados HTTPS.** Antes, conferir na documentação atual do Tailscale ("Enabling HTTPS") onde fica a chave. Em 2026-12-10 o caminho conhecido é: painel de administração (`login.tailscale.com/admin`), página **DNS**, seção **HTTPS Certificates**, botão **Enable HTTPS**. Lembrar o dono do que ele já aceitou: o nome `desktop-air.tail7bce2d.ts.net` entra em uma lista pública de certificados. **Conferência (só leitura):**
   ```powershell
   (& "C:\Program Files\Tailscale\tailscale.exe" status --json | ConvertFrom-Json).CertDomains
   ```
   Esperado: aparece `desktop-air.tail7bce2d.ts.net`. Em 2026-12-10 a lista veio vazia.
-  **Em 2026-12-10 (G2):** documentação conferida (`tailscale.com/docs/how-to/set-up-https-certificates`): o caminho é o mesmo. Detalhe a mais: ligar o HTTPS não publica nada sozinho; o nome só entra na lista pública quando se pede o certificado da máquina (`tailscale cert`, G3). A lista continuava vazia; falta o dono ligar.
+  **Em 2026-12-10 (G2):** documentação conferida (`tailscale.com/docs/how-to/set-up-https-certificates`): o caminho é o mesmo. Detalhe a mais: ligar o HTTPS não publica nada sozinho; o nome só entra na lista pública quando se pede o certificado da máquina (`tailscale cert`, G3). **Feito em 2026-12-10:** o dono ligou pelo painel, no navegador do S25, fora de casa; a conferência deste desktop mostrou `desktop-air.tail7bce2d.ts.net` em `CertDomains`.
 - [x] **G2.2: Modo "executar sem supervisão".** O dono clica no ícone do Tailscale perto do relógio, **Preferences**, **Run unattended**, e confirma o aviso. Alternativa, se o menu não tiver a opção: o dono roda `tailscale set --unattended` (a opção existe na versão 1.106.4 instalada; lido na ajuda do comando). **Conferência (só leitura):**
   ```powershell
   & "C:\Program Files\Tailscale\tailscale.exe" debug prefs | Select-String "ForceDaemon"
