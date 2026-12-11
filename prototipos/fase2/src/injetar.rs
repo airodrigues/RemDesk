@@ -182,6 +182,13 @@ pub fn clicar_aqui() -> u32 {
     enviar(&[ev(MOUSEEVENTF_LEFTDOWN), ev(MOUSEEVENTF_LEFTUP)])
 }
 
+/// Aperta (`baixo`) ou solta o botão esquerdo onde o ponteiro está.
+pub fn botao_esquerdo(baixo: bool) -> u32 {
+    let f = if baixo { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP };
+    let e = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: f, time: 0, dwExtraInfo: 0 } } };
+    enviar(&[e])
+}
+
 /// Posição atual do ponteiro, se o Windows deixar ler.
 pub fn posicao_mouse() -> Option<(i32, i32)> {
     let mut p = POINT::default();

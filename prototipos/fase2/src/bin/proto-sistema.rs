@@ -14,7 +14,7 @@
 
 use remdesk_proto_fase2::ambiente::{ambiente_a_vista, iniciar_captura, no_ambiente_a_vista, Anotar, Controle};
 use remdesk_proto_fase2::captura::listar_monitores;
-use remdesk_proto_fase2::injetar::{self, clicar_aqui, digitar_posicao, digitar_texto, frase_por_posicao, mover_mouse, posicao_mouse, tocar, BACKSPACE, CTRL};
+use remdesk_proto_fase2::injetar::{self, botao_esquerdo, clicar_aqui, digitar_posicao, digitar_texto, frase_por_posicao, mover_mouse, posicao_mouse, tocar, BACKSPACE, CTRL};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
@@ -375,19 +375,29 @@ fn conferir_mouse(reg: &Reg, tela: Tela, etiqueta: &str) {
     }
 }
 
-fn janela_do_olho(v: &mut Vigia, rotulo: &str) -> bool {
-    v.reg.anotar(&format!("{rotulo}: APERTE E SEGURE o olho do campo de senha agora (10 s; 2 bipes agudos)"));
-    bip(2, 1320, 150);
-    v.intervalo(1000);
-    for i in 0..10 {
-        v.pedir_imagem(&format!("{rotulo}-{i}"));
-        if !v.esperar(1000) {
-            return false;
-        }
+fn janela_do_olho(v: &mut Vigia, tela: Tela, rotulo: &str) -> bool {
+    // O próprio ajudante aperta e segura o "olho" do campo (posição medida na imagem da
+    // tela bloqueada deste desktop em 2026-12-11: 55,1% da largura e 61,4% da altura).
+    let (x, y) = (tela.x + tela.w * 551 / 1000, tela.y + tela.h * 614 / 1000);
+    let reg = v.reg.clone();
+    let r = na_tela_segura(&reg, &format!("{rotulo}: apertar e segurar o olho em ({x}, {y})"), move || {
+        mover_mouse(x, y);
+        std::thread::sleep(Duration::from_millis(200));
+        botao_esquerdo(true)
+    });
+    if let Some(a) = r {
+        reg.anotar(&format!("  botão apertado: {a} de 1 evento aceito"));
     }
-    v.intervalo(2000);
-    bip(1, 660, 300);
-    true
+    let ok = v.esperar(1200);
+    if ok {
+        v.pedir_imagem(rotulo);
+    }
+    let ok = ok && v.esperar(1500);
+    let r = na_tela_segura(&reg, &format!("{rotulo}: soltar o olho"), || botao_esquerdo(false));
+    if let Some(a) = r {
+        reg.anotar(&format!("  botão solto: {a} de 1 evento aceito"));
+    }
+    ok && v.esperar(500)
 }
 
 fn apagar_campo(v: &mut Vigia, rotulo: &str) -> bool {
@@ -456,7 +466,7 @@ fn roteiro_bloqueio(v: &mut Vigia, tela: Tela) -> (bool, bool) {
             return false;
         }
         v.pedir_imagem("texto");
-        if !janela_do_olho(v, "olho-texto") || !apagar_campo(v, "apagado-1") {
+        if !janela_do_olho(v, tela, "olho-texto") || !apagar_campo(v, "apagado-1") {
             return false;
         }
         // Frase como TECLAS, pela posição.
@@ -469,7 +479,7 @@ fn roteiro_bloqueio(v: &mut Vigia, tela: Tela) -> (bool, bool) {
             return false;
         }
         v.pedir_imagem("teclas");
-        janela_do_olho(v, "olho-teclas") && apagar_campo(v, "apagado-2")
+        janela_do_olho(v, tela, "olho-teclas") && apagar_campo(v, "apagado-2")
     })();
     v.parar();
     if ok {
@@ -495,18 +505,13 @@ fn roteiro_uac(v: &mut Vigia, tela: Tela) {
     }
     conferir_mouse(&reg, tela, "UAC");
     v.pedir_imagem("uac-mouse");
-    reg.anotar("PONHA O PONTEIRO EM CIMA DE \"NÃO\", sem clicar. O clique vem em 15 s (bipes nos últimos 5).");
-    bip(2, 1320, 150);
-    if !v.esperar(10_000) {
+    // O ajudante põe o ponteiro em cima de "Não" (posição medida na imagem da UAC deste
+    // desktop em 2026-12-11: 54,1% da largura e 60,8% da altura).
+    let (x, y) = (tela.x + tela.w * 541 / 1000, tela.y + tela.h * 608 / 1000);
+    na_tela_segura(&reg, &format!("ponteiro em cima de \"Não\" ({x}, {y})"), move || mover_mouse(x, y));
+    if !v.esperar(1500) {
         reg.anotar("a UAC fechou antes do clique");
         return;
-    }
-    for _ in 0..5 {
-        bip(1, 990, 100);
-        if !v.esperar(900) {
-            reg.anotar("a UAC fechou antes do clique");
-            return;
-        }
     }
     v.pedir_imagem("uac-antes-do-clique");
     if !v.esperar(600) {
