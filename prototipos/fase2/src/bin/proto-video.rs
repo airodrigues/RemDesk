@@ -6,6 +6,9 @@
 //!   proto-video --monitor <n> --servir 127.0.0.1:8770 [--alternar 4000,0,3000] [--saida <pasta>]
 //!       [--ignorar-caixa esquerda,topo,direita,base]  (diagnóstico: mudança só dentro da caixa não conta)
 //!                                                                 página de teste (R6); encerra em 15 min
+//!   proto-video --monitor <n> --servir-tailscale [--alternar ...] [--saida <pasta>]
+//!       o mesmo, em https://<nome no Tailscale>/ (porta 443, só no endereço do Tailscale),
+//!       só para o login do dono; mais a página /teclas (R9), que só registra as teclas.
 //!   proto-video --r8 --segundos 240 --saida <pasta> [--apagar-aos 20] [--acordar-aos 50] [--bipes 0:1,80:2]
 //!                                                                 monitores dormindo ou desligados (R8)
 //!
@@ -36,6 +39,7 @@ struct Args {
     servir: Option<std::net::SocketAddr>,
     alternar: (u64, u64, u64),
     ignorar_caixa: Option<(i32, i32, i32, i32)>,
+    tailscale: bool,
     segundos_dado: bool,
     r8: bool,
     apagar_aos: Option<u64>,
@@ -44,7 +48,7 @@ struct Args {
 }
 
 fn ler_args() -> Res<Args> {
-    let mut a = Args { listar: false, monitor: 0, segundos: 30, saida: None, fps: 60, kbps: 20_000, perfil: 100, janela: true, servir: None, alternar: (4000, 0, 3000), ignorar_caixa: None, segundos_dado: false, r8: false, apagar_aos: None, acordar_aos: None, bipes: Vec::new() };
+    let mut a = Args { listar: false, monitor: 0, segundos: 30, saida: None, fps: 60, kbps: 20_000, perfil: 100, janela: true, servir: None, alternar: (4000, 0, 3000), ignorar_caixa: None, tailscale: false, segundos_dado: false, r8: false, apagar_aos: None, acordar_aos: None, bipes: Vec::new() };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut valor = |nome: &str| it.next().ok_or(format!("falta o valor de {nome}"));
@@ -65,6 +69,10 @@ fn ler_args() -> Res<Args> {
                 }
             }
             "--servir" => a.servir = Some(valor("--servir")?.parse()?),
+            "--servir-tailscale" => {
+                a.tailscale = true;
+                a.servir = Some("127.0.0.1:0".parse()?); // o endereço de verdade vem do Tailscale
+            }
             "--alternar" => {
                 let v = valor("--alternar")?;
                 let n: Vec<&str> = v.split(',').collect();
@@ -123,7 +131,7 @@ fn rodar() -> Res<()> {
         let m = monitores.get(args.monitor).ok_or("monitor não existe; use --listar")?;
         // Encerra sozinho em 15 minutos, no máximo.
         let segundos = if args.segundos_dado { args.segundos.min(900) } else { 900 };
-        let op = remdesk_proto_fase2::servir::Opcoes { endereco, segundos, fps: args.fps, kbps: args.kbps, perfil: args.perfil, janela: args.janela.then_some(args.alternar), saida: args.saida.clone(), ignorar_caixa: args.ignorar_caixa };
+        let op = remdesk_proto_fase2::servir::Opcoes { endereco, segundos, fps: args.fps, kbps: args.kbps, perfil: args.perfil, janela: args.janela.then_some(args.alternar), saida: args.saida.clone(), ignorar_caixa: args.ignorar_caixa, tailscale: args.tailscale };
         return remdesk_proto_fase2::servir::servir(op, m);
     }
     medir(&args, &monitores)

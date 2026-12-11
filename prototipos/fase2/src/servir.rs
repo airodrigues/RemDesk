@@ -37,6 +37,8 @@ pub struct Opcoes {
     /// Só para diagnóstico: um quadro cujas regiões alteradas ficam todas dentro desta caixa
     /// (esquerda, topo, direita, base) não conta como mudança da tela.
     pub ignorar_caixa: Option<(i32, i32, i32, i32)>,
+    /// Modo do item G5: HTTPS no endereço do Tailscale, porta 443, só para o login do dono.
+    pub tailscale: bool,
 }
 
 /// O que as conexões compartilham com a thread de vídeo.
@@ -47,6 +49,8 @@ struct Estado {
     /// Alguém acabou de conectar (ou pediu): mandar um quadro completo.
     pedir_completo: AtomicBool,
     registro: Mutex<Option<std::fs::File>>,
+    /// "http" (127.0.0.1) ou "https" (Tailscale).
+    esquema: &'static str,
     origem: String,
 }
 
@@ -61,6 +65,7 @@ impl Estado {
 }
 
 const PAGINA: &str = include_str!("../assets/video.html");
+const TECLAS: &str = include_str!("../assets/teclas.html");
 
 fn sha256_hex(dados: &[u8]) -> String {
     let mut h = [0u8; 32];
@@ -89,8 +94,9 @@ fn png_rgb(rgba: &[u8], largura: u32, altura: u32) -> Res<Vec<u8>> {
 }
 
 pub fn servir(op: Opcoes, monitor: &Monitor) -> Res<()> {
-    if !op.endereco.ip().is_loopback() {
-        return Err("este modo só serve em 127.0.0.1".into());
+    let ts = if op.tailscale { Some(crate::tailscale::preparar()?) } else { None };
+    if ts.is_none() && !op.endereco.ip().is_loopback() {
+        return Err("este modo só serve em 127.0.0.1 (ou use --servir-tailscale)".into());
     }
     let registro = match &op.saida {
         Some(p) => {
@@ -100,7 +106,11 @@ pub fn servir(op: Opcoes, monitor: &Monitor) -> Res<()> {
         None => None,
     };
     let (mensagens, _) = broadcast::channel(64);
-    let estado = Arc::new(Estado { mensagens, config: Mutex::new(None), pedir_completo: AtomicBool::new(false), registro: Mutex::new(registro), origem: format!("http://{}", op.endereco) });
+    let (esquema, origem) = match &ts {
+        Some(p) => ("https", format!("https://{}", p.nome)),
+        None => ("http", format!("http://{}", op.endereco)),
+    };
+    let estado = Arc::new(Estado { mensagens, config: Mutex::new(None), pedir_completo: AtomicBool::new(false), registro: Mutex::new(registro), esquema, origem });
 
     // Encerra sozinho, aconteça o que acontecer.
     let limite = op.segundos;
@@ -111,12 +121,21 @@ pub fn servir(op: Opcoes, monitor: &Monitor) -> Res<()> {
     });
 
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let app = axum::Router::new().route("/", get(pagina)).route("/ws", get(ws)).route("/teclas", get(pagina_teclas)).route("/teclas/ws", get(ws_teclas)).with_state(estado.clone());
+    if let Some(p) = &ts {
+        let e2 = estado.clone();
+        let reg: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |l: &str| e2.registrar(l));
+        let ouvinte = rt.block_on(crate::tailscale::Ouvinte::novo(p, reg))?;
+        estado.registrar(&format!("servindo em https://{}/ (só em {}:443) por até {} s; só para ver; sem senha; só o login {}", p.nome, p.ip, op.segundos, p.dono));
+        rt.spawn(async move {
+            let _ = axum::serve(ouvinte, app).await;
+        });
+        return video(&op, monitor, &estado);
+    }
     let ouvinte = rt.block_on(tokio::net::TcpListener::bind(op.endereco))?;
     estado.registrar(&format!("servindo em http://{} por até {} s (só para ver; sem senha; só neste computador)", op.endereco, op.segundos));
     {
-        let estado = estado.clone();
         rt.spawn(async move {
-            let app = axum::Router::new().route("/", get(pagina)).route("/ws", get(ws)).with_state(estado);
             // Sem juntar pacotes pequenos (TCP_NODELAY): com ele desligado, os quadros
             // pequenos de uma tela quase parada esperavam ~30 ms a mais (medido em 2026-12-10).
             use axum::serve::ListenerExt;
@@ -138,7 +157,34 @@ async fn pagina(State(estado): State<Arc<Estado>>, cab: HeaderMap) -> impl IntoR
 
 fn host_certo(estado: &Estado, cab: &HeaderMap) -> bool {
     let host = cab.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
-    format!("http://{host}") == estado.origem
+    format!("{}://{host}", estado.esquema) == estado.origem
+}
+
+async fn pagina_teclas(State(estado): State<Arc<Estado>>, cab: HeaderMap) -> impl IntoResponse {
+    if !host_certo(&estado, &cab) {
+        return (StatusCode::FORBIDDEN, "acesso negado").into_response();
+    }
+    ([(header::CACHE_CONTROL, "no-store"), (header::X_FRAME_OPTIONS, "DENY")], Html(TECLAS)).into_response()
+}
+
+/// Item G5.3 (R9): a página de teclas manda cada tecla que recebeu, só para ficar no registro.
+/// Nada daqui é injetado no desktop.
+async fn ws_teclas(State(estado): State<Arc<Estado>>, cab: HeaderMap, up: WebSocketUpgrade) -> impl IntoResponse {
+    let origem = cab.get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !host_certo(&estado, &cab) || origem != estado.origem {
+        return (StatusCode::FORBIDDEN, "acesso negado").into_response();
+    }
+    up.on_upgrade(move |mut s| async move {
+        estado.registrar("página de teclas conectou");
+        while let Some(Ok(m)) = s.recv().await {
+            if let Message::Text(t) = m {
+                let t = t.as_str();
+                estado.registrar(&format!("tecla: {}", &t[..t.len().min(600)]));
+            }
+        }
+        estado.registrar("página de teclas desconectou");
+    })
+    .into_response()
 }
 
 async fn ws(State(estado): State<Arc<Estado>>, cab: HeaderMap, up: WebSocketUpgrade) -> impl IntoResponse {
@@ -234,6 +280,8 @@ fn video(op: &Opcoes, m: &Monitor, estado: &Estado) -> Res<()> {
     let (mut com_regiao, mut sem_regiao) = (0u64, 0u64);
     let mut t_contagem = relogio::agora_us();
     let mut isolados = 0u32;
+    // Diagnóstico: em que retângulo a tela mudou (contagem por caixa, a cada 5 s).
+    let mut caixas: std::collections::HashMap<(i32, i32, i32, i32), u32> = std::collections::HashMap::new();
     // (carimbo do quadro recém-entregue ao compressor, prazo para esperar a saída dele)
     let mut esperar_saida: Option<(i64, i64)> = None;
 
@@ -258,6 +306,9 @@ fn video(op: &Opcoes, m: &Monitor, estado: &Estado) -> Res<()> {
             }
             Ok(Passo::Quadro(info)) => {
                 com_regiao += 1;
+                if let Some((l, t, d, b, _)) = info.caixa {
+                    *caixas.entry((l, t, d, b)).or_insert(0) += 1;
+                }
                 // Diagnóstico: quadro isolado (a tela estava quieta há mais de 60 ms): onde mudou?
                 if info.t_captura_us - t_ultima_mudanca > 60_000 && isolados < 60 {
                     isolados += 1;
@@ -372,6 +423,10 @@ fn video(op: &Opcoes, m: &Monitor, estado: &Estado) -> Res<()> {
         if relogio::agora_us() - t_contagem >= 5_000_000 {
             t_contagem = relogio::agora_us();
             estado.registrar(&format!("captura: {com_regiao} quadros contados como mudança da tela, {sem_regiao} não contados (sem região alterada ou só dentro da caixa ignorada)"));
+            let mut v: Vec<_> = caixas.drain().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1));
+            v.truncate(6);
+            estado.registrar(&format!("  onde mudou nos últimos 5 s (esquerda, topo, direita, base: quadros): {v:?}"));
         }
         if comp.falhou() {
             if let Some(j) = janela {

@@ -12,6 +12,7 @@ pub mod janela;
 pub mod r8;
 pub mod relogio;
 pub mod servir;
+pub mod tailscale;
 
 /// Erro genérico dos protótipos: uma mensagem basta.
 pub type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;

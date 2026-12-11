@@ -6,11 +6,15 @@
 <style>
   html, body { margin: 0; background: #111; color: #ddd; font: 13px/1.4 Consolas, monospace; }
   #painel { padding: 6px 10px; white-space: pre-wrap; background: #1b1b1b; border-bottom: 1px solid #333; }
-  #tela { display: block; width: 100%; height: auto; }
+  #tela { display: block; margin: 0 auto; }
+  #botoes { padding: 6px 10px; background: #1b1b1b; }
+  #botoes button { font: inherit; margin-right: 8px; padding: 4px 10px; }
+  #botoes button.ativo { background: #2a5; color: #fff; }
   .bom { color: #7d7; } .ruim { color: #f77; }
 </style>
 </head>
 <body>
+<div id="botoes"><button id="bAjustar" class="ativo">Ajustado à janela</button><button id="bReal">Tamanho real</button><button id="b125">Ampliar 125%</button><button id="b150">Ampliar 150%</button><button id="bCheia">Tela cheia</button><button id="bPainel">Esconder textos</button></div>
 <div id="painel">Protótipo de teste do RemDesk (só mostra a tela). Conectando…</div>
 <canvas id="tela"></canvas>
 <script>
@@ -58,12 +62,47 @@ function pintar() {
     if (r.mad !== null) t += `; diferença média do vídeo para a imagem exata: ${r.mad.toFixed(2)} (de 0 a 255)`;
     t += `\nrefinamentos: ${E.refinos.length}, com pixels iguais: ${E.refinos.filter((x) => x.igual).length}\n`;
   }
+  if (c) {
+    const dpr = window.devicePixelRatio;
+    t += `modo: ${modo === "real" ? (fator === 1 ? "tamanho real" : "ampliado " + Math.round(fator * 100) + "%") : "ajustado à janela"}; escala do Windows no notebook: ${Math.round(dpr * 100)}%; cada ponto do desktop ocupa ${(escalaFisica() * 100).toFixed(0)}% de um ponto da tela do notebook (100% = nítido ao máximo)\n`;
+  }
   painel.textContent = t;
 }
+
+// Modos de exibição (item G5): "ajustado" cabe na janela; "real" põe um ponto do desktop
+// em um ponto físico da tela do notebook (descontando a escala do Windows dele).
+let modo = "ajustar", fator = 1;
+function escalaFisica() {
+  if (!E.config) return 1;
+  return (parseFloat(tela.style.width) || E.config.largura) * window.devicePixelRatio / E.config.largura;
+}
+function aplicarModo() {
+  const c = E.config; if (!c) return;
+  const dpr = window.devicePixelRatio;
+  if (modo === "real") {
+    tela.style.width = (c.largura * fator / dpr) + "px"; tela.style.height = (c.altura * fator / dpr) + "px";
+  } else {
+    const topo = document.getElementById("botoes").offsetHeight + (painel.style.display === "none" ? 0 : painel.offsetHeight);
+    const k = Math.min(window.innerWidth / c.largura, (window.innerHeight - topo) / c.altura);
+    tela.style.width = (c.largura * k) + "px"; tela.style.height = (c.altura * k) + "px";
+  }
+  document.getElementById("bAjustar").classList.toggle("ativo", modo !== "real");
+  document.getElementById("bReal").classList.toggle("ativo", modo === "real" && fator === 1);
+  document.getElementById("b125").classList.toggle("ativo", modo === "real" && fator === 1.25);
+  document.getElementById("b150").classList.toggle("ativo", modo === "real" && fator === 1.5);
+}
+document.getElementById("bAjustar").onclick = () => { modo = "ajustar"; aplicarModo(); pintar(); };
+document.getElementById("bReal").onclick = () => { modo = "real"; fator = 1; aplicarModo(); pintar(); };
+document.getElementById("b125").onclick = () => { modo = "real"; fator = 1.25; aplicarModo(); pintar(); };
+document.getElementById("b150").onclick = () => { modo = "real"; fator = 1.5; aplicarModo(); pintar(); };
+document.getElementById("bCheia").onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); };
+document.getElementById("bPainel").onclick = (ev) => { const v = painel.style.display === "none"; painel.style.display = v ? "" : "none"; ev.target.textContent = v ? "Esconder textos" : "Mostrar textos"; aplicarModo(); };
+window.addEventListener("resize", () => { aplicarModo(); });
 
 async function configurar(c) {
   E.config = c;
   tela.width = c.largura; tela.height = c.altura;
+  aplicarModo();
   apoio = new OffscreenCanvas(c.largura, c.altura);
   actx = apoio.getContext("2d", { alpha: false, willReadFrequently: true, colorSpace: "srgb" });
   if (!("VideoDecoder" in window)) { E.erro = "este navegador não tem WebCodecs (VideoDecoder)"; pintar(); return; }
@@ -162,7 +201,7 @@ async function refinamento(buf) {
   pintar();
 }
 
-const ws = new WebSocket(`ws://${location.host}/ws`);
+const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
 ws.binaryType = "arraybuffer";
 let fila = Promise.resolve();
 ws.onmessage = (ev) => {
