@@ -380,9 +380,20 @@ Com o `proto-rede` no ar e o notebook **no Wi-Fi de casa, com o Tailscale deslig
 
 ### G6 — Texto nos programas que o dono usa (R10)
 
-- [ ] **G6.1: `proto-teclas --espera 5`.** Programa comum, sem poderes a mais: espera 5 s e injeta, como texto, a frase `ação, é, ã, ç, à — teste 123` na janela em foco. O dono põe o foco, a cada rodada, no Bloco de Notas, no Claude, no terminal e no campo de endereço do navegador, e diz o que apareceu. Uma segunda rodada, `--com-shift`, injeta `Teste` como texto **com a tecla Shift mantida apertada** (pelo código de varredura): é assim que o produto vai entregar as maiúsculas, porque o Shift do notebook chega como tecla e a letra chega como texto. **Passa** em cada programa em que as duas frases chegam iguais. **Se falhar em algum:** aquele programa recebe as teclas pela posição (modo `PositionOnly` da Tarefa 5), com aviso na página sobre layouts diferentes.
+- [x] **G6.1: `proto-teclas --espera 5`.** Programa comum, sem poderes a mais: espera 5 s e injeta, como texto, a frase `ação, é, ã, ç, à — teste 123` na janela em foco. O dono põe o foco, a cada rodada, no Bloco de Notas, no Claude, no terminal e no campo de endereço do navegador, e diz o que apareceu. Uma segunda rodada, `--com-shift`, injeta `Teste` como texto **com a tecla Shift mantida apertada** (pelo código de varredura): é assim que o produto vai entregar as maiúsculas, porque o Shift do notebook chega como tecla e a letra chega como texto. **Passa** em cada programa em que as duas frases chegam iguais. **Se falhar em algum:** aquele programa recebe as teclas pela posição (modo `PositionOnly` da Tarefa 5), com aviso na página sobre layouts diferentes.
     **Escrito em 2026-12-11, não rodado com o dono.** `prototipos/fase2/src/bin/proto-teclas.rs` e o módulo `src/injetar.rs` (com 3 testes). Conta regressiva com bipes, registra a janela em foco (título, classe e programa), digita um caractere por vez (`KEYEVENTF_UNICODE`) e mostra quantos eventos o Windows aceitou. No `--com-shift` o Shift é apertado pelo código de varredura e solto por um guarda, mesmo em erro. Um modo `--ensaio` abre uma janela própria, só digita se ela estiver em foco (confere antes de cada caractere) e compara o que chegou; rodado pelo agente em 2026-12-11 sem ninguém ao lado, **abortou sem digitar nada**, porque o foco estava em outro programa (é o comportamento certo). **Cuidado de quem rodar:** um programa comum não digita em janela aberta "como administrador"; usar o terminal e os demais programas abertos do jeito normal e anotar qual terminal foi.
-- [ ] **G6.2: Registrar e commitar.**
+    **Rodado com o dono em 2026-12-11, de manhã: passou nos quatro programas** (a contagem foi de 10 a 30 s, a pedido do dono, em vez de 5). O texto que apareceu foi conferido pelo dono, que o colou no chat ou mandou a imagem da tela:
+
+    | Programa (janela em foco, lida pelo programa) | Eventos aceitos | Apareceu |
+    |---|---|---|
+    | Bloco de Notas (`Notepad.exe`, aplicativo da loja) | 56 de 56 | `ação, é, ã, ç, à — teste 123`, igual |
+    | Claude (`claude.exe`, classe `Chrome_WidgetWin_1`), caixa de mensagem | 56 de 56 | igual |
+    | Windows Terminal com Windows PowerShell, aberto do jeito normal | 56 de 56 | igual, na linha de comando |
+    | Chrome, barra de endereço de uma aba nova | 56 de 56 | igual (o Chrome sugeriu a pesquisa; ninguém apertou Enter) |
+    | Bloco de Notas, `--com-shift` | 1 Shift + 10 de 10 | `Teste`, igual (o Shift apertado não virou `TESTE` nem mudou o `e`) |
+
+    Uma rodada do Chrome não valeu e foi repetida: no fim da contagem o foco estava na barra de tarefas (`Shell_TrayWnd`), porque o dono ainda clicava no ícone. Não testado: programa aberto como administrador (o plano já prevê que não funciona sem o serviço), o Edge e outros editores. **R10 passou:** texto Unicode chega certo nos programas que o dono usa, e a regra "Shift como tecla, letra como texto" funciona; o modo `PositionOnly` não é preciso para nenhum deles.
+- [x] **G6.2: Registrar e commitar.**
 
 ### G7 — Conta do sistema dentro da sessão (R1 e R2)
 
