@@ -230,8 +230,13 @@ function faixa(texto, tipo, botao) {
 }
 function luz(estado) { $("luz").className = "luz " + estado; }
 
+// O código da sessão fica também na memória desta aba: se o navegador recarregar a aba
+// (o Chrome do celular faz isso em segundo plano), ela volta sem pedir a senha. Aba nova,
+// outro aparelho, mais de 5 minutos fora ou o programa reiniciado pedem a senha.
+const GUARDA = "remdesk.codigo";
 function iniciar(token) {
   codigo = token;
+  sessionStorage.setItem(GUARDA, token);
   assumida = false;
   caiuEm = 0;
   mostraTrabalho(true);
@@ -240,6 +245,7 @@ function iniciar(token) {
 }
 function voltarParaSenha(texto) {
   codigo = null;
+  sessionStorage.removeItem(GUARDA);
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   if (document.fullscreenElement) document.exitFullscreen();
   mostraTrabalho(false);
@@ -263,6 +269,7 @@ function abrir() {
     ws = null;
     if (!codigo) return;
     if (assumida) {
+      sessionStorage.removeItem(GUARDA);
       luz("");
       faixa("Outro aparelho assumiu a conexão.", "erro", { texto: "Conectar de novo", acao: () => voltarParaSenha("") });
       $("tela").classList.add("sem-contato");
@@ -694,6 +701,7 @@ setInterval(() => {
 
 if (!("VideoDecoder" in window)) aviso("Este navegador não mostra o vídeo. Use o Chrome ou o Edge, por HTTPS.", true);
 hello();
+if (sessionStorage.getItem(GUARDA)) iniciar(sessionStorage.getItem(GUARDA));
 </script>
 </body>
 </html>
