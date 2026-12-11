@@ -1338,8 +1338,21 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 >   - Em cada parada da tela, compara o resumo SHA-256 dos pontos capturados com o do PNG decodificado.
 >   - Mostra os monitores com o espaço de cor de cada um.
 
-- [ ] Escrever o código de novo dentro do pacote (o protótipo é referência de leitura, não é copiado inteiro). O processo se declara ciente da escala de cada monitor (DPI), para as medidas serem em pixels físicos. `Lost` (o Windows trocou de modo ou de ambiente) refaz a captura e relê o `Layout`. Um quadro por entrada, sem quadro B; um quadro completo a pedido e ao conectar.
-- [ ] **Conferência à mão:** os dois monitores; mudar a resolução de um com o programa rodando; HDR, se algum monitor tiver (cores lavadas?); ponteiro de seta, mão, texto e escondido; vídeo protegido aparece preto (esperado).
+- [x] Escrever o código de novo dentro do pacote (o protótipo é referência de leitura, não é copiado inteiro). O processo se declara ciente da escala de cada monitor (DPI), para as medidas serem em pixels físicos. `Lost` (o Windows trocou de modo ou de ambiente) refaz a captura e relê o `Layout`. Um quadro por entrada, sem quadro B; um quadro completo a pedido e ao conectar.
+- [x] **Conferência à mão** (em parte; o que falta está anotado abaixo): os dois monitores; mudar a resolução de um com o programa rodando; HDR, se algum monitor tiver (cores lavadas?); ponteiro de seta, mão, texto e escondido; vídeo protegido aparece preto (esperado).
+  **Feito em 2026-12-11** (commits `27991df` e `6fd2f38`).
+  - **Código:** `h264.rs`, `pointer.rs`, `refine.rs`, `capture.rs`, `encode.rs` e o comando `remdesk diag-video`. 25 testes no pacote; clippy limpo. Biblioteca nova: `png` 0.18.1 (MIT ou Apache).
+  - **Medido com o `diag-video`** (só na memória, sem rede):
+    - **monitores:** o 1 (`\\.\DISPLAY1`) tem 2560x1440 em (0,0) e é o principal; o 2 (`\\.\DISPLAY2`) tem 1920x1200 em **(−1920, −164)**; **os dois em SDR**;
+    - **compressor:** "NVIDIA H.264 Encoder MFT", mediana de 5,7 ms (monitor 1) e 4,2 ms (monitor 2), nenhuma falha; codec `avc1.640033` (1) e `avc1.640032` (2);
+    - **a taxa muda com o compressor rodando:** o quadro completo foi de 94 KB a 8000 kbit/s para 19 KB a 2000 kbit/s (lido de volta: 2000);
+    - **imagem exata:** voltou idêntica depois do PNG (53 ms em 1920x1200). A tela nunca parou durante os testes (indicador do Claude no monitor 1; algo se mexe no monitor 2), então ela foi forçada no fim.
+  - **Ponteiro, com o dono mexendo o mouse por 20 s:** 3667 posições, a ponta sempre dentro do monitor (de (1,0) a (2559,1439), nunca negativa), 31 trocas de desenho. **Todos os desenhos deste desktop chegam como coloridos de 41x39**, inclusive a mão e o cursor de texto; provavelmente o ponteiro do Windows está aumentado ou colorido. Os tipos monocromático e mascarado só têm os testes.
+  - **Ficou sem conferir:**
+    - mudar a resolução com o programa rodando (caminho `Lost`; precisa do dono);
+    - vídeo protegido aparecendo preto;
+    - HDR (nenhum monitor tem).
+
 
 ### Task 10: Injeção e energia (esboço; depende de R10)
 

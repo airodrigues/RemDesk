@@ -80,6 +80,8 @@ pub enum ServerMsg {
         kind: ScreenKind,
         position_only: bool,
     },
+    /// Onde está a **ponta** do ponteiro, em pixels do monitor mostrado (de 0 a largura−1 e
+    /// de 0 a altura−1). Medido no desktop em 2026-12-11: nunca fica negativa.
     Cursor {
         x: u16,
         y: u16,
