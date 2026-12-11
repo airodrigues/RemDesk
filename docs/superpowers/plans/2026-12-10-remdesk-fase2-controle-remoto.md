@@ -506,7 +506,7 @@ Só depois de G2, G3 e G7 terem passado. **Este teste desliga o desktop: a sess�
     11. **Instalar (Tarefa 17):** pelo `New-Service`, com o caminho entre aspas (a pasta tem espaço). Antes de remover, conferir que o serviço está parado e que não sobrou processo.
     12. **O que continua sem prova:** texto com acento num campo de senha (o PIN do dono só tem números); programas abertos como administrador (só com o serviço, na etapa 2); o Edge; o monitor 2 no notebook (opcional); monitores desligados no botão; o R11, de fora de casa (Tarefa 13).
 
-- [ ] **G9.4: O dono confirma o começo da etapa 1.**
+- [x] **G9.4: O dono confirma o começo da etapa 1.** Confirmado em 2026-12-11 ("Confirmo"), junto com o ajuste 6 do G9.3: o produto não cria regra de firewall própria. **O Portão 0 está fechado.**
 
 ---
 
