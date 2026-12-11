@@ -6,6 +6,7 @@ pub mod identity;
 pub mod keys;
 pub mod limiter;
 pub mod origin;
+pub mod pacing;
 pub mod password;
 pub mod pressed;
 pub mod session;

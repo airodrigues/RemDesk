@@ -1033,7 +1033,7 @@ Em `PositionOnly`, só a regra 3. `Pressed::key`: `Text` com `altgr` solta antes
 
 Regras (números do plano; a seção 16 do design deixa o ajuste a critério de quem constrói): o quadro levou mais que um intervalo de quadro para escoar → taxa × 0,7 (piso `MIN_KBPS`) e zera a contagem; levou até meio intervalo → conta um bom; 30 bons seguidos → taxa × 1,1 (teto `MAX_KBPS`) e zera. `IdleTracker::tick`: 300 ms sem quadro novo e refinamento ainda não enviado → `SendRefine` (uma vez por parada); senão, 1 s desde o último quadro ou sinal → `Heartbeat`; senão `Nothing`.
 
-- [ ] **Step 1: Escrever os testes que falham:**
+- [x] **Step 1: Escrever os testes que falham:**
 
   ```rust
   const MS: fn(u64) -> Duration = Duration::from_millis;
@@ -1078,10 +1078,10 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.**
-- [ ] **Step 3: Implementar** `pacing.rs`.
-- [ ] **Step 4: Rodar e ver passar.**
-- [ ] **Step 5: Commit:** `feat(fase2): nada de fila, ajuste de qualidade e tela parada`.
+- [x] **Step 2: Rodar e ver falhar.**
+- [x] **Step 3: Implementar** `pacing.rs`.
+- [x] **Step 4: Rodar e ver passar.** **Feito em 2026-12-11:** 43 testes no pacote (6 novos); nenhuma biblioteca nova; clippy e fmt limpos; `cargo test --workspace` com 90, 5, 13 e 43. Escolha do agente: o envio do refinamento também conta como "sinal" para o relógio do sinal de vida (o próximo vem 1 s depois dele).
+- [x] **Step 5: Commit:** `feat(fase2): nada de fila, ajuste de qualidade e tela parada`.
 
 ---
 
