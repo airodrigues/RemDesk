@@ -107,7 +107,9 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
     ) -> Result<Self, String> {
         let layout = src.layout();
         let id = layout.pick(None).map(|m| m.id).ok_or("nenhum monitor")?;
-        src.select(id).map_err(|e| e.to_string())?;
+        // se a captura não abrir agora (por exemplo, a conexão anterior ainda a segura),
+        // ela tenta de novo sozinha a cada volta
+        let _ = src.select(id);
         *lock(&view) = View {
             layout,
             monitor: id,
@@ -195,8 +197,14 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
                 self.restart_encoder();
                 let layout = self.src.layout();
                 let mut v = lock(&self.view);
-                if v.layout != layout {
+                // a mesma regra da captura: o monitor que sumiu dá lugar ao principal
+                let shown = layout
+                    .pick(Some(v.monitor))
+                    .map(|m| m.id)
+                    .unwrap_or(v.monitor);
+                if v.layout != layout || v.monitor != shown {
                     v.layout = layout;
+                    v.monitor = shown;
                     self.monitors_changed = true;
                 }
             }
@@ -295,6 +303,14 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
         Some(Batch { items })
     }
 
+    /// O lote saiu da thread de vídeo agora, depois da compressão: só o tempo daqui em
+    /// diante é da rede.
+    pub fn mark_handed(&mut self, at: Instant) {
+        if !self.gate.can_encode() {
+            self.gate.on_handed(at);
+        }
+    }
+
     /// Comprime um quadro; o primeiro de cada compressor vai precedido de `VideoConfig`.
     fn encode(&mut self, f: &Frame) -> Option<Vec<Out>> {
         if self.enc.is_none() {
@@ -360,6 +376,7 @@ pub fn run<S: ScreenSource, E: VideoEncoder>(
             std::thread::sleep(Duration::from_millis(50));
         }
         if let Some(b) = v.ready(Instant::now()) {
+            v.mark_handed(Instant::now());
             if out.blocking_send(b).is_err() {
                 return;
             }
@@ -470,6 +487,7 @@ pub mod fake {
         pub seq: u64,
         pub last: Option<Frame>,
         pub selected: Option<u32>,
+        pub fail_select: bool,
     }
 
     impl FakeSource {
@@ -490,6 +508,7 @@ pub mod fake {
                 seq: 0,
                 last: None,
                 selected: None,
+                fail_select: false,
             }
         }
         pub fn frame(&mut self, capture_us: u64) -> Captured {
@@ -511,6 +530,9 @@ pub mod fake {
             self.layout.clone()
         }
         fn select(&mut self, monitor: u32) -> Result<(), CaptureError> {
+            if self.fail_select {
+                return Err(CaptureError::NoMonitor(monitor));
+            }
             self.selected = Some(monitor);
             Ok(())
         }
@@ -784,6 +806,69 @@ mod tests {
         assert!(t.v.ready(ms(&t, 0)).is_some());
         t.v.control(Ctl::Drained { at: ms(&t, 50) }, ms(&t, 50));
         assert_eq!(*t.kbps.lock().unwrap(), [5_600]);
+    }
+
+    #[test]
+    fn o_tempo_de_compressao_nao_conta_como_rede_lenta() {
+        let mut t = setup();
+        push_frame(&mut t, 0);
+        assert!(t.v.ready(ms(&t, 0)).is_some());
+        // a compressão levou 30 ms; a rede, 1 ms
+        t.v.mark_handed(ms(&t, 30));
+        t.v.control(Ctl::Drained { at: ms(&t, 31) }, ms(&t, 31));
+        assert!(t.kbps.lock().unwrap().is_empty(), "a taxa não pode cair");
+    }
+
+    #[test]
+    fn monitor_que_some_passa_para_o_principal() {
+        let mut t = setup();
+        t.v.src
+            .layout
+            .monitors
+            .push(remdesk_host_core::geometry::Monitor {
+                id: 2,
+                x: -100,
+                y: 0,
+                w: 100,
+                h: 50,
+                primary: false,
+            });
+        t.v.src.script.push_back(Captured::Lost);
+        t.v.poll(Duration::ZERO, ms(&t, 0)).unwrap();
+        t.v.control(Ctl::Select(2), ms(&t, 1));
+        assert!(t.v.ready(ms(&t, 2)).is_some());
+        t.v.control(Ctl::Drained { at: ms(&t, 3) }, ms(&t, 3));
+        assert_eq!(lock(&t.v.view).monitor, 2);
+        // o monitor 2 some
+        t.v.src.layout.monitors.pop();
+        t.v.src.script.push_back(Captured::Lost);
+        t.v.poll(Duration::ZERO, ms(&t, 10)).unwrap();
+        assert_eq!(
+            lock(&t.v.view).monitor,
+            1,
+            "a posição do mouse segue o monitor mostrado"
+        );
+        let b = t.v.ready(ms(&t, 11)).expect("lote");
+        let Out::Text(m) = &b.items[0] else { panic!() };
+        assert!(
+            m.contains(r#""t":"monitors""#) && m.contains(r#""monitor":1"#),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn captura_que_ainda_nao_abriu_nao_impede_a_conexao() {
+        let mut src = FakeSource::new(false);
+        src.fail_select = true;
+        let n = || Arc::new(AtomicU64::new(0));
+        let v = Video::new(
+            src,
+            maker(10, n(), n(), Arc::default()),
+            Arc::new(Mutex::new(View::default())),
+            Arc::new(Stats::default()),
+            Instant::now(),
+        );
+        assert!(v.is_ok(), "a captura tenta de novo sozinha");
     }
 
     #[test]

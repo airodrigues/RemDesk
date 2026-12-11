@@ -1418,7 +1418,7 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
   - **Ao sair por qualquer caminho** (guarda com `Drop`: fim normal, queda, troca de aparelho): solta tudo o que a conexão apertou, para a thread de vídeo e devolve o pedido de tela acordada.
   - **Ao conectar:** pede tela acordada e acorda a tela (ponteiro 1 ponto, ida e volta).
 - **Limite conhecido, para a Tarefa 13 (R11):** "o envio saiu" quer dizer que o Windows aceitou os bytes, não que chegaram ao navegador.
-- **A página da Tarefa 8 passa a não depender do ping dela:** quem mantém a conexão viva é o Ping do WebSocket.
+- **A página (Tarefa 12) manda também o próprio ping a cada poucos segundos.** O Pong do WebSocket fica atrás do que já está na fila da rede: numa rede lenta, uma imagem exata grande atrasaria o Pong além dos 15 s e derrubaria uma conexão boa. O ping da página sobe pelo outro sentido, que não fica preso.
 
 - [x] Liga as peças: captura → `LatestSlot` → (se `SendGate::can_encode`) compressor → WebSocket; `RateController` ajusta a taxa; `IdleTracker` decide refinamento e sinal de vida; entrada da página → `parse_client` → `classify` → `Pressed` → injeção. `Blur`, queda da conexão e `TakenOver` chamam `release_all`. Troca de monitor: `select`, `VideoConfig` e quadro completo. Mudança de `Layout`: mensagem `Monitors`.
 - [x] **Teste automático** com `ScreenSource`, `VideoEncoder` e injetor falsos: conexão lenta (o lado que lê não lê) → o compressor não é chamado de novo e `skipped` cresce, sem memória crescendo; conexão cai com tecla apertada → o injetor falso recebe as solturas; segundo aparelho → o primeiro recebe `taken_over` e fecha.
@@ -1434,7 +1434,14 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
     - **a conexão continuou aberta por 24 s com a página calada** (o Ping do WebSocket a mantém; o limite é 15 s sem nada chegar);
     - cerca de 30 quadros por segundo e 37,6 MB em 34 s (perto dos 8.000 kbit/s iniciais);
     - o registro de acessos gravou `connect` e `disconnect`.
-  - **Não conferido:** a conexão que morre calada sendo fechada aos 15 s (está no código; um teste levaria 15 s); a imagem exata com a tela de verdade parada (os monitores não param enquanto o agente trabalha); o desenho da tela na página (Tarefa 12).
+  - **Correções depois da revisão (2026-12-11), cada uma com um teste que falhou antes:**
+    - o tempo de compressão contava como rede lenta; agora o portão marca a saída depois da compressão (`o_tempo_de_compressao_nao_conta_como_rede_lenta`);
+    - quando o monitor mostrado sumia, o mouse continuava apontando para ele; agora a conexão segue a mesma regra da captura e avisa `Monitors` (`monitor_que_some_passa_para_o_principal`);
+    - se a captura não abrisse na hora (a conexão anterior ainda a segurava), a conexão nova ficava sem vídeo para sempre; agora ela tenta de novo sozinha, e a troca de aparelho manda a conexão antiga largar a captura antes de qualquer espera (`captura_que_ainda_nao_abriu_nao_impede_a_conexao`);
+    - a conexão calada agora tem teste: com o limite encurtado, ela é fechada e solta o Ctrl (`conexao_calada_e_fechada_e_solta_o_que_apertou`).
+    46 testes no pacote; clippy limpo.
+  - **Troca de aparelho com a captura de verdade:** com a primeira conexão recebendo vídeo, um segundo login abriu outra. A primeira recebeu `taken_over` e fechou; a segunda recebeu `hello`, `video_config` e o primeiro quadro 127 ms depois de abrir.
+  - **Não conferido:** a imagem exata com a tela de verdade parada (os monitores não param enquanto o agente trabalha); o desenho da tela na página (Tarefa 12).
 
 
 ### Task 12: A página (esboço; depende de R6 e R9)

@@ -95,6 +95,8 @@ struct Inner {
     /// A conexão de trabalho que vale agora; as outras se fecham sozinhas.
     current: watch::Sender<Option<ConnId>>,
     desk: Arc<dyn crate::pipeline::Desk>,
+    /// Milissegundos sem nada chegar da página até fechar (`QUIET`; os testes encurtam).
+    quiet_ms: std::sync::atomic::AtomicU64,
     log_lock: Mutex<()>,
     /// Um login por vez: conferir o limite, a senha e anotar o erro é um passo só, senão
     /// tentativas simultâneas do mesmo aparelho passariam todas antes do primeiro erro contar.
@@ -130,9 +132,17 @@ impl AppState {
             sessions: Mutex::new(SessionManager::new()),
             current: watch::Sender::new(None),
             desk,
+            quiet_ms: std::sync::atomic::AtomicU64::new(QUIET.as_millis() as u64),
             log_lock: Mutex::new(()),
             login_turn: tokio::sync::Mutex::new(()),
         }))
+    }
+
+    #[cfg(test)]
+    pub fn set_quiet(&self, d: Duration) {
+        self.0
+            .quiet_ms
+            .store(d.as_millis() as u64, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -557,9 +567,12 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
         _awake: desk.awake(),
     };
     let view = session.view;
+    let quiet = Duration::from_millis(st.0.quiet_ms.load(Ordering::Relaxed));
     let mut current = st.0.current.subscribe();
     loop {
         if *current.borrow_and_update() != Some(conn) {
+            // larga a captura já, para a conexão nova conseguir abrir a dela
+            let _ = c.ctl.send(Ctl::Stop);
             let _ = small_tx.try_send(server_text(&ServerMsg::TakenOver));
             let _ = small_tx.try_send(Message::Close(None));
             let _ = tokio::time::timeout(Duration::from_secs(1), &mut writer).await;
@@ -572,7 +585,7 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
                 }
             }
             _ = &mut writer => break,
-            r = tokio::time::timeout(QUIET, stream.next()) => match r {
+            r = tokio::time::timeout(quiet, stream.next()) => match r {
                 Err(_) => break,
                 Ok(Some(Ok(Message::Text(t)))) => match parse_client(t.as_str()) {
                     Ok(m) => c.handle(m, &view, &small_tx),
@@ -1067,6 +1080,36 @@ mod tests {
             vec![ctrl(false), ctrl(true)],
             "apertou e soltou o Ctrl"
         );
+    }
+
+    #[tokio::test]
+    async fn conexao_calada_e_fechada_e_solta_o_que_apertou() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("calada", desk.clone()).await;
+        st.set_quiet(std::time::Duration::from_millis(800));
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        let key = r#"{"t":"key","code":"ControlLeft","key":"Control","down":true,"ctrl":true,"alt":false,"meta":false,"altgr":false}"#;
+        ws.send(Message::text(key)).await.unwrap();
+        // a página some sem fechar: não manda nada nem responde ao Ping (não lê)
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert!(
+            access_log(&st).contains(r#""ev":"disconnect""#),
+            "fechou a conexão calada"
+        );
+        let evs = desk.events.lock().unwrap().clone();
+        assert_eq!(
+            evs.last(),
+            Some(&Ev::Key {
+                code: 0x1D,
+                extended: false,
+                up: true
+            })
+        );
+        drop(ws);
     }
 
     #[tokio::test]

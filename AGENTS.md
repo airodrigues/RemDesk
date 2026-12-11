@@ -237,8 +237,10 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
       - **Testes sem mexer no desktop:** o programa usa um `Desk` (captura, compressor, injetor, energia); os testes usam um falso.
     - **Escolhas do agente:** os botões Ctrl+Alt+Del e Bloquear ainda não fazem nada (Tarefas 15 e 16); o tempo de saída da imagem exata não conta para a taxa.
     - **Limite conhecido, para a Tarefa 13:** "o envio saiu" quer dizer que o Windows aceitou os bytes, não que chegaram ao navegador.
-    - **Testes:** 42 no pacote; clippy limpo; suíte inteira verde. Biblioteca nova: `futures-util` (MIT ou Apache).
-    - **Conferido à mão no modo de desenvolvimento, com o desktop de verdade** (só contando mensagens, sem mouse nem teclado): mensagens na ordem certa; troca para o monitor 2 e pedido de quadro completo funcionando; a conexão ficou aberta 24 s com a página calada; cerca de 30 quadros por segundo a uns 8.800 kbit/s.
+    - **Revisão do agente, com correções e testes:** o tempo de compressão contava como rede lenta; o mouse não seguia quando o monitor mostrado sumia; e a conexão nova podia ficar sem vídeo se a antiga ainda segurasse a captura. Os três foram corrigidos, e a conexão calada ganhou teste.
+    - **Para a Tarefa 12:** a página manda também o próprio ping a cada poucos segundos, porque numa rede lenta o Pong do WebSocket fica atrás das imagens.
+    - **Testes:** 46 no pacote; clippy limpo; suíte inteira verde. Biblioteca nova: `futures-util` (MIT ou Apache).
+    - **Conferido à mão no modo de desenvolvimento, com o desktop de verdade** (só contando mensagens, sem mouse nem teclado): mensagens na ordem certa; troca para o monitor 2 e pedido de quadro completo funcionando; a conexão ficou aberta 24 s com a página calada; cerca de 30 quadros por segundo a uns 8.800 kbit/s. Com um segundo login, a primeira conexão recebeu `taken_over` e a segunda recebeu o primeiro quadro em 127 ms.
   - **Quedas da rede do desktop, investigadas em 2026-12-11 a pedido do dono (só leitura, nada mudado).** O dono notou a internet do PC caindo de tempos em tempos.
     - **Não é o RemDesk:** nenhum programa do projeto estava rodando, o serviço de teste já tinha sido removido, e nada do projeto mexe na placa de rede.
     - **É a rede com fio ("COSMOS") caindo e voltando em poucos segundos** (registro do Windows `NetworkProfile`: 1 a 9 quedas por dia de 1 a 10 de dezembro; **62 em 2026-12-11**, em rajadas às 09:15–11:42, 14:15–14:21, 15:26–15:30 e 17:01, fora as dos dois desligamentos do G8). O Wi-Fi do PC está desligado.
