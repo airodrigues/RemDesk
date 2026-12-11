@@ -5,6 +5,7 @@ pub mod identity;
 pub mod limiter;
 pub mod origin;
 pub mod password;
+pub mod session;
 
 /// Identificador estável de um aparelho no Tailscale (o `StableID` do whois).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]

@@ -747,7 +747,7 @@ Ordem de `admit`: origem `127.0.0.0/8` ou `::1` → com `dev_loopback`, `Ok(Devi
 
 O código da sessão (32 bytes aleatórios, em hexadecimal) é sorteado por quem chama (Tarefa 8) e fica só na memória da página: recarregar a página pede a senha de novo. `attach` compara o código em tempo constante (`subtle`).
 
-- [ ] **Step 1: Escrever os testes que falham** (`dev` e `S` como na Tarefa 1):
+- [x] **Step 1: Escrever os testes que falham** (`dev` e `S` como na Tarefa 1):
 
   ```rust
   fn ok(a: Attach) -> ConnId { match a { Attach::Ok { conn, .. } => conn, _ => panic!("recusado") } }
@@ -789,10 +789,10 @@ O código da sessão (32 bytes aleatórios, em hexadecimal) é sorteado por quem
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.**
-- [ ] **Step 3: Implementar** `session.rs`.
-- [ ] **Step 4: Rodar e ver passar.**
-- [ ] **Step 5: Commit:** `feat(fase2): sessao, reconexao e uma conexao por vez`.
+- [x] **Step 2: Rodar e ver falhar.**
+- [x] **Step 3: Implementar** `session.rs`.
+- [x] **Step 4: Rodar e ver passar.** **Feito em 2026-12-11:** 21 testes no pacote (5 novos); `subtle` 2.6.1 (BSD-3-Clause) entrou pelo `cargo add`; clippy e fmt limpos; `cargo test --workspace` com 90, 5, 13 e 21. Escolha do agente: uma sessão vencida é apagada na primeira tentativa recusada.
+- [x] **Step 5: Commit:** `feat(fase2): sessao, reconexao e uma conexao por vez`.
 
 ---
 
