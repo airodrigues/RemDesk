@@ -149,8 +149,15 @@ pub async fn accept_helpers(
     let mut sec = Security::new(&pipe_sddl(mode)?)?;
     let mut first = true;
     loop {
-        let server = create_pipe(&name, &mut sec, first)
-            .map_err(|e| format!("não consegui criar o canal com o ajudante: {e}"))?;
+        let server = match create_pipe(&name, &mut sec, first) {
+            Ok(s) => s,
+            Err(e) => {
+                // sem a ponta nenhum ajudante entra: tenta de novo, nunca desiste
+                crate::log(&format!("não consegui criar o canal com o ajudante: {e}"));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
         first = false;
         if let Err(e) = server.connect().await {
             crate::log(&format!("canal com o ajudante: {e}"));
@@ -206,6 +213,9 @@ pub async fn connect_to_service(
 
 // ---------- o vigia ----------
 
+/// Um ajudante que sai antes disto conta como "saiu logo depois de ligar".
+const CRASH_WINDOW: Duration = Duration::from_secs(10);
+
 pub trait Child: Send {
     fn pid(&self) -> u32;
     fn running(&mut self) -> bool;
@@ -226,7 +236,9 @@ pub fn supervise(
     expected: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
 ) {
-    let mut child: Option<(u32, Box<dyn Child>)> = None;
+    let mut child: Option<(u32, Box<dyn Child>, std::time::Instant)> = None;
+    let mut backoff = Duration::ZERO;
+    let mut not_before = std::time::Instant::now();
     let mut last_note = String::new();
     let mut note = |m: String| {
         if m != last_note {
@@ -236,17 +248,38 @@ pub fn supervise(
     };
     while !stop.load(Ordering::SeqCst) {
         let want = launcher.session();
-        let alive = match &mut child {
-            Some((s, c)) => Some(*s) == want && c.running(),
-            None => false,
+        let (alive, crashed_early) = match &mut child {
+            Some((s, c, at)) => {
+                let same = Some(*s) == want;
+                let running = c.running();
+                (
+                    same && running,
+                    same && !running && at.elapsed() < CRASH_WINDOW,
+                )
+            }
+            None => (false, false),
         };
         if !alive {
-            if let Some((_, mut c)) = child.take() {
+            if let Some((_, mut c, at)) = child.take() {
                 c.kill();
-                note("o ajudante parou ou a sessão mudou; ligando outro".into());
+                if crashed_early {
+                    // saiu logo depois de ligar: espera cada vez mais antes de tentar de novo
+                    backoff = (backoff * 2).clamp(Duration::from_secs(2), Duration::from_secs(30));
+                    not_before = std::time::Instant::now() + backoff;
+                    note(format!(
+                        "o ajudante saiu logo depois de ligar; tento de novo em {} s",
+                        backoff.as_secs()
+                    ));
+                } else {
+                    if at.elapsed() >= CRASH_WINDOW {
+                        backoff = Duration::ZERO;
+                    }
+                    note("o ajudante parou ou a sessão mudou; ligando outro".into());
+                }
             }
             match want {
                 None => note("nenhuma sessão na tela; esperando".into()),
+                Some(_) if std::time::Instant::now() < not_before => {}
                 Some(s) => match launcher.launch(s, &args) {
                     Ok(c) => {
                         expected.store(c.pid(), Ordering::SeqCst);
@@ -254,7 +287,7 @@ pub fn supervise(
                             "ajudante ligado na sessão {s} (processo {})",
                             c.pid()
                         ));
-                        child = Some((s, c));
+                        child = Some((s, c, std::time::Instant::now()));
                     }
                     Err(e) => {
                         note(format!("não consegui ligar o ajudante: {e}"));
@@ -265,7 +298,7 @@ pub fn supervise(
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    if let Some((_, mut c)) = child {
+    if let Some((_, mut c, _)) = child {
         c.kill();
     }
 }
@@ -570,6 +603,7 @@ mod tests {
         session: Arc<Mutex<Option<u32>>>,
         alive: Arc<Mutex<Vec<u32>>>,
         launched: Arc<Mutex<Vec<(u32, u32)>>>,
+        die_at_once: bool,
     }
 
     impl Launcher for FakeLauncher {
@@ -580,7 +614,9 @@ mod tests {
             let mut l = self.launched.lock().unwrap();
             let pid = 100 + l.len() as u32;
             l.push((session, pid));
-            self.alive.lock().unwrap().push(pid);
+            if !self.die_at_once {
+                self.alive.lock().unwrap().push(pid);
+            }
             Ok(Box::new(FakeChild {
                 pid,
                 alive: self.alive.clone(),
@@ -609,6 +645,7 @@ mod tests {
             session: session.clone(),
             alive: alive.clone(),
             launched: launched.clone(),
+            die_at_once: false,
         };
         let (e2, s2) = (expected.clone(), stop.clone());
         let t = std::thread::spawn(move || supervise(Box::new(l), vec![], e2, s2));
@@ -633,6 +670,26 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
         assert!(alive.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ajudante_que_morre_ao_ligar_nao_vira_um_laco() {
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let l = FakeLauncher {
+            session: Arc::new(Mutex::new(Some(1))),
+            alive: Arc::default(),
+            launched: launched.clone(),
+            die_at_once: true,
+        };
+        let s2 = stop.clone();
+        let t = std::thread::spawn(move || supervise(Box::new(l), vec![], Arc::default(), s2));
+        std::thread::sleep(Duration::from_millis(3500));
+        stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+        // sem a espera seriam umas 7 tentativas em 3,5 s; com ela, 1 agora, 1 em 2 s
+        let n = launched.lock().unwrap().len();
+        assert!((1..=3).contains(&n), "{n} tentativas");
     }
 
     #[tokio::test]

@@ -34,7 +34,7 @@ pub async fn serve_helper<IO: AsyncRead + AsyncWrite + Send + 'static>(
             return false;
         };
         match m {
-            ToHelper::Start { monitor } => {
+            ToHelper::Start { monitor, epoch } => {
                 if let Some(c) = ctl.take() {
                     let _ = c.send(Ctl::Stop);
                 }
@@ -43,7 +43,7 @@ pub async fn serve_helper<IO: AsyncRead + AsyncWrite + Send + 'static>(
                     let _ = s.ctl.send(Ctl::Select(monitor));
                 }
                 ctl = Some(s.ctl.clone());
-                tokio::spawn(forward(s.batches, s.stats, s.view, out.clone()));
+                tokio::spawn(forward(s.batches, s.stats, s.view, out.clone(), epoch));
             }
             ToHelper::Select(m) => send(&ctl, Ctl::Select(m)),
             ToHelper::Keyframe => send(&ctl, Ctl::Keyframe),
@@ -94,18 +94,21 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Leva os lotes da thread de vídeo ao serviço. A imagem exata vira PNG aqui, fora da thread
-/// de vídeo, e é descartada se uma imagem nova chegou enquanto o PNG era feito.
+/// de vídeo, e é descartada se uma imagem nova chegou enquanto o PNG era feito. Cada lote sai
+/// num pedaço só, marcado com a rodada (`epoch`): lotes de rodadas diferentes não se misturam.
 async fn forward(
     mut batches: mpsc::Receiver<Batch>,
     stats: Arc<Stats>,
     view: Arc<Mutex<View>>,
     out: mpsc::UnboundedSender<Vec<u8>>,
+    epoch: u32,
 ) {
     let mut sent_view: Option<View> = None;
     while let Some(b) = batches.recv().await {
+        let mut buf = Vec::new();
         let v = lock(&view).clone();
         if sent_view.as_ref() != Some(&v) {
-            let _ = out.send(FromHelper::View(encode_view(&v.layout, v.monitor)).encode());
+            buf.extend(FromHelper::View(encode_view(&v.layout, v.monitor)).encode());
             sent_view = Some(v);
         }
         for item in b.items {
@@ -127,11 +130,10 @@ async fn forward(
                     }
                 }
             };
-            if out.send(m.encode()).is_err() {
-                return;
-            }
+            buf.extend(m.encode());
         }
-        if out.send(FromHelper::BatchEnd.encode()).is_err() {
+        buf.extend(FromHelper::BatchEnd { epoch }.encode());
+        if out.send(buf).is_err() {
             return;
         }
     }

@@ -316,11 +316,60 @@ async fn serve(
             (Arc::new(ipc::RemoteDesk::new(hub)), Some(stop))
         }
     };
-    let r = serve_with(cfg, dev, dir, desk, shutdown).await;
+    let r = until_stopped(
+        |graceful| serve_with(cfg, dev, dir, desk, graceful),
+        shutdown,
+        STOP_GRACE,
+    )
+    .await;
     if let Some(s) = stop {
         s.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     r
+}
+
+/// Depois do pedido de parar, quanto tempo as conexões abertas têm para fechar.
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Roda `work` até ele acabar ou até `shutdown`. O pedido de parar vale em qualquer ponto
+/// (inclusive enquanto o programa espera o Tailscale ou o certificado): `work` recebe um aviso
+/// para fechar com calma e, se não fechar em `grace`, é abandonado.
+async fn until_stopped<F, W>(
+    work: W,
+    shutdown: Shutdown,
+    grace: std::time::Duration,
+) -> Result<(), String>
+where
+    W: FnOnce(Shutdown) -> F,
+    F: Future<Output = Result<(), String>>,
+{
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown.await;
+        let _ = tx.send(true);
+    });
+    let mut graceful_rx = rx.clone();
+    let graceful: Shutdown = Box::pin(async move {
+        let _ = graceful_rx.wait_for(|v| *v).await;
+    });
+    let mut fut = std::pin::pin!(work(graceful));
+    let mut stop_rx = rx;
+    tokio::select! {
+        r = &mut fut => r,
+        s = stop_rx.wait_for(|v| *v) => {
+            if s.is_err() {
+                // ninguém vai pedir para parar: segue até o trabalho acabar
+                return fut.await;
+            }
+            match tokio::time::timeout(grace, &mut fut).await {
+                Ok(r) => r,
+                Err(_) => {
+                    log("encerrando sem esperar as conexões abertas");
+                    Ok(())
+                }
+            }
+        }
+    }
 }
 
 async fn serve_with(
@@ -430,4 +479,44 @@ async fn serve_with(
         .with_graceful_shutdown(shutdown)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn stop_after(ms: u64) -> Shutdown {
+        Box::pin(async move { tokio::time::sleep(Duration::from_millis(ms)).await })
+    }
+
+    #[tokio::test]
+    async fn parar_vale_mesmo_esperando_o_tailscale() {
+        // um trabalho que nunca termina e ignora o aviso (como a espera pelo Tailscale)
+        let t = Instant::now();
+        let r = until_stopped(
+            |_graceful| async { std::future::pending::<Result<(), String>>().await },
+            stop_after(50),
+            Duration::from_millis(200),
+        )
+        .await;
+        assert!(r.is_ok());
+        assert!(t.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn parar_deixa_fechar_com_calma() {
+        let t = Instant::now();
+        let r = until_stopped(
+            |graceful| async move {
+                graceful.await;
+                Err::<(), String>("fechou".into())
+            },
+            stop_after(50),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(r, Err("fechou".into()));
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
 }

@@ -23,9 +23,11 @@ pub enum IpcError {
 /// Do serviço para o ajudante.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToHelper {
-    /// Começa (ou recomeça) o vídeo, no monitor dado (0 = o principal).
+    /// Começa (ou recomeça) o vídeo, no monitor dado (0 = o principal). `epoch` numera a
+    /// rodada: os lotes voltam com ele, e um lote de uma rodada anterior é descartado.
     Start {
         monitor: u32,
+        epoch: u32,
     },
     Select(u32),
     Keyframe,
@@ -47,10 +49,12 @@ pub enum FromHelper {
     Ready {
         pid: u32,
     },
-    /// Mensagens de um lote, na ordem; `BatchEnd` fecha o lote.
+    /// Mensagens de um lote, na ordem; `BatchEnd` fecha o lote e diz de qual rodada ele é.
     Text(String),
     Binary(Vec<u8>),
-    BatchEnd,
+    BatchEnd {
+        epoch: u32,
+    },
     /// Monitores e o mostrado agora (`encode_view`).
     View(Vec<u8>),
 }
@@ -79,7 +83,11 @@ fn empty(p: &[u8]) -> Result<(), IpcError> {
 impl ToHelper {
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            ToHelper::Start { monitor } => frame(0x01, &monitor.to_le_bytes()),
+            ToHelper::Start { monitor, epoch } => {
+                let mut p = monitor.to_le_bytes().to_vec();
+                p.extend(epoch.to_le_bytes());
+                frame(0x01, &p)
+            }
             ToHelper::Select(m) => frame(0x02, &m.to_le_bytes()),
             ToHelper::Keyframe => frame(0x03, &[]),
             ToHelper::Drained => frame(0x04, &[]),
@@ -92,9 +100,11 @@ impl ToHelper {
 
     pub fn decode(kind: u8, p: &[u8]) -> Result<ToHelper, IpcError> {
         Ok(match kind {
-            0x01 => ToHelper::Start {
-                monitor: u32_of(p)?,
+            0x01 if p.len() == 8 => ToHelper::Start {
+                monitor: u32_of(&p[0..4])?,
+                epoch: u32_of(&p[4..8])?,
             },
+            0x01 => return Err(IpcError::Malformed),
             0x02 => ToHelper::Select(u32_of(p)?),
             0x03 => empty(p).map(|_| ToHelper::Keyframe)?,
             0x04 => empty(p).map(|_| ToHelper::Drained)?,
@@ -117,7 +127,7 @@ impl FromHelper {
             FromHelper::Ready { pid } => frame(0x80, &pid.to_le_bytes()),
             FromHelper::Text(t) => frame(0x81, t.as_bytes()),
             FromHelper::Binary(b) => frame(0x82, b),
-            FromHelper::BatchEnd => frame(0x83, &[]),
+            FromHelper::BatchEnd { epoch } => frame(0x83, &epoch.to_le_bytes()),
             FromHelper::View(b) => frame(0x84, b),
         }
     }
@@ -129,7 +139,7 @@ impl FromHelper {
                 FromHelper::Text(String::from_utf8(p.to_vec()).map_err(|_| IpcError::Malformed)?)
             }
             0x82 => FromHelper::Binary(p.to_vec()),
-            0x83 => empty(p).map(|_| FromHelper::BatchEnd)?,
+            0x83 => FromHelper::BatchEnd { epoch: u32_of(p)? },
             0x84 => FromHelper::View(p.to_vec()),
             k => return Err(IpcError::UnknownKind(k)),
         })
@@ -241,7 +251,10 @@ mod tests {
 
     fn all_to_helper() -> Vec<ToHelper> {
         vec![
-            ToHelper::Start { monitor: 2 },
+            ToHelper::Start {
+                monitor: 2,
+                epoch: 9,
+            },
             ToHelper::Select(1),
             ToHelper::Keyframe,
             ToHelper::Drained,
@@ -258,7 +271,7 @@ mod tests {
             FromHelper::Ready { pid: 4242 },
             FromHelper::Text("{\"t\":\"hello\"}".into()),
             FromHelper::Binary(vec![9; 100]),
-            FromHelper::BatchEnd,
+            FromHelper::BatchEnd { epoch: 3 },
             FromHelper::View(vec![7, 7]),
         ]
     }

@@ -256,6 +256,7 @@ struct HubState {
     next_session: u64,
     downs: Downs,
     awake: u32,
+    epochs: u32,
 }
 
 /// O ajudante ligado agora, visto pelo serviço.
@@ -275,6 +276,7 @@ impl Hub {
                 next_session: 0,
                 downs: Downs::default(),
                 awake: 0,
+                epochs: 0,
             }),
             links: watch::channel(0).0,
         })
@@ -358,6 +360,13 @@ impl Hub {
             let _ = tx.send(m.encode());
         }
         true
+    }
+
+    /// Uma rodada nova de vídeo: número que nunca se repete.
+    fn next_epoch(&self) -> u32 {
+        let mut st = lock(&self.state);
+        st.epochs = st.epochs.wrapping_add(1).max(1);
+        st.epochs
     }
 
     fn inject(&self, evs: &[Ev]) {
@@ -477,7 +486,9 @@ async fn pump(
     let mut links = hub.links.subscribe();
     let mut link = 0u64;
     let mut monitor = 0u32;
+    let mut epoch = 0u32;
     let mut items: Vec<Out> = Vec::new();
+    let mut pending_view: Option<View> = None;
     // de qual ajudante é cada lote que foi para a página e ainda não foi confirmado
     let mut in_page: VecDeque<u64> = VecDeque::new();
     loop {
@@ -485,8 +496,12 @@ async fn pump(
         if now != link {
             link = now;
             items.clear();
-            if link != 0 && !hub.send_for(id, &ToHelper::Start { monitor }) {
-                return;
+            pending_view = None;
+            if link != 0 {
+                epoch = hub.next_epoch();
+                if !hub.send_for(id, &ToHelper::Start { monitor, epoch }) {
+                    return;
+                }
             }
         }
         tokio::select! {
@@ -525,11 +540,20 @@ async fn pump(
                     FromHelper::Binary(b) => items.push(Out::Binary(b)),
                     FromHelper::View(p) => {
                         if let Ok((layout, m)) = decode_view(&p) {
-                            monitor = m;
-                            *lock(&view) = View { layout, monitor: m };
+                            pending_view = Some(View { layout, monitor: m });
                         }
                     }
-                    FromHelper::BatchEnd => {
+                    FromHelper::BatchEnd { epoch: e } => {
+                        if e != epoch {
+                            // lote de uma rodada anterior (outra conexão): não vale mais
+                            items.clear();
+                            pending_view = None;
+                            continue;
+                        }
+                        if let Some(v) = pending_view.take() {
+                            monitor = v.monitor;
+                            *lock(&view) = v;
+                        }
                         let b = Batch { items: std::mem::take(&mut items) };
                         in_page.push_back(gen);
                         if batches.send(b).await.is_err() {
@@ -757,6 +781,61 @@ mod tests {
         new.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
         assert_eq!(kinds(&b)[0], "hello");
         next_batch(&mut new).await;
+    }
+
+    /// Ajudante de mentira que segue um roteiro: a cada "começar", manda primeiro um lote
+    /// atrasado da rodada anterior e depois o hello da rodada nova.
+    fn scripted_helper(hub: &Arc<Hub>) {
+        use remdesk_host_core::ipc::{FrameReader, FromHelper, ToHelper};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (a, mut b) = tokio::io::duplex(1 << 20);
+        hub.attach(a);
+        tokio::spawn(async move {
+            let mut fr = FrameReader::default();
+            let mut buf = vec![0u8; 4096];
+            let mut prev: Option<u32> = None;
+            loop {
+                let n = match b.read(&mut buf).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                fr.push(&buf[..n]);
+                while let Ok(Some((k, p))) = fr.next() {
+                    if let Ok(ToHelper::Start { epoch, .. }) = ToHelper::decode(k, &p) {
+                        let mut out = Vec::new();
+                        if let Some(old) = prev {
+                            out.extend(FromHelper::Binary(vec![0xAA]).encode());
+                            out.extend(FromHelper::BatchEnd { epoch: old }.encode());
+                        }
+                        out.extend(FromHelper::Text("{\"t\":\"hello\"}".into()).encode());
+                        out.extend(FromHelper::BatchEnd { epoch }.encode());
+                        prev = Some(epoch);
+                        if b.write_all(&out).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn troca_de_aparelho_nao_mistura_o_video_da_conexao_antiga() {
+        let hub = Hub::new();
+        scripted_helper(&hub);
+        let desk = RemoteDesk::new(hub.clone());
+        let mut a = desk.start();
+        assert_eq!(kinds(&next_batch(&mut a).await), ["hello"]);
+        // outro aparelho entra; o ajudante ainda manda um lote da conexão antiga
+        let mut b = desk.start();
+        a.ctl.send(Ctl::Stop).unwrap();
+        assert_eq!(
+            kinds(&next_batch(&mut b).await),
+            ["hello"],
+            "lote da conexão antiga na nova"
+        );
+        let extra = tokio::time::timeout(Duration::from_millis(200), b.batches.recv()).await;
+        assert!(extra.is_err());
     }
 
     #[tokio::test]
