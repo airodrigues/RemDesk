@@ -15,7 +15,9 @@ pub fn refine_png(img: &Rgba) -> Result<Vec<u8>, String> {
     }
     let rgb: Vec<u8> = img
         .data
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let mut out = Vec::with_capacity(1 << 20);
@@ -52,7 +54,12 @@ mod tests {
         let info = reader.next_frame(&mut buf).unwrap();
         assert_eq!((info.width, info.height), (w, h));
         assert_eq!(info.color_type, png::ColorType::Rgb);
-        let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| p[..3].to_vec()).collect();
+        let rgb: Vec<u8> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
         assert_eq!(&buf[..info.buffer_size()], &rgb[..]);
     }
 

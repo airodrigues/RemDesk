@@ -3,7 +3,10 @@
 //! - `remdesk run --config <arquivo.json> [--data-dir <pasta>]`
 //! - `remdesk set-password [--data-dir <pasta>]`
 
+mod capture;
 mod console;
+mod diag;
+mod encode;
 mod h264;
 mod pointer;
 mod refine;
@@ -28,7 +31,8 @@ use tailscale::{CliTailnet, Tailnet};
 
 const USAGE: &str = "Uso:
   remdesk run --config <arquivo.json> [--data-dir <pasta>]
-  remdesk set-password [--data-dir <pasta>]";
+  remdesk set-password [--data-dir <pasta>]
+  remdesk diag-video [--monitor <n>] [--seconds <s>]";
 
 /// Uma linha no registro do programa, com a hora local.
 pub fn log(msg: &str) {
@@ -41,11 +45,13 @@ struct Args {
     cmd: String,
     config: Option<PathBuf>,
     data_dir: PathBuf,
+    monitor: Option<u32>,
+    seconds: u64,
 }
 
 fn parse_args(v: &[String]) -> Result<Args, String> {
     let cmd = v.first().ok_or(USAGE)?.clone();
-    let (mut config, mut data_dir) = (None, None);
+    let (mut config, mut data_dir, mut monitor, mut seconds) = (None, None, None, 20);
     let mut i = 1;
     while i < v.len() {
         let value = v
@@ -54,6 +60,18 @@ fn parse_args(v: &[String]) -> Result<Args, String> {
         match v[i].as_str() {
             "--config" => config = Some(PathBuf::from(value)),
             "--data-dir" => data_dir = Some(PathBuf::from(value)),
+            "--monitor" => {
+                monitor = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("monitor inválido: {value}"))?,
+                )
+            }
+            "--seconds" => {
+                seconds = value
+                    .parse()
+                    .map_err(|_| format!("tempo inválido: {value}"))?
+            }
             other => return Err(format!("opção desconhecida: {other}\n{USAGE}")),
         }
         i += 2;
@@ -69,14 +87,27 @@ fn parse_args(v: &[String]) -> Result<Args, String> {
         cmd,
         config,
         data_dir,
+        monitor,
+        seconds,
     })
 }
 
+/// As medidas da tela em pixels físicos, em cada monitor (Per-Monitor v2).
+fn dpi_aware() {
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    // SAFETY: só muda uma configuração do próprio processo, antes de qualquer janela.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
 fn main() -> ExitCode {
+    dpi_aware();
     let v: Vec<String> = std::env::args().skip(1).collect();
     let result = parse_args(&v).and_then(|a| match a.cmd.as_str() {
         "run" => run(a),
         "set-password" => set_password(&a.data_dir),
+        "diag-video" => diag::run(a.monitor, a.seconds),
         _ => Err(USAGE.to_string()),
     });
     match result {

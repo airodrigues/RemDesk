@@ -31,7 +31,7 @@ enum Px {
 pub fn convert(kind: ShapeKind, w: u32, h: u32, pitch: u32, data: &[u8]) -> Option<PointerImage> {
     let (w, pitch) = (w as usize, pitch as usize);
     let rows = match kind {
-        ShapeKind::Monochrome if h % 2 == 0 => h as usize / 2,
+        ShapeKind::Monochrome if h.is_multiple_of(2) => h as usize / 2,
         ShapeKind::Monochrome => return None,
         _ => h as usize,
     };
