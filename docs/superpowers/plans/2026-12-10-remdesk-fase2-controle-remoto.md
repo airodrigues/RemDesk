@@ -1476,8 +1476,8 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 
 Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conectar`; `Último acesso: {data e hora}`; `{n} tentativas erradas desde então.`; `Senha incorreta.`; `Muitas tentativas. Tente de novo em {N} s.`; `Sem contato com o desktop.` (3 s sem notícia; a última imagem fica esmaecida); `Outro aparelho assumiu a conexão.`; barra com `Monitor {n} ▾`, `Ctrl+Alt+Del` (só se `ctrl_alt_del`), `Bloquear`, `Tela cheia` e `⋯` (tamanho real ou ajustado; diagnóstico com atraso, quadros por segundo e uso de internet; no celular, abrir o teclado).
 
-- [ ] **Teste automático:** `GET /` devolve a página com esses textos e os cabeçalhos da Tarefa 8.
-- [ ] Implementar: WebCodecs em `canvas`; refinamento por cima do último quadro; ponteiro do próprio notebook com o desenho do desktop (no celular, desenhado por cima); tela cheia com captura de teclas (Chrome e Edge); atalhos que o G5.3 mostrou que não chegam viram botões; toque (toque é clique, toque longo é botão direito, dois dedos é a roda); reconexão sozinha com o código da sessão por até 300 s; atraso medido como a seção 9 define.
+- [x] **Teste automático:** `GET /` devolve a página com esses textos e os cabeçalhos da Tarefa 8.
+- [x] Implementar: WebCodecs em `canvas`; refinamento por cima do último quadro; ponteiro do próprio notebook com o desenho do desktop (no celular, desenhado por cima); tela cheia com captura de teclas (Chrome e Edge); atalhos que o G5.3 mostrou que não chegam viram botões; toque (toque é clique, toque longo é botão direito, dois dedos é a roda); reconexão sozinha com o código da sessão por até 300 s; atraso medido como a seção 9 define.
 - [ ] **A lógica da página não tem teste automático.** Lista de conferência à mão, a repetir sempre que a página mudar:
   1. Senha errada, senha certa, bloqueio com a contagem regressiva.
   2. A imagem aparece em até 2 s; com a tela parada, o texto fica igual ao do monitor em até 1 s.
@@ -1491,6 +1491,22 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
   10. O painel de diagnóstico bate com um relógio de milissegundos na tela: em uma captura de tela com o relógio de verdade e a cópia dele na página lado a lado, a diferença fica perto do atraso que o painel mostra.
   11. Largura de celular: barra, teclado, toque e toque longo.
   12. A página dentro de uma moldura de outro site não abre.
+  **Feito em 2026-12-11** (commit `98b56d9` e o das correções do celular). 48 testes no pacote, entre eles `pagina_tem_os_textos_da_secao_7` (também confere que nada vem da internet) e `botao_bloquear_bloqueia`.
+  - **Conferido no navegador embutido** (modo de desenvolvimento, desktop de verdade, sem mouse nem teclado):
+    - itens 1 (senha errada e certa), 2 (imagem, 30 quadros por segundo e 4 a 12 ms no próprio PC), 6 (sem contato em menos de 4 s com a imagem esmaecida; a conexão que cai volta sozinha), 7 (a primeira mostra "Outro aparelho assumiu a conexão." e não reconecta) e 8;
+    - a troca de monitor e os quatro tamanhos.
+    - **Escolha do agente:** quando o programa reinicia, a sessão some (seção 8.6). A página percebe e pede a senha na hora, em vez de tentar por 300 s.
+  - **Conferido pelo dono no S25, pelo 5G, com o programa de verdade e uma senha temporária** (o dono pediu; a senha ficou numa pasta à parte e foi apagada no fim):
+    - a imagem apareceu "na hora" e a tela cheia funcionou;
+    - toque e toque longo (o menu do botão direito do Windows abriu e fechou, várias vezes);
+    - **diagnóstico pelo 5G: atraso de 46 ms (comando 12 + imagem 35), 30 quadros por segundo, 8,2 Mbit/s.**
+  - **Corrigido depois do primeiro teste no S25:**
+    - o teclado do celular não escrevia, porque ele monta a palavra antes de entregá-la; agora a página espera o fim da composição, e o Apagar funciona (um campo escondido guarda dois espaços);
+    - a imagem era pequena demais para acertar o toque; agora a pinça amplia e, com a imagem ampliada, um dedo arrasta a vista;
+    - com a imagem maior que a janela, o lado esquerdo ficava fora da rolagem; agora não fica.
+    Depois disso o dono ampliou, tocou na caixa de pesquisa do Windows e digitou `ação` pelo teclado do celular, e chegou.
+  - **Falta, no notebook:** itens 3 (clique no lugar, nos tamanhos e monitores), 4 (desenho do ponteiro), 5 (Ctrl preso ao tirar o foco), 9 (teclas em tela cheia), 10 (diagnóstico contra um relógio), a tabela de teclas mortas do G5.3 e o Edge. O item 12 está no teste automático (cabeçalhos). Dois dedos para rolar não foi testado no celular. **O botão "Bloquear" não deve ser usado antes do serviço (etapa 2):** o programa comum não mostra a tela de bloqueio, e não daria para desbloquear de longe.
+
 
 ### Task 13: Aceite da etapa 1 (depende de R11)
 

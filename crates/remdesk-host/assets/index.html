@@ -60,9 +60,9 @@
   #borda { position: absolute; top: 0; left: 0; right: 0; height: 4px; z-index: 2; display: none; }
   body.cheia #borda { display: block; }
 
-  #tela { position: relative; flex: 1; overflow: auto; display: grid; place-items: center; background: #101316; }
+  #tela { position: relative; flex: 1; overflow: auto; display: flex; background: #101316; }
   body.ajustado #tela { overflow: hidden; }
-  #video { display: block; background: #000; touch-action: none; image-rendering: auto; }
+  #video { display: block; margin: auto; flex: none; background: #000; touch-action: none; image-rendering: auto; }
   body.real #video { image-rendering: pixelated; }
   #tela.sem-contato #video { opacity: .35; filter: grayscale(.6); }
   #faixa { position: absolute; left: 50%; top: 3.25rem; transform: translateX(-50%); z-index: 4; padding: .5rem 1rem; border-radius: 6px; background: var(--barra); border: 1px solid var(--linha); max-width: calc(100% - 2rem); }
@@ -132,6 +132,7 @@
       <div id="d-atraso">Atraso: —</div>
       <div id="d-qps">Quadros por segundo: —</div>
       <div id="d-net">Internet: —</div>
+      <div id="d-env">Enviado: —</div>
     </div>
   </div>
 </div>
@@ -276,7 +277,12 @@ function abrir() {
     setTimeout(() => { if (codigo && !ws) abrir(); }, 2000);
   };
 }
-function enviar(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+const enviados = {};
+function enviar(m) {
+  if (!ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify(m));
+  enviados[m.t] = (enviados[m.t] || 0) + 1;
+}
 
 // sinal de vida e acerto de relógio
 let idaEVolta = null, diferenca = null;
@@ -384,13 +390,16 @@ function binario(d) {
 
 // ---------- tamanho ----------
 let tamanho = localStorage.getItem("remdesk.tamanho") || "ajustado";
+if (tamanho === "livre") tamanho = "ajustado";
 let escala = 1;
 function aplicaTamanho() {
   for (const b of document.querySelectorAll("[data-tamanho]")) b.setAttribute("aria-checked", b.dataset.tamanho === tamanho);
-  document.body.classList.toggle("ajustado", tamanho === "ajustado");
+  document.body.classList.toggle("ajustado", tamanho === "ajustado" || (tamanho === "livre" && escala <= Math.min($("tela").clientWidth / tela.width, $("tela").clientHeight / tela.height)));
   document.body.classList.toggle("real", tamanho === "real");
   const w = tela.width, h = tela.height, area = $("tela");
-  if (tamanho === "ajustado") escala = Math.min(area.clientWidth / w, area.clientHeight / h);
+  const ajustada = Math.min(area.clientWidth / w, area.clientHeight / h);
+  if (tamanho === "livre") escala = Math.min(4, Math.max(ajustada, escala));
+  else if (tamanho === "ajustado") escala = ajustada;
   else escala = ({ real: 1, "125": 1.25, "150": 1.5 })[tamanho] / devicePixelRatio;
   tela.style.width = Math.round(w * escala) + "px";
   tela.style.height = Math.round(h * escala) + "px";
@@ -485,7 +494,11 @@ tela.addEventListener("wheel", (ev) => {
 }, { passive: false });
 
 // ---------- toque ----------
+// toque é clique; toque longo é botão direito; dois dedos rolam; pinça amplia;
+// com a imagem ampliada, um dedo arrasta a vista
 let toque = null;
+const distancia = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+const meio = (t) => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
 tela.addEventListener("touchstart", (ev) => {
   ev.preventDefault();
   const t = ev.touches;
@@ -493,29 +506,56 @@ tela.addEventListener("touchstart", (ev) => {
     const p = posicao(t[0]);
     toque = { p, y: t[0].clientY, x: t[0].clientX, longo: false, mexeu: false, dois: false };
     toque.timer = setTimeout(() => {
+      if (!toque || toque.mexeu || toque.dois) return;
       toque.longo = true;
       enviar({ t: "mouse_move", ...p });
       enviar({ t: "mouse_button", b: "right", down: true });
       enviar({ t: "mouse_button", b: "right", down: false });
     }, 550);
-  } else if (t.length === 2 && toque) {
+  } else if (t.length === 2) {
+    if (!toque) toque = { mexeu: true };
     clearTimeout(toque.timer);
     toque.dois = true;
-    toque.y = (t[0].clientY + t[1].clientY) / 2;
-    toque.x = (t[0].clientX + t[1].clientX) / 2;
+    toque.modo = null;
+    toque.d0 = distancia(t);
+    toque.e0 = escala;
+    toque.m = meio(t);
   }
 }, { passive: false });
 tela.addEventListener("touchmove", (ev) => {
   ev.preventDefault();
   if (!toque) return;
-  const t = ev.touches;
+  const t = ev.touches, area = $("tela");
   if (toque.dois && t.length === 2) {
-    const y = (t[0].clientY + t[1].clientY) / 2, x = (t[0].clientX + t[1].clientX) / 2;
-    const dy = Math.round((toque.y - y) * 3), dx = Math.round((toque.x - x) * 3);
-    if (dx || dy) { enviar({ t: "wheel", dx, dy }); toque.y = y; toque.x = x; }
-  } else if (t.length === 1 && Math.hypot(t[0].clientX - toque.x, t[0].clientY - toque.y) > 10) {
-    toque.mexeu = true;
-    clearTimeout(toque.timer);
+    const m = meio(t), d = distancia(t);
+    if (!toque.modo) {
+      if (Math.abs(d / toque.d0 - 1) > 0.12) toque.modo = "pinça";
+      else if (Math.hypot(m.x - toque.m.x, m.y - toque.m.y) > 8) toque.modo = "roda";
+      else return;
+    }
+    if (toque.modo === "pinça") {
+      // o ponto da imagem sob os dedos continua sob os dedos
+      const r = tela.getBoundingClientRect();
+      const fx = (m.x - r.left) / r.width, fy = (m.y - r.top) / r.height;
+      tamanho = "livre";
+      escala = toque.e0 * d / toque.d0;
+      aplicaTamanho();
+      const r2 = tela.getBoundingClientRect();
+      area.scrollLeft += r2.left + fx * r2.width - m.x;
+      area.scrollTop += r2.top + fy * r2.height - m.y;
+    } else {
+      const dy = Math.round((toque.m.y - m.y) * 3), dx = Math.round((toque.m.x - m.x) * 3);
+      if (dx || dy) { enviar({ t: "wheel", dx, dy }); toque.m = m; }
+    }
+  } else if (t.length === 1 && !toque.dois) {
+    const dx = t[0].clientX - toque.x, dy = t[0].clientY - toque.y;
+    if (!toque.mexeu && Math.hypot(dx, dy) > 10) { toque.mexeu = true; clearTimeout(toque.timer); }
+    if (toque.mexeu) {
+      area.scrollLeft -= dx;
+      area.scrollTop -= dy;
+      toque.x = t[0].clientX;
+      toque.y = t[0].clientY;
+    }
   }
 }, { passive: false });
 tela.addEventListener("touchend", (ev) => {
@@ -555,16 +595,33 @@ document.addEventListener("keyup", (ev) => {
   ev.preventDefault();
   tecla(ev, false);
 });
-campo.addEventListener("input", (ev) => {
-  const s = campo.value;
-  campo.value = "";
-  if (s) enviar({ t: "text", s });
-  else if (ev.inputType === "deleteContentBackward") {
-    const k = { code: "Backspace", key: "Backspace", ctrl: false, alt: false, meta: false, altgr: false };
+// O campo escondido guarda sempre dois espaços: assim o Apagar do teclado do celular
+// tem o que apagar (sem isso ele não avisa nada), e o texto novo é o que veio depois deles.
+const BASE = "  ";
+function zeraCampo() {
+  campo.value = BASE;
+  campo.setSelectionRange(BASE.length, BASE.length);
+}
+zeraCampo();
+function apagar(n) {
+  const k = { code: "Backspace", key: "Backspace", ctrl: false, alt: false, meta: false, altgr: false };
+  for (let i = 0; i < n; i++) {
     enviar({ t: "key", ...k, down: true });
     enviar({ t: "key", ...k, down: false });
   }
+}
+campo.addEventListener("input", (ev) => {
+  if (ev.isComposing) return; // o teclado do celular ainda está montando a palavra
+  const v = campo.value;
+  if (v.length < BASE.length) apagar(BASE.length - v.length);
+  else if (v.startsWith(BASE) && v.length > BASE.length) enviar({ t: "text", s: v.slice(BASE.length) });
+  zeraCampo();
 });
+campo.addEventListener("compositionend", (ev) => {
+  if (ev.data) enviar({ t: "text", s: ev.data });
+  zeraCampo();
+});
+campo.addEventListener("focus", zeraCampo);
 function largou() { morta = false; enviar({ t: "blur" }); }
 addEventListener("blur", largou);
 document.addEventListener("visibilitychange", () => { if (document.hidden) largou(); });
@@ -605,7 +662,12 @@ $("mais").addEventListener("click", () => {
 document.addEventListener("pointerdown", (ev) => {
   if (!$("menu").hidden && !$("menu").contains(ev.target) && ev.target !== $("mais")) fechaMenu();
 });
-$("m-teclado").addEventListener("click", () => { $("menu").hidden = true; campo.focus(); });
+$("m-teclado").addEventListener("click", () => {
+  $("menu").hidden = true;
+  $("mais").setAttribute("aria-expanded", "false");
+  campo.focus();
+  zeraCampo();
+});
 $("m-teclado").hidden = !tocavel;
 $("m-diag").setAttribute("aria-checked", "false");
 $("m-diag").addEventListener("click", () => {
@@ -624,6 +686,7 @@ setInterval(() => {
   $("d-atraso").textContent = "Atraso: " + (volta === null || ida === null ? "—" : Math.round(ida + volta) + " ms (comando " + Math.round(ida) + " + imagem " + Math.round(volta) + ")");
   $("d-qps").textContent = "Quadros por segundo: " + quadros;
   $("d-net").textContent = "Internet: " + (bytes * 8 / 1e6).toFixed(1) + " Mbit/s";
+  $("d-env").textContent = "Enviado: " + (enviados.mouse_button || 0) + " cliques, " + (enviados.key || 0) + " teclas, " + (enviados.text || 0) + " textos";
   quadros = 0; bytes = 0;
   // só conta o atraso dos quadros recentes (tela mudando)
   atrasos.length = 0;
