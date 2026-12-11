@@ -1,0 +1,9 @@
+//! Lógica pura do programa do desktop (fase 2). Nada aqui fala com o Windows nem com a rede:
+//! tudo compila e testa em qualquer sistema.
+
+pub mod limiter;
+pub mod password;
+
+/// Identificador estável de um aparelho no Tailscale (o `StableID` do whois).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct DeviceId(pub String);

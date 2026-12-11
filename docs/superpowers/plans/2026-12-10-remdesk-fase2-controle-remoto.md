@@ -561,7 +561,7 @@ As Tarefas 1 a 7 são lógica pura (`remdesk-host-core`), com o teste escrito an
 
 Regra do limite: erros 1 a 4 não bloqueiam; o 5º bloqueia por 60 s; cada erro seguinte dobra (120, 240, 480, 900, 900…). Quem chama consulta `check` **antes** de conferir a senha: durante o bloqueio, nem a senha certa é conferida. `retry_after_secs` arredonda para cima.
 
-- [ ] **Step 1: Criar o pacote** (`cargo add argon2`; nesta e nas próximas tarefas, cada dependência entra com `cargo add` na tarefa que primeiro a usa: `serde`, `serde_json`, `subtle`; conferir a árvore de licenças) e **escrever os testes que falham:**
+- [x] **Step 1: Criar o pacote** (`cargo add argon2`; nesta e nas próximas tarefas, cada dependência entra com `cargo add` na tarefa que primeiro a usa: `serde`, `serde_json`, `subtle`; conferir a árvore de licenças) e **escrever os testes que falham:**
 
   ```rust
   // password.rs
@@ -619,10 +619,10 @@ Regra do limite: erros 1 a 4 não bloqueiam; o 5º bloqueia por 60 s; cada erro 
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-host-core` → não compila por símbolos ausentes.
-- [ ] **Step 3: Implementar** `password.rs` (parâmetros padrão do `argon2`, sal aleatório) e `limiter.rs`.
-- [ ] **Step 4: Rodar e ver passar.** `cargo test -p remdesk-host-core` → 8 testes.
-- [ ] **Step 5: Commit.** `git add crates/remdesk-host-core Cargo.lock AGENTS.md` e `git commit -m "feat(fase2): senha e limite de tentativas por aparelho"`
+- [x] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-host-core` → não compila por símbolos ausentes.
+- [x] **Step 3: Implementar** `password.rs` (parâmetros padrão do `argon2`, sal aleatório) e `limiter.rs`.
+- [x] **Step 4: Rodar e ver passar.** `cargo test -p remdesk-host-core` → 8 testes. **Feito em 2026-12-11:** 8 testes passam; `cargo add` escolheu `argon2` 0.6.0 (árvore só com MIT ou Apache-2.0; nenhuma ferramenta nova pedida); `clippy -D warnings` e `fmt --check` limpos no pacote novo; `cargo test --workspace` com 90, 5, 13 e 8.
+- [x] **Step 5: Commit.** `git add crates/remdesk-host-core Cargo.lock AGENTS.md` e `git commit -m "feat(fase2): senha e limite de tentativas por aparelho"`
 
 ---
 

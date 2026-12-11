@@ -1,0 +1,8 @@
+[package]
+name = "remdesk-host-core"
+description = "Lógica pura do RemDesk no desktop: senha, limite de tentativas, sessão, teclas e mensagens"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+argon2 = "0.6.0"
