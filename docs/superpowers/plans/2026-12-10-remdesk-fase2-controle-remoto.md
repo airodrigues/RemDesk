@@ -1277,9 +1277,9 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
   - senha não definida → `503` `{"error":"A senha do RemDesk ainda não foi definida neste desktop."}`; arquivo estragado → `503` com texto próprio; nunca `200`;
   - senha certa → `200` com o código da sessão; `GET /api/session` sem código, com código errado ou de outro aparelho → `401`; segundo login derruba o primeiro.
 - [x] **Step 2: Implementar.** O código da sessão vai no cabeçalho `Sec-WebSocket-Protocol` da abertura do WebSocket, para a recusa acontecer antes de a conexão existir. `cargo add` de `rustls` com o provedor `ring` (sem o provedor padrão) e de `axum-server`; conferir a árvore de licenças e que o build não pede ferramenta nova. O laço de escuta segue `next_step` (Tarefa 7). Arquivos em `%LOCALAPPDATA%\RemDesk\` na etapa 1.
-- [ ] **Step 3: Conferir à mão** (modo de desenvolvimento feito; modo de verdade pendente) (modo de desenvolvimento, pasta de dados temporária e senha de teste aleatória de 20 caracteres, gerada na hora): login certo e errado em `http://127.0.0.1:8770/`; `Get-NetTCPConnection` mostra a escuta só em `127.0.0.1`. Sem o modo de desenvolvimento e com o Tailscale: a escuta só no endereço do Tailscale. **A regra de firewall do produto só é pedida na Tarefa 13.**
-- [ ] **Step 4: Commit.**
-  **Feito em 2026-12-11 (parcial):**
+- [x] **Step 3: Conferir à mão** (modo de desenvolvimento, pasta de dados temporária e senha de teste aleatória de 20 caracteres, gerada na hora): login certo e errado em `http://127.0.0.1:8770/`; `Get-NetTCPConnection` mostra a escuta só em `127.0.0.1`. Sem o modo de desenvolvimento e com o Tailscale: a escuta só no endereço do Tailscale. **A regra de firewall do produto só é pedida na Tarefa 13.**
+- [x] **Step 4: Commit.**
+  **Feito em 2026-12-11:**
   - **Código:** pacote `crates/remdesk-host` (programa `remdesk`): `server.rs`, `tls.rs`, `tailscale.rs`, `winnet.rs`, `console.rs`, `main.rs` e a página mínima `assets/login.html`. O núcleo ganhou `SessionManager::accepts`, que confere o código sem mexer na sessão (com teste).
   - **Testes:** 12 no pacote. São os casos do Step 1, mais o modo de desenvolvimento, uma conexão de verdade (abre, responde ao ping e cai com `taken_over` num novo login) e o "só há endereço com o Tailscale conectado". `cargo test --workspace` passa com 90, 5, 13, 15 e 54; clippy e fmt limpos.
   - **Bibliotecas novas:** `rustls` e `tokio-rustls` (com `ring`, sem `aws-lc`, conferido com `cargo tree -i`), `async-trait`, `getrandom` e `windows`; nos testes, `tokio-tungstenite`, `futures-util` e `tower`. Nada GPL; nenhuma ferramenta nova.
@@ -1293,7 +1293,11 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
   - **Achado e corrigido:** com o Tailscale desligado, o `tailscale ip -4` ainda devolve o endereço antigo, e o programa desistia ao tentar escutar nele (erro 10049). Agora o endereço vem do `tailscale status --json`, só com `BackendState` = `Running`, e erro ao escutar vira espera.
   - **Corrigido depois de uma revisão, com teste que falhou antes:** logins simultâneos do mesmo aparelho escapavam do limite (agora um espera o outro); o endereço de escuta sempre conta como o do próprio desktop. 15 testes no pacote.
   - **Para a Tarefa 9:** uma conexão que morre calada nunca se desliga, e os 300 s não começam a contar; o sinal de vida tem de fechar a conexão cuja página ficou muda.
-  - **Falta:** conferir o modo de verdade (a escuta só no endereço do Tailscale). Às 18:29 o Tailscale do desktop estava desligado de novo (`WantRunning: false`); o agente não o religou sem perguntar.
+  - **Modo de verdade, conferido às 18:34**, depois de o agente religar o Tailscale com o "pode religar" do dono (às 18:29 ele estava desligado de novo, `WantRunning: false`):
+    - o programa pegou o certificado em 1 s e escutou **só em `100.111.150.85:443`**;
+    - a página aberta deste desktop foi recusada antes do HTTPS (`OwnMachine`), como deve;
+    - **no S25 a página abriu por HTTPS, sem aviso de certificado**, com "RemDesk · DESKTOP-AIR" e o campo de senha (print do dono). O HTTPS de ponta a ponta, com o `ring`, está provado.
+  - O programa foi encerrado e a pasta de teste (certificado, configuração) foi apagada.
 
 ### Task 9: Captura, compressor, refinamento e ponteiro (esboço; depende de R5, R6, R8)
 
