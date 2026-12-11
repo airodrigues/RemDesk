@@ -1,0 +1,233 @@
+//! Mensagens da conexão de trabalho entre a página e o desktop.
+//!
+//! Controle vai em texto (JSON com o campo `t`); vídeo, imagem exata e desenho do ponteiro
+//! vão em binário, com um cabeçalho curto. Mensagem grande demais ou fora do formato é erro,
+//! nunca pânico.
+
+use serde::{Deserialize, Serialize};
+
+use crate::geometry::Monitor;
+use crate::keys::KeyEvent;
+use crate::pressed::Button;
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ClientMsg {
+    MouseMove {
+        x: u16,
+        y: u16,
+    },
+    MouseButton {
+        b: Button,
+        down: bool,
+    },
+    Wheel {
+        dx: i32,
+        dy: i32,
+    },
+    Key(KeyEvent),
+    /// Texto pronto: o que o navegador inseriu depois de uma tecla morta.
+    Text {
+        s: String,
+    },
+    Blur,
+    Monitor {
+        id: u32,
+    },
+    Keyframe,
+    Action {
+        a: ActionKind,
+    },
+    Ping {
+        t0: f64,
+    },
+}
+
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    CtrlAltDel,
+    Lock,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenKind {
+    Desktop,
+    Secure,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Hello {
+        monitors: Vec<Monitor>,
+        monitor: u32,
+        screen: ScreenKind,
+        ctrl_alt_del: bool,
+        position_only: bool,
+    },
+    VideoConfig {
+        codec: String,
+        w: u32,
+        h: u32,
+    },
+    Monitors {
+        monitors: Vec<Monitor>,
+        monitor: u32,
+    },
+    Screen {
+        kind: ScreenKind,
+        position_only: bool,
+    },
+    Cursor {
+        x: u16,
+        y: u16,
+        visible: bool,
+    },
+    Alive {
+        ts_us: u64,
+    },
+    Pong {
+        t0: f64,
+        ts_us: u64,
+    },
+    TakenOver,
+}
+
+/// Maior mensagem de texto aceita da página, em bytes.
+pub const MAX_TEXT_MSG: usize = 16 * 1024;
+/// Maior texto pronto aceito numa mensagem `text`, em caracteres.
+pub const MAX_TEXT_CHARS: usize = 256;
+
+#[derive(Debug, PartialEq)]
+pub enum ProtoError {
+    TooBig,
+    Malformed,
+}
+
+pub fn parse_client(text: &str) -> Result<ClientMsg, ProtoError> {
+    if text.len() > MAX_TEXT_MSG {
+        return Err(ProtoError::TooBig);
+    }
+    let msg: ClientMsg = serde_json::from_str(text).map_err(|_| ProtoError::Malformed)?;
+    if let ClientMsg::Text { s } = &msg {
+        if s.chars().count() > MAX_TEXT_CHARS {
+            return Err(ProtoError::Malformed);
+        }
+    }
+    Ok(msg)
+}
+
+const KIND_VIDEO: u8 = 1;
+const KIND_REFINE: u8 = 2;
+const KIND_CURSOR: u8 = 3;
+
+fn with_header(kind: u8, flag: u8, capture_us: u64, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(10 + data.len());
+    out.extend_from_slice(&[kind, flag]);
+    out.extend_from_slice(&capture_us.to_le_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+/// `[1, quadro completo?, instante da captura em µs (8 bytes, LE), H.264 Annex B]`
+pub fn video_frame(key: bool, capture_us: u64, annexb: &[u8]) -> Vec<u8> {
+    with_header(KIND_VIDEO, u8::from(key), capture_us, annexb)
+}
+
+/// `[2, 0, instante da captura em µs (8 bytes, LE), PNG]`
+pub fn refine_frame(capture_us: u64, png: &[u8]) -> Vec<u8> {
+    with_header(KIND_REFINE, 0, capture_us, png)
+}
+
+/// `[3, 0, ponto quente x, y, largura, altura (2 bytes LE cada), RGBA]`
+pub fn cursor_shape(hot_x: u16, hot_y: u16, w: u16, h: u16, rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(10 + rgba.len());
+    out.extend_from_slice(&[KIND_CURSOR, 0]);
+    for v in [hot_x, hot_y, w, h] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(rgba);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_as_mensagens_da_pagina() {
+        assert_eq!(
+            parse_client(r#"{"t":"mouse_move","x":65535,"y":0}"#),
+            Ok(ClientMsg::MouseMove { x: 65535, y: 0 })
+        );
+        assert_eq!(
+            parse_client(r#"{"t":"mouse_button","b":"right","down":true}"#),
+            Ok(ClientMsg::MouseButton {
+                b: Button::Right,
+                down: true
+            })
+        );
+        assert_eq!(
+            parse_client(r#"{"t":"action","a":"ctrl_alt_del"}"#),
+            Ok(ClientMsg::Action {
+                a: ActionKind::CtrlAltDel
+            })
+        );
+        assert_eq!(parse_client(r#"{"t":"blur"}"#), Ok(ClientMsg::Blur));
+        assert!(matches!(
+            parse_client(
+                r#"{"t":"key","code":"KeyA","key":"a","down":true,"ctrl":false,"alt":false,"meta":false,"altgr":false}"#
+            ),
+            Ok(ClientMsg::Key(_))
+        ));
+    }
+
+    #[test]
+    fn mensagem_ruim_e_erro_nunca_panico() {
+        for s in [
+            "",
+            "{",
+            "[]",
+            r#"{"t":"nao_existe"}"#,
+            r#"{"t":"mouse_move","x":70000,"y":0}"#,
+            r#"{"t":"mouse_move"}"#,
+        ] {
+            assert_eq!(parse_client(s), Err(ProtoError::Malformed), "{s}");
+        }
+        assert_eq!(
+            parse_client(&format!(
+                r#"{{"t":"text","s":"{}"}}"#,
+                "a".repeat(MAX_TEXT_CHARS + 1)
+            )),
+            Err(ProtoError::Malformed)
+        );
+        assert_eq!(
+            parse_client(&" ".repeat(MAX_TEXT_MSG + 1)),
+            Err(ProtoError::TooBig)
+        );
+    }
+
+    #[test]
+    fn cabecalho_do_quadro_de_video() {
+        let f = video_frame(true, 0x0102030405060708, &[9, 9]);
+        assert_eq!(f, vec![1, 1, 8, 7, 6, 5, 4, 3, 2, 1, 9, 9]);
+        assert_eq!(&refine_frame(1, &[7])[..2], &[2, 0]);
+        assert_eq!(
+            cursor_shape(1, 2, 3, 4, &[5]),
+            vec![3, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5]
+        );
+    }
+
+    #[test]
+    fn mensagens_do_desktop_saem_com_o_campo_t() {
+        assert_eq!(
+            serde_json::to_string(&ServerMsg::TakenOver).unwrap(),
+            r#"{"t":"taken_over"}"#
+        );
+        assert!(serde_json::to_string(&ServerMsg::Alive { ts_us: 5 })
+            .unwrap()
+            .contains(r#""t":"alive""#));
+    }
+}

@@ -1144,7 +1144,7 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 
 `next_step`: com `dev_loopback` → `Bind(127.0.0.1:8770)`, sempre. Sem endereço do Tailscale → `WaitTailscale` (quem chama tenta de novo em `RETRY_EVERY`, para sempre). Com endereço e sem certificado → `FetchCert`. Com os dois → `Bind(<endereço do Tailscale>:port)`. **Nunca devolve outro endereço.** A cada `CERT_RECHECK_EVERY` quem chama roda `tailscale cert` de novo (o Tailscale renova quando falta pouco) e recarrega o certificado se o arquivo mudou.
 
-- [ ] **Step 1: Escrever os testes que falham:**
+- [x] **Step 1: Escrever os testes que falham:**
 
   ```rust
   // proto.rs
@@ -1214,10 +1214,10 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.**
-- [ ] **Step 3: Implementar** os quatro arquivos.
-- [ ] **Step 4: Rodar e ver passar.** `cargo test --workspace` → os testes da fase 1 (90, 5 e 13) continuam verdes.
-- [ ] **Step 5: Commit:** `feat(fase2): mensagens, configuracao, registro de acessos e espera pela rede`.
+- [x] **Step 2: Rodar e ver falhar.**
+- [x] **Step 3: Implementar** os quatro arquivos.
+- [x] **Step 4: Rodar e ver passar.** `cargo test --workspace` → os testes da fase 1 (90, 5 e 13) continuam verdes. **Feito em 2026-12-11:** 53 testes no pacote (10 novos); nenhuma biblioteca nova; clippy e fmt limpos; `cargo test --workspace` com 90, 5, 13 e 53. Escolhas do agente: `ts` do registro de acessos é em segundos desde 1970; sem nenhum acesso registrado, `failed_since` conta todas as senhas erradas; a porta do modo de desenvolvimento ficou na constante `DEV_PORT`.
+- [x] **Step 5: Commit:** `feat(fase2): mensagens, configuracao, registro de acessos e espera pela rede`.
 
 ---
 

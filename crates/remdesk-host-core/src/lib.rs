@@ -1,14 +1,18 @@
 //! Lógica pura do programa do desktop (fase 2). Nada aqui fala com o Windows nem com a rede:
 //! tudo compila e testa em qualquer sistema.
 
+pub mod accesslog;
+pub mod config;
 pub mod geometry;
 pub mod identity;
 pub mod keys;
 pub mod limiter;
+pub mod listen;
 pub mod origin;
 pub mod pacing;
 pub mod password;
 pub mod pressed;
+pub mod proto;
 pub mod session;
 
 /// Identificador estável de um aparelho no Tailscale (o `StableID` do whois).
