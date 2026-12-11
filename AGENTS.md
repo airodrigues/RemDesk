@@ -175,7 +175,8 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
       - Ao iniciar, um aviso se alguma placa estiver com `WeakHostReceive` ligado (lido pela API do Windows; hoje nenhuma está).
       - Nesta tarefa a conexão de trabalho só faz ping e pong; a tela vem na Tarefa 9.
     - **Bibliotecas novas:** `rustls` e `tokio-rustls` com `ring` (o `aws-lc` não entrou), `async-trait`, `getrandom` e `windows`; nos testes, `tokio-tungstenite`, `futures-util` e `tower`. Licenças MIT, Apache, ISC ou BSD; nada GPL; nenhuma ferramenta nova.
-    - **Testes:** 12 no pacote, mais 1 no núcleo (`SessionManager::accepts`, que confere o código sem mexer na sessão). `cargo test --workspace` passa com 90, 5, 13, 12 e 54; clippy e fmt limpos.
+    - **Duas falhas achadas na revisão do próprio agente e corrigidas, com teste que falhou antes:** (1) 20 senhas erradas mandadas ao mesmo tempo pelo mesmo aparelho eram todas conferidas antes de o primeiro erro contar; agora um login espera o outro (conferir o limite, a senha e anotar o erro é um passo só), e só 5 são conferidas. (2) Se o Tailscale não informasse os endereços do desktop, o próprio desktop seria aceito (o whois dele responde com o login do dono); agora o endereço onde o programa escuta sempre conta como o do próprio desktop.
+    - **Testes:** 15 no pacote, mais 1 no núcleo (`SessionManager::accepts`, que confere o código sem mexer na sessão). `cargo test --workspace` passa com 90, 5, 13, 15 e 54; clippy e fmt limpos.
     - **Conferido à mão no modo de desenvolvimento**, no navegador embutido, com pasta e senha de teste aleatória na pasta temporária da sessão:
       - escuta só em `127.0.0.1:8770`;
       - senha errada: "Senha incorreta.";
@@ -184,7 +185,7 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
       - "Último acesso" e "senhas erradas desde então" certos.
     - **Achado e corrigido:** com o Tailscale desligado, `tailscale ip -4` devolve o endereço antigo e o programa desistia (erro 10049 ao escutar). Agora o endereço vem do `tailscale status --json`, só com o Tailscale conectado, e a escuta que falha vira espera (conferido: 12 s esperando, sem sair).
     - **O Tailscale do desktop estava desligado de novo às 18:29** (`WantRunning: false`, como às 13:15). Ninguém sabe quem desliga; o agente não religou sem perguntar.
-    - **Falta (Step 3 do plano):** com o Tailscale ligado, rodar o modo de verdade e conferir que a escuta fica só no endereço do Tailscale (a configuração e o certificado de teste ficam na pasta temporária da sessão, `t8`, apagada no fim). A página por HTTPS de verdade só abre de outro aparelho do dono (o próprio desktop é recusado de propósito).
+    - **Falta (Step 3 do plano):** com o Tailscale ligado, rodar o modo de verdade e conferir que a escuta fica só no endereço do Tailscale. Daqui, o resultado certo é a conexão fechada antes do HTTPS (o próprio desktop é recusado). **O HTTPS de ponta a ponta (certificado, `ring`) ainda não foi provado:** só abrindo a página do S25 ou do notebook. A pasta de teste (`t8`, com a chave do certificado, o login do dono e a senha de teste) foi apagada; pedir o certificado de novo leva menos de 1 s.
     - **Escolhas do agente:** sem `axum-server`; o registro grava `connect` e `disconnect` na abertura e no fechamento da conexão de trabalho; no modo de desenvolvimento a página só vale por `127.0.0.1:8770`; o modo de verdade exige o Tailscale `Running`.
   - **Quedas da rede do desktop, investigadas em 2026-12-11 a pedido do dono (só leitura, nada mudado).** O dono notou a internet do PC caindo de tempos em tempos.
     - **Não é o RemDesk:** nenhum programa do projeto estava rodando, o serviço de teste já tinha sido removido, e nada do projeto mexe na placa de rede.

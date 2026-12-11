@@ -87,6 +87,9 @@ struct Inner {
     /// A conexão de trabalho que vale agora; as outras se fecham sozinhas.
     current: watch::Sender<Option<ConnId>>,
     log_lock: Mutex<()>,
+    /// Um login por vez: conferir o limite, a senha e anotar o erro é um passo só, senão
+    /// tentativas simultâneas do mesmo aparelho passariam todas antes do primeiro erro contar.
+    login_turn: tokio::sync::Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -117,6 +120,7 @@ impl AppState {
             sessions: Mutex::new(SessionManager::new()),
             current: watch::Sender::new(None),
             log_lock: Mutex::new(()),
+            login_turn: tokio::sync::Mutex::new(()),
         }))
     }
 
@@ -154,6 +158,15 @@ impl AppState {
             );
         }
     }
+}
+
+/// Os endereços do próprio desktop, sempre com o endereço onde o programa escuta: se o
+/// Tailscale não informar a lista, o próprio desktop continua recusado.
+pub fn own_with_bound(mut own: Vec<IpAddr>, bound: IpAddr) -> Vec<IpAddr> {
+    if !own.contains(&bound) {
+        own.push(bound);
+    }
+    own
 }
 
 fn unix_secs() -> u64 {
@@ -293,6 +306,7 @@ async fn login(
         return error(StatusCode::BAD_REQUEST, "Pedido inválido.");
     };
     let addr = peer.ip().to_canonical().to_string();
+    let _turn = st.0.login_turn.lock().await;
     if let Gate::Blocked { retry_after_secs } = lock(&st.0.limiter).check(&dev, Instant::now()) {
         st.log(AccessEvent::Blocked {
             ts: unix_secs(),
@@ -825,5 +839,69 @@ mod tests {
             log.contains(r#""ev":"connect""#) && log.contains(r#""ev":"disconnect""#),
             "{log}"
         );
+    }
+
+    #[tokio::test]
+    async fn logins_errados_ao_mesmo_tempo_nao_escapam_do_limite() {
+        let st = setup("corrida", Some(PW));
+        let mut tasks = Vec::new();
+        for _ in 0..20 {
+            let st = st.clone();
+            tasks.push(tokio::spawn(async move {
+                send(&st, login_req(ip(7), "errada-errada")).await.0
+            }));
+        }
+        let mut wrong = 0;
+        for t in tasks {
+            let status = t.await.unwrap();
+            assert!(status == StatusCode::UNAUTHORIZED || status == StatusCode::TOO_MANY_REQUESTS);
+        }
+        for l in access_log(&st).lines() {
+            wrong += usize::from(l.contains("wrong_password"));
+        }
+        assert_eq!(
+            wrong, 5,
+            "só 5 senhas podem ser conferidas antes do bloqueio"
+        );
+    }
+
+    #[tokio::test]
+    async fn pelo_https_o_endereco_chega_como_tlspeer() {
+        let st = setup("tlspeer", Some(PW));
+        let mut r = Request::builder()
+            .uri("/")
+            .header("host", NAME)
+            .body(Body::empty())
+            .unwrap();
+        r.extensions_mut()
+            .insert(ConnectInfo(crate::tls::TlsPeer(SocketAddr::new(
+                ip(7),
+                50000,
+            ))));
+        assert_eq!(
+            router(st.clone()).oneshot(r).await.unwrap().status(),
+            StatusCode::OK
+        );
+        let mut r = Request::builder()
+            .uri("/")
+            .header("host", NAME)
+            .body(Body::empty())
+            .unwrap();
+        r.extensions_mut()
+            .insert(ConnectInfo(crate::tls::TlsPeer(SocketAddr::new(
+                ip(9),
+                50000,
+            ))));
+        assert_eq!(
+            router(st).oneshot(r).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn o_endereco_de_escuta_sempre_conta_como_o_proprio_desktop() {
+        assert_eq!(own_with_bound(vec![], ip(1)), vec![ip(1)]);
+        assert_eq!(own_with_bound(vec![ip(1)], ip(1)), vec![ip(1)]);
+        assert_eq!(own_with_bound(vec![ip(2)], ip(1)), vec![ip(2), ip(1)]);
     }
 }

@@ -1281,7 +1281,7 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 - [ ] **Step 4: Commit.**
   **Feito em 2026-12-11 (parcial):**
   - **Código:** pacote `crates/remdesk-host` (programa `remdesk`): `server.rs`, `tls.rs`, `tailscale.rs`, `winnet.rs`, `console.rs`, `main.rs` e a página mínima `assets/login.html`. O núcleo ganhou `SessionManager::accepts`, que confere o código sem mexer na sessão (com teste).
-  - **Testes:** 12 no pacote. São os casos do Step 1, mais o modo de desenvolvimento, uma conexão de verdade (abre, responde ao ping e cai com `taken_over` num novo login) e o "só há endereço com o Tailscale conectado". `cargo test --workspace` passa com 90, 5, 13, 12 e 54; clippy e fmt limpos.
+  - **Testes:** 12 no pacote. São os casos do Step 1, mais o modo de desenvolvimento, uma conexão de verdade (abre, responde ao ping e cai com `taken_over` num novo login) e o "só há endereço com o Tailscale conectado". `cargo test --workspace` passa com 90, 5, 13, 15 e 54; clippy e fmt limpos.
   - **Bibliotecas novas:** `rustls` e `tokio-rustls` (com `ring`, sem `aws-lc`, conferido com `cargo tree -i`), `async-trait`, `getrandom` e `windows`; nos testes, `tokio-tungstenite`, `futures-util` e `tower`. Nada GPL; nenhuma ferramenta nova.
   - **Conferido à mão no modo de desenvolvimento**, com pasta e senha de teste aleatórias na pasta temporária da sessão:
     - a escuta ficou só em `127.0.0.1:8770`;
@@ -1291,6 +1291,8 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
     - o registro de acessos ganhou `wrong_password`, `connect` e `disconnect`;
     - o `set-password` pela entrada redirecionada gravou só o resumo, recusou senha curta e recusou senhas diferentes.
   - **Achado e corrigido:** com o Tailscale desligado, o `tailscale ip -4` ainda devolve o endereço antigo, e o programa desistia ao tentar escutar nele (erro 10049). Agora o endereço vem do `tailscale status --json`, só com `BackendState` = `Running`, e erro ao escutar vira espera.
+  - **Corrigido depois de uma revisão, com teste que falhou antes:** logins simultâneos do mesmo aparelho escapavam do limite (agora um espera o outro); o endereço de escuta sempre conta como o do próprio desktop. 15 testes no pacote.
+  - **Para a Tarefa 9:** uma conexão que morre calada nunca se desliga, e os 300 s não começam a contar; o sinal de vida tem de fechar a conexão cuja página ficou muda.
   - **Falta:** conferir o modo de verdade (a escuta só no endereço do Tailscale). Às 18:29 o Tailscale do desktop estava desligado de novo (`WantRunning: false`); o agente não o religou sem perguntar.
 
 ### Task 9: Captura, compressor, refinamento e ponteiro (esboço; depende de R5, R6, R8)

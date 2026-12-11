@@ -212,7 +212,7 @@ async fn serve(cfg: HostConfig, dev: bool, dir: PathBuf) -> Result<(), String> {
         }
     };
 
-    let own = tailnet.own_addrs().await;
+    let own = server::own_with_bound(tailnet.own_addrs().await, addr.ip());
     let state = AppState::new(cfg.clone(), tailnet.clone(), dir, own, false, site);
     let listener = tls::TlsListener::start(tcp, tls::acceptor(store.clone())?, state.clone())
         .map_err(|e| format!("não consegui escutar em {addr}: {e}"))?;
