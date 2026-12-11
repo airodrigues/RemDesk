@@ -5,8 +5,9 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -16,18 +17,25 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use futures_util::stream::SplitSink;
+use futures_util::{SinkExt, StreamExt};
 use remdesk_host_core::accesslog::{self, AccessEvent};
 use remdesk_host_core::config::HostConfig;
 use remdesk_host_core::identity::{IdentityPolicy, Refusal};
+use remdesk_host_core::keys::{classify, KeyMode};
 use remdesk_host_core::limiter::{Gate, LoginLimiter};
 use remdesk_host_core::origin::{host_ok, origin_ok};
 use remdesk_host_core::password::{verify_password, Verify};
-use remdesk_host_core::proto::{parse_client, ClientMsg, ProtoError, ServerMsg};
+use remdesk_host_core::pressed::{Inject, Pressed};
+use remdesk_host_core::proto::{self, parse_client, ClientMsg, ProtoError, ServerMsg};
 use remdesk_host_core::session::{Attach, ConnId, SessionManager};
 use remdesk_host_core::DeviceId;
 use serde::Deserialize;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
+use crate::inject::{events, mouse_to, wheel};
+use crate::pipeline::{Batch, Ctl, Injector, Out, Stats, View};
+use crate::refine::refine_png;
 use crate::tailscale::Tailnet;
 
 pub const PASSWORD_FILE: &str = "senha.txt";
@@ -86,6 +94,7 @@ struct Inner {
     sessions: Mutex<SessionManager>,
     /// A conexão de trabalho que vale agora; as outras se fecham sozinhas.
     current: watch::Sender<Option<ConnId>>,
+    desk: Arc<dyn crate::pipeline::Desk>,
     log_lock: Mutex<()>,
     /// Um login por vez: conferir o limite, a senha e anotar o erro é um passo só, senão
     /// tentativas simultâneas do mesmo aparelho passariam todas antes do primeiro erro contar.
@@ -104,6 +113,7 @@ impl AppState {
         own_addrs: Vec<IpAddr>,
         dev: bool,
         site: Site,
+        desk: Arc<dyn crate::pipeline::Desk>,
     ) -> AppState {
         let policy = IdentityPolicy {
             owner_login: config.owner_login.clone(),
@@ -119,6 +129,7 @@ impl AppState {
             limiter: Mutex::new(LoginLimiter::new()),
             sessions: Mutex::new(SessionManager::new()),
             current: watch::Sender::new(None),
+            desk,
             log_lock: Mutex::new(()),
             login_turn: tokio::sync::Mutex::new(()),
         }))
@@ -392,17 +403,166 @@ fn server_text(msg: &ServerMsg) -> Message {
 }
 
 /// A conexão de trabalho. Nesta etapa: ping e pong, e cair quando outra conexão assume.
-async fn work(st: AppState, conn: ConnId, mut socket: WebSocket, peer: SocketAddr) {
+/// Nada chegou da página nesse tempo (nem a resposta ao Ping): a conexão morreu calada.
+const QUIET: Duration = Duration::from_secs(15);
+/// O desktop manda um Ping do WebSocket nesse ritmo; o navegador responde sozinho.
+const PING_EVERY: Duration = Duration::from_secs(5);
+/// Um envio que não sai nesse tempo derruba a conexão.
+const SEND_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// O que esta conexão segura. Ao sair por qualquer caminho (fim, queda, troca de aparelho,
+/// pânico), solta o que apertou, para a thread de vídeo e devolve o pedido de tela acordada.
+struct Conn {
+    pressed: Pressed,
+    inj: Box<dyn Injector>,
+    ctl: std::sync::mpsc::Sender<Ctl>,
+    _awake: Option<Box<dyn Send>>,
+}
+
+impl Conn {
+    fn handle(&mut self, m: ClientMsg, view: &Mutex<View>, small: &mpsc::Sender<Message>) {
+        match m {
+            ClientMsg::Ping { t0 } => {
+                let _ = small.try_send(server_text(&ServerMsg::Pong {
+                    t0,
+                    ts_us: now_us(),
+                }));
+            }
+            ClientMsg::MouseMove { x, y } => {
+                let ev = {
+                    let v = lock(view);
+                    mouse_to(&v.layout, v.monitor, x, y)
+                };
+                if let Some(ev) = ev {
+                    self.inj.send(&[ev]);
+                }
+            }
+            ClientMsg::MouseButton { b, down } => {
+                let e = events(&self.pressed.button(b, down));
+                self.inj.send(&e);
+            }
+            ClientMsg::Wheel { dx, dy } => self.inj.send(&wheel(dx, dy)),
+            ClientMsg::Key(ev) => {
+                let e = events(&self.pressed.key(classify(&ev, KeyMode::Mixed)));
+                self.inj.send(&e);
+            }
+            ClientMsg::Text { s } => self.inj.send(&events(&[Inject::Text(s)])),
+            ClientMsg::Blur => {
+                let e = events(&self.pressed.release_all());
+                self.inj.send(&e);
+            }
+            ClientMsg::Monitor { id } => {
+                let _ = self.ctl.send(Ctl::Select(id));
+            }
+            ClientMsg::Keyframe => {
+                let _ = self.ctl.send(Ctl::Keyframe);
+            }
+            // Ctrl+Alt+Del e Bloquear: Tarefas 15 e 16
+            ClientMsg::Action { .. } => {}
+        }
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let e = events(&self.pressed.release_all());
+        self.inj.send(&e);
+        let _ = self.ctl.send(Ctl::Stop);
+    }
+}
+
+async fn put(sink: &mut SplitSink<WebSocket, Message>, m: Message) -> bool {
+    matches!(
+        tokio::time::timeout(SEND_TIMEOUT, sink.send(m)).await,
+        Ok(Ok(()))
+    )
+}
+
+/// A escrita: os lotes da thread de vídeo (um por vez) e as respostas pequenas.
+async fn write_loop(
+    mut sink: SplitSink<WebSocket, Message>,
+    mut batches: mpsc::Receiver<Batch>,
+    mut small: mpsc::Receiver<Message>,
+    ctl: std::sync::mpsc::Sender<Ctl>,
+    stats: Arc<Stats>,
+) {
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    let mut video_on = true;
+    loop {
+        tokio::select! {
+            biased;
+            m = small.recv() => {
+                let Some(m) = m else { return };
+                let close = matches!(m, Message::Close(_));
+                if !put(&mut sink, m).await || close {
+                    return;
+                }
+            }
+            b = batches.recv(), if video_on => match b {
+                // a thread de vídeo não começou ou parou: segue só com o mouse e o teclado
+                None => video_on = false,
+                Some(b) => {
+                    for item in b.items {
+                        let m = match item {
+                            Out::Text(t) => Message::Text(t.into()),
+                            Out::Binary(v) => Message::Binary(v.into()),
+                            Out::Refine { seq, capture_us, rgba } => {
+                                let png = tokio::task::spawn_blocking(move || refine_png(&rgba)).await;
+                                match png {
+                                    // uma imagem nova chegou enquanto o PNG era feito: não vale mais
+                                    Ok(Ok(p)) if stats.seq.load(Ordering::Relaxed) == seq => {
+                                        Message::Binary(proto::refine_frame(capture_us, &p).into())
+                                    }
+                                    _ => continue,
+                                }
+                            }
+                        };
+                        if !put(&mut sink, m).await {
+                            return;
+                        }
+                    }
+                    let _ = ctl.send(Ctl::Drained { at: Instant::now() });
+                }
+            },
+            _ = ping.tick() => {
+                if !put(&mut sink, Message::Ping(Default::default())).await {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
     let addr = peer.ip().to_canonical().to_string();
     st.log(AccessEvent::Connect {
         ts: unix_secs(),
         addr: addr.clone(),
     });
+    let desk = st.0.desk.clone();
+    let session = desk.start();
+    let (small_tx, small_rx) = mpsc::channel::<Message>(8);
+    let (sink, mut stream) = socket.split();
+    let mut writer = tokio::spawn(write_loop(
+        sink,
+        session.batches,
+        small_rx,
+        session.ctl.clone(),
+        session.stats.clone(),
+    ));
+    let mut c = Conn {
+        pressed: Pressed::new(),
+        inj: desk.injector(),
+        ctl: session.ctl,
+        _awake: desk.awake(),
+    };
+    let view = session.view;
     let mut current = st.0.current.subscribe();
     loop {
         if *current.borrow_and_update() != Some(conn) {
-            let _ = socket.send(server_text(&ServerMsg::TakenOver)).await;
-            let _ = socket.send(Message::Close(None)).await;
+            let _ = small_tx.try_send(server_text(&ServerMsg::TakenOver));
+            let _ = small_tx.try_send(Message::Close(None));
+            let _ = tokio::time::timeout(Duration::from_secs(1), &mut writer).await;
             break;
         }
         tokio::select! {
@@ -411,22 +571,22 @@ async fn work(st: AppState, conn: ConnId, mut socket: WebSocket, peer: SocketAdd
                     break;
                 }
             }
-            msg = socket.recv() => match msg {
-                Some(Ok(Message::Text(t))) => match parse_client(t.as_str()) {
-                    Ok(ClientMsg::Ping { t0 }) => {
-                        let pong = ServerMsg::Pong { t0, ts_us: now_us() };
-                        if socket.send(server_text(&pong)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(_) | Err(ProtoError::Malformed) => {}
+            _ = &mut writer => break,
+            r = tokio::time::timeout(QUIET, stream.next()) => match r {
+                Err(_) => break,
+                Ok(Some(Ok(Message::Text(t)))) => match parse_client(t.as_str()) {
+                    Ok(m) => c.handle(m, &view, &small_tx),
+                    Err(ProtoError::Malformed) => {}
                     Err(ProtoError::TooBig) => break,
                 },
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => {}
+                Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) | Ok(None) => break,
+                // a resposta ao Ping e outras: só contam como "a página está viva"
+                Ok(Some(Ok(_))) => {}
             },
         }
     }
+    writer.abort();
+    drop(c);
     lock(&st.0.sessions).detach(conn, Instant::now());
     st.log(AccessEvent::Disconnect {
         ts: unix_secs(),
@@ -437,6 +597,8 @@ async fn work(st: AppState, conn: ConnId, mut socket: WebSocket, peer: SocketAdd
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inject::Ev;
+    use crate::pipeline::fake::FakeDesk;
     use crate::tailscale::Tailnet;
     use axum::body::Body;
     use axum::extract::ConnectInfo;
@@ -499,6 +661,16 @@ mod tests {
     }
 
     fn setup_with(tag: &str, password: Option<&str>, dev: bool, site: Option<Site>) -> AppState {
+        setup_desk(tag, password, dev, site, None)
+    }
+
+    fn setup_desk(
+        tag: &str,
+        password: Option<&str>,
+        dev: bool,
+        site: Option<Site>,
+        desk: Option<Arc<FakeDesk>>,
+    ) -> AppState {
         let dir = temp_dir(tag);
         if let Some(p) = password {
             let hash = remdesk_host_core::password::hash_password(p).unwrap();
@@ -516,6 +688,7 @@ mod tests {
         ))
         .unwrap();
         let site = site.unwrap_or_else(|| Site::for_config(&cfg, dev));
+        let desk = desk.unwrap_or_else(|| Arc::new(FakeDesk::new(10)));
         AppState::new(
             cfg,
             Arc::new(FakeTailnet { peers }),
@@ -523,6 +696,7 @@ mod tests {
             vec![ip(1)],
             dev,
             site,
+            desk,
         )
     }
 
@@ -773,36 +947,35 @@ mod tests {
         assert_eq!(send(&st, by_name).await.0, StatusCode::FORBIDDEN);
     }
 
-    #[tokio::test]
-    async fn conexao_de_trabalho_abre_responde_e_cai_com_um_novo_login() {
-        use futures_util::{SinkExt, StreamExt};
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-        use tokio_tungstenite::tungstenite::Message;
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
 
+    /// Programa de verdade em `127.0.0.1`, com o desktop falso, e um login.
+    async fn serve_dev(tag: &str, desk: Arc<FakeDesk>) -> (AppState, String, String) {
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = tcp.local_addr().unwrap().port();
         let origin = format!("http://127.0.0.1:{port}");
-        let host = format!("127.0.0.1:{port}");
         let site = Site {
             host: "127.0.0.1".into(),
             port,
             origin: origin.clone(),
         };
-        let st = setup_with("ws", Some(PW), true, Some(site));
+        let st = setup_desk(tag, Some(PW), true, Some(site), Some(desk));
         let app = router(st.clone()).into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(tcp, app).await.unwrap() });
+        (st, format!("127.0.0.1:{port}"), origin)
+    }
 
-        let login = |st: AppState| {
-            let (h, o) = (host.clone(), origin.clone());
-            async move {
-                let body = Some(serde_json::json!({ "password": PW }).to_string());
-                let r = req("POST", "/api/login", loopback(), &h, Some(&o), body);
-                send(&st, r).await.1["token"].as_str().unwrap().to_string()
-            }
-        };
-        let token = login(st.clone()).await;
+    async fn login_dev(st: &AppState, host: &str, origin: &str) -> String {
+        let body = Some(serde_json::json!({ "password": PW }).to_string());
+        let r = req("POST", "/api/login", loopback(), host, Some(origin), body);
+        send(st, r).await.1["token"].as_str().unwrap().to_string()
+    }
 
-        let mut r = format!("ws://127.0.0.1:{port}/api/session")
+    async fn open_ws(host: &str, origin: &str, token: &str) -> Ws {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut r = format!("ws://{host}/api/session")
             .into_client_request()
             .unwrap();
         r.headers_mut().insert("origin", origin.parse().unwrap());
@@ -810,22 +983,49 @@ mod tests {
             "sec-websocket-protocol",
             format!("remdesk, t.{token}").parse().unwrap(),
         );
-        let (mut ws, resp) = tokio_tungstenite::connect_async(r).await.unwrap();
+        let (ws, resp) = tokio_tungstenite::connect_async(r).await.unwrap();
         assert_eq!(resp.headers()["sec-websocket-protocol"], "remdesk");
+        ws
+    }
 
+    /// Lê até achar uma mensagem de texto com este `t`.
+    async fn wait_text(ws: &mut Ws, t: &str) -> serde_json::Value {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        loop {
+            let m = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+                .await
+                .expect("a tempo")
+                .unwrap()
+                .unwrap();
+            if let Message::Text(s) = m {
+                let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+                if v["t"] == t {
+                    return v;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn conexao_de_trabalho_abre_responde_e_cai_com_um_novo_login() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (st, host, origin) = serve_dev("ws", Arc::new(FakeDesk::new(10))).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+
+        let hello = wait_text(&mut ws, "hello").await;
+        assert_eq!(hello["monitor"], 1);
+        wait_text(&mut ws, "video_config").await;
         ws.send(Message::text(r#"{"t":"ping","t0":1.5}"#))
             .await
             .unwrap();
-        let pong: serde_json::Value = loop {
-            match ws.next().await.unwrap().unwrap() {
-                Message::Text(t) => break serde_json::from_str(&t).unwrap(),
-                _ => continue,
-            }
-        };
-        assert_eq!(pong["t"], "pong");
+        let pong = wait_text(&mut ws, "pong").await;
         assert_eq!(pong["t0"], 1.5);
 
-        let _ = login(st.clone()).await;
+        let _ = login_dev(&st, &host, &origin).await;
         let mut taken_over = false;
         while let Some(Ok(m)) = ws.next().await {
             if let Message::Text(t) = m {
@@ -839,6 +1039,51 @@ mod tests {
             log.contains(r#""ev":"connect""#) && log.contains(r#""ev":"disconnect""#),
             "{log}"
         );
+    }
+
+    #[tokio::test]
+    async fn tecla_apertada_e_solta_quando_a_conexao_cai() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("solta", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        let key = r#"{"t":"key","code":"ControlLeft","key":"Control","down":true,"ctrl":true,"alt":false,"meta":false,"altgr":false}"#;
+        ws.send(Message::text(key)).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        drop(ws); // a conexão cai sem aviso
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let evs = desk.events.lock().unwrap().clone();
+        let ctrl = |up| Ev::Key {
+            code: 0x1D,
+            extended: false,
+            up,
+        };
+        assert_eq!(
+            evs,
+            vec![ctrl(false), ctrl(true)],
+            "apertou e soltou o Ctrl"
+        );
+    }
+
+    #[tokio::test]
+    async fn conexao_que_nao_le_nao_acumula_quadros() {
+        let desk = Arc::new(FakeDesk::new(2 << 20));
+        let (st, host, origin) = serve_dev("lenta", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let ws = open_ws(&host, &origin, &token).await;
+        // a página não lê nada por 2 s
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let stats = desk.stats.lock().unwrap().clone().expect("vídeo começou");
+        let encoded = stats.encoded.load(std::sync::atomic::Ordering::SeqCst);
+        let skipped = stats.skipped.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(encoded >= 1, "comprimiu algo: {encoded}");
+        assert!(encoded < 40, "parou de comprimir: {encoded}");
+        assert!(skipped > 100, "descartou as velhas: {skipped}");
+        drop(ws);
     }
 
     #[tokio::test]

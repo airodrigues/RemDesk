@@ -1,0 +1,833 @@
+//! A conexão de trabalho por dentro: a thread de vídeo (captura, compressor, imagem exata,
+//! ponteiro) e o que ela entrega à escrita do WebSocket.
+//!
+//! Nada de fila: a captura guarda só a imagem mais nova, e nada novo é comprimido enquanto o
+//! lote anterior não saiu pela rede (Tarefa 6). `Video::step` não sabe de thread nem de
+//! relógio: recebe o instante de fora, e por isso tem teste.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use remdesk_host_core::geometry::Layout;
+use remdesk_host_core::pacing::{IdleStep, IdleTracker, LatestSlot, RateController, SendGate};
+use remdesk_host_core::proto::{self, ScreenKind, ServerMsg};
+
+use crate::capture::{Captured, Frame, PointerShape, PointerTip, PointerUpdate, ScreenSource};
+use crate::encode::{EncodeError, VideoEncoder};
+use crate::refine::Rgba;
+
+pub const FPS: u32 = 60;
+/// Intervalo mínimo entre dois quadros comprimidos (teto de 60 por segundo).
+pub const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / FPS as u64);
+
+/// Os monitores e o mostrado agora; a leitura usa para a posição do mouse.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct View {
+    pub layout: Layout,
+    pub monitor: u32,
+}
+
+pub enum Ctl {
+    Select(u32),
+    Keyframe,
+    /// A escrita terminou de mandar o lote anterior.
+    Drained {
+        at: Instant,
+    },
+    Stop,
+}
+
+pub enum Out {
+    Text(String),
+    Binary(Vec<u8>),
+    /// Imagem exata ainda sem o PNG: a escrita faz o PNG fora desta thread e a descarta se
+    /// uma imagem nova chegou antes (`Stats::seq` mudou).
+    Refine {
+        seq: u64,
+        capture_us: u64,
+        rgba: Rgba,
+    },
+}
+
+/// Um lote segura o portão até a escrita confirmar que saiu; só o tempo de saída de lote
+/// com quadro de vídeo conta para a taxa (a thread de vídeo guarda isso).
+pub struct Batch {
+    pub items: Vec<Out>,
+}
+
+/// Números que a conexão e os testes leem.
+#[derive(Default)]
+pub struct Stats {
+    pub encoded: AtomicU64,
+    pub skipped: AtomicU64,
+    /// Número da imagem mais nova capturada.
+    pub seq: AtomicU64,
+}
+
+pub type MakeEncoder<S, E> = Box<dyn FnMut(&mut S, u32) -> Result<E, String> + Send>;
+
+pub struct Video<S: ScreenSource, E: VideoEncoder> {
+    src: S,
+    make: MakeEncoder<S, E>,
+    enc: Option<E>,
+    slot: LatestSlot<Frame>,
+    gate: SendGate,
+    in_flight_video: bool,
+    rate: RateController,
+    kbps_set: u32,
+    idle: IdleTracker,
+    last_encode: Option<Instant>,
+    want_key: bool,
+    hello_sent: bool,
+    config_sent: bool,
+    monitors_changed: bool,
+    tip: Option<PointerTip>,
+    shape: Option<PointerShape>,
+    view: Arc<Mutex<View>>,
+    stats: Arc<Stats>,
+}
+
+fn text(m: &ServerMsg) -> Out {
+    Out::Text(serde_json::to_string(m).unwrap_or_default())
+}
+
+fn lock(v: &Mutex<View>) -> std::sync::MutexGuard<'_, View> {
+    v.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
+    pub fn new(
+        mut src: S,
+        make: MakeEncoder<S, E>,
+        view: Arc<Mutex<View>>,
+        stats: Arc<Stats>,
+        now: Instant,
+    ) -> Result<Self, String> {
+        let layout = src.layout();
+        let id = layout.pick(None).map(|m| m.id).ok_or("nenhum monitor")?;
+        src.select(id).map_err(|e| e.to_string())?;
+        *lock(&view) = View {
+            layout,
+            monitor: id,
+        };
+        let rate = RateController::new();
+        Ok(Video {
+            src,
+            make,
+            enc: None,
+            slot: LatestSlot::new(),
+            gate: SendGate::new(),
+            in_flight_video: false,
+            kbps_set: rate.kbps(),
+            rate,
+            idle: IdleTracker::new(now),
+            last_encode: None,
+            want_key: false,
+            hello_sent: false,
+            config_sent: false,
+            monitors_changed: false,
+            tip: None,
+            shape: None,
+            view,
+            stats,
+        })
+    }
+
+    pub fn control(&mut self, c: Ctl, _now: Instant) {
+        match c {
+            Ctl::Select(id) => {
+                if self.src.select(id).is_ok() {
+                    self.restart_encoder();
+                    lock(&self.view).monitor = id;
+                    self.monitors_changed = true;
+                }
+            }
+            Ctl::Keyframe => self.want_key = true,
+            Ctl::Drained { at } => {
+                let took = self.gate.on_drained(at);
+                if std::mem::take(&mut self.in_flight_video) {
+                    let kbps = self.rate.on_drained(took, FRAME_INTERVAL);
+                    if kbps != self.kbps_set {
+                        self.kbps_set = kbps;
+                        if let Some(e) = &mut self.enc {
+                            e.set_kbps(kbps);
+                        }
+                    }
+                }
+            }
+            Ctl::Stop => {}
+        }
+    }
+
+    fn restart_encoder(&mut self) {
+        self.enc = None;
+        self.config_sent = false;
+        let _ = self.slot.take();
+    }
+
+    fn pointer(&mut self, p: PointerUpdate) {
+        if p.tip.is_some() {
+            self.tip = p.tip;
+        }
+        if p.shape.is_some() {
+            self.shape = p.shape;
+        }
+    }
+
+    /// Espera até `wait` por uma imagem nova e guarda só a mais nova.
+    pub fn poll(&mut self, wait: Duration, now: Instant) -> Result<(), String> {
+        match self.src.next(wait).map_err(|e| e.to_string())? {
+            Captured::Frame(f, p) => {
+                self.slot.put(f);
+                self.stats
+                    .skipped
+                    .store(self.slot.skipped(), Ordering::Relaxed);
+                self.stats.seq.store(f.seq, Ordering::Relaxed);
+                self.idle.on_frame(now);
+                self.pointer(p);
+            }
+            Captured::PointerOnly(p) => self.pointer(p),
+            Captured::Nothing => {}
+            Captured::Lost => {
+                // o compressor só volta quando a captura nova existir (no próximo quadro)
+                self.restart_encoder();
+                let layout = self.src.layout();
+                let mut v = lock(&self.view);
+                if v.layout != layout {
+                    v.layout = layout;
+                    self.monitors_changed = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Com o portão aberto, monta o próximo lote.
+    pub fn ready(&mut self, now: Instant) -> Option<Batch> {
+        if !self.gate.can_encode() {
+            return None;
+        }
+        let mut items = Vec::new();
+        let view = lock(&self.view).clone();
+        if !self.hello_sent {
+            self.hello_sent = true;
+            self.monitors_changed = false;
+            items.push(text(&ServerMsg::Hello {
+                monitors: view.layout.monitors.clone(),
+                monitor: view.monitor,
+                screen: ScreenKind::Desktop,
+                ctrl_alt_del: false,
+                position_only: false,
+            }));
+        }
+        if std::mem::take(&mut self.monitors_changed) {
+            items.push(text(&ServerMsg::Monitors {
+                monitors: view.layout.monitors.clone(),
+                monitor: view.monitor,
+            }));
+        }
+        if let Some(tip) = self.tip.take() {
+            let (w, h) = view
+                .layout
+                .monitors
+                .iter()
+                .find(|m| m.id == view.monitor)
+                .map(|m| (m.w.clamp(1, 65536) as i32, m.h.clamp(1, 65536) as i32))
+                .unwrap_or((1, 1));
+            items.push(text(&ServerMsg::Cursor {
+                x: tip.x.clamp(0, w - 1) as u16,
+                y: tip.y.clamp(0, h - 1) as u16,
+                visible: tip.visible,
+            }));
+        }
+        if let Some(s) = self.shape.take() {
+            let small = |v: u32| v.min(u32::from(u16::MAX)) as u16;
+            items.push(Out::Binary(proto::cursor_shape(
+                small(s.hot_x),
+                small(s.hot_y),
+                small(s.image.w),
+                small(s.image.h),
+                &s.image.rgba,
+            )));
+        }
+        let mut video = false;
+        let due = self
+            .last_encode
+            .is_none_or(|t| now.saturating_duration_since(t) >= FRAME_INTERVAL);
+        if due {
+            let frame = match self.slot.take() {
+                Some(f) => Some(f),
+                None if self.want_key => self.src.last(),
+                None => None,
+            };
+            if let Some(f) = frame {
+                if let Some(mut out) = self.encode(&f) {
+                    items.append(&mut out);
+                    video = true;
+                    self.last_encode = Some(now);
+                }
+            }
+        }
+        if !video {
+            match self.idle.tick(now) {
+                IdleStep::SendRefine => {
+                    if let (Some(f), Ok(rgba)) = (self.src.last(), self.src.read_rgba()) {
+                        items.push(Out::Refine {
+                            seq: f.seq,
+                            capture_us: f.capture_us,
+                            rgba,
+                        });
+                    }
+                }
+                IdleStep::Heartbeat => items.push(text(&ServerMsg::Alive {
+                    ts_us: crate::server::now_us(),
+                })),
+                IdleStep::Nothing => {}
+            }
+        }
+        if items.is_empty() {
+            return None;
+        }
+        self.gate.on_handed(now);
+        self.in_flight_video = video;
+        Some(Batch { items })
+    }
+
+    /// Comprime um quadro; o primeiro de cada compressor vai precedido de `VideoConfig`.
+    fn encode(&mut self, f: &Frame) -> Option<Vec<Out>> {
+        if self.enc.is_none() {
+            // depois de uma queda da captura, o compressor só nasce quando ela existe de novo
+            let e = (self.make)(&mut self.src, self.rate.kbps()).ok()?;
+            self.enc = Some(e);
+            self.kbps_set = self.rate.kbps();
+            self.want_key = true;
+        }
+        let enc = self.enc.as_mut()?;
+        if std::mem::take(&mut self.want_key) {
+            enc.force_keyframe();
+        }
+        match enc.encode(f) {
+            Ok(e) => {
+                self.stats.encoded.fetch_add(1, Ordering::Relaxed);
+                let mut out = Vec::new();
+                if !self.config_sent {
+                    match enc.config() {
+                        Some((codec, w, h)) if e.key => {
+                            out.push(text(&ServerMsg::VideoConfig { codec, w, h }));
+                            self.config_sent = true;
+                        }
+                        // sem o quadro completo a página não consegue começar: pede outro
+                        _ => {
+                            self.want_key = true;
+                            return None;
+                        }
+                    }
+                }
+                out.push(Out::Binary(proto::video_frame(
+                    e.key,
+                    e.capture_us,
+                    &e.data,
+                )));
+                Some(out)
+            }
+            Err(EncodeError::Timeout) => None,
+            Err(EncodeError::Windows(_)) => {
+                self.enc = None;
+                self.config_sent = false;
+                None
+            }
+        }
+    }
+}
+
+/// O corpo da thread de vídeo.
+pub fn run<S: ScreenSource, E: VideoEncoder>(
+    mut v: Video<S, E>,
+    ctl: Receiver<Ctl>,
+    out: tokio::sync::mpsc::Sender<Batch>,
+) {
+    loop {
+        loop {
+            match ctl.try_recv() {
+                Ok(Ctl::Stop) | Err(TryRecvError::Disconnected) => return,
+                Ok(c) => v.control(c, Instant::now()),
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        if v.poll(Duration::from_millis(8), Instant::now()).is_err() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(b) = v.ready(Instant::now()) {
+            if out.blocking_send(b).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// O que a conexão precisa do desktop. O programa usa o `RealDesk`; os testes, um falso.
+pub trait Injector: Send {
+    fn send(&mut self, evs: &[crate::inject::Ev]);
+}
+
+pub struct Session {
+    pub ctl: std::sync::mpsc::Sender<Ctl>,
+    pub batches: tokio::sync::mpsc::Receiver<Batch>,
+    pub view: Arc<Mutex<View>>,
+    pub stats: Arc<Stats>,
+}
+
+pub trait Desk: Send + Sync {
+    /// Começa a thread de vídeo desta conexão.
+    fn start(&self) -> Session;
+    fn injector(&self) -> Box<dyn Injector>;
+    /// Pede tela acordada e acorda os monitores; o pedido dura enquanto o valor existir.
+    fn awake(&self) -> Option<Box<dyn Send>>;
+}
+
+/// Cria a thread de vídeo. A captura e o compressor nascem dentro dela.
+pub fn spawn<S, E, B>(build: B) -> Session
+where
+    S: ScreenSource + 'static,
+    E: VideoEncoder + 'static,
+    B: FnOnce(Arc<Mutex<View>>, Arc<Stats>) -> Result<Video<S, E>, String> + Send + 'static,
+{
+    let (ctl, ctl_rx) = std::sync::mpsc::channel();
+    let (out, batches) = tokio::sync::mpsc::channel(1);
+    let view = Arc::new(Mutex::new(View::default()));
+    let stats = Arc::new(Stats::default());
+    let (v2, s2) = (view.clone(), stats.clone());
+    let _ = std::thread::Builder::new()
+        .name("video".into())
+        .spawn(move || match build(v2, s2) {
+            Ok(v) => run(v, ctl_rx, out),
+            Err(e) => crate::log(&format!("vídeo indisponível: {e}")),
+        });
+    Session {
+        ctl,
+        batches,
+        view,
+        stats,
+    }
+}
+
+pub struct RealDesk;
+
+struct RealInjector;
+
+impl Injector for RealInjector {
+    fn send(&mut self, evs: &[crate::inject::Ev]) {
+        crate::inject::send(evs);
+    }
+}
+
+impl Desk for RealDesk {
+    fn start(&self) -> Session {
+        use crate::capture::DxgiSource;
+        use crate::encode::MfEncoder;
+        spawn(|view, stats| {
+            crate::encode::startup().map_err(|e| e.to_string())?;
+            let src = DxgiSource::new().map_err(|e| e.to_string())?;
+            for line in src.describe() {
+                crate::log(&line);
+            }
+            let make: MakeEncoder<DxgiSource, MfEncoder> = Box::new(|s, kbps| {
+                let gpu = s.gpu().ok_or("sem captura")?;
+                MfEncoder::new(&gpu, FPS, kbps).map_err(|e| e.to_string())
+            });
+            Video::new(src, make, view, stats, Instant::now())
+        })
+    }
+
+    fn injector(&self) -> Box<dyn Injector> {
+        Box::new(RealInjector)
+    }
+
+    fn awake(&self) -> Option<Box<dyn Send>> {
+        let a = crate::power::Awake::new().ok();
+        crate::power::wake_display();
+        a.map(|a| Box::new(a) as Box<dyn Send>)
+    }
+}
+
+#[cfg(test)]
+pub mod fake {
+    //! Tela e compressor falsos: os testes nunca tocam no desktop.
+
+    use super::*;
+    use crate::capture::CaptureError;
+    use crate::encode::Encoded;
+    use remdesk_host_core::geometry::Monitor;
+    use std::collections::VecDeque;
+
+    pub struct FakeSource {
+        pub layout: Layout,
+        pub script: VecDeque<Captured>,
+        /// Sem roteiro: uma imagem nova a cada chamada (tela sempre mudando).
+        pub endless: bool,
+        pub seq: u64,
+        pub last: Option<Frame>,
+        pub selected: Option<u32>,
+    }
+
+    impl FakeSource {
+        pub fn new(endless: bool) -> FakeSource {
+            FakeSource {
+                layout: Layout {
+                    monitors: vec![Monitor {
+                        id: 1,
+                        x: 0,
+                        y: 0,
+                        w: 100,
+                        h: 50,
+                        primary: true,
+                    }],
+                },
+                script: VecDeque::new(),
+                endless,
+                seq: 0,
+                last: None,
+                selected: None,
+            }
+        }
+        pub fn frame(&mut self, capture_us: u64) -> Captured {
+            self.seq += 1;
+            Captured::Frame(
+                Frame {
+                    capture_us,
+                    w: 100,
+                    h: 50,
+                    seq: self.seq,
+                },
+                PointerUpdate::default(),
+            )
+        }
+    }
+
+    impl ScreenSource for FakeSource {
+        fn layout(&self) -> Layout {
+            self.layout.clone()
+        }
+        fn select(&mut self, monitor: u32) -> Result<(), CaptureError> {
+            self.selected = Some(monitor);
+            Ok(())
+        }
+        fn next(&mut self, wait: Duration) -> Result<Captured, CaptureError> {
+            let c = match self.script.pop_front() {
+                Some(c) => c,
+                None if self.endless => {
+                    std::thread::sleep(wait);
+                    let us = self.seq;
+                    self.frame(us)
+                }
+                None => Captured::Nothing,
+            };
+            if let Captured::Frame(f, _) = &c {
+                self.last = Some(*f);
+            }
+            Ok(c)
+        }
+        fn last(&self) -> Option<Frame> {
+            self.last
+        }
+        fn read_rgba(&mut self) -> Result<Rgba, CaptureError> {
+            Ok(Rgba {
+                w: 2,
+                h: 1,
+                data: vec![1, 2, 3, 255, 4, 5, 6, 255],
+            })
+        }
+    }
+
+    pub struct FakeEncoder {
+        pub encoded: Arc<AtomicU64>,
+        pub kbps: Arc<Mutex<Vec<u32>>>,
+        pub bytes: usize,
+        pub key_next: bool,
+        pub configured: bool,
+    }
+
+    impl VideoEncoder for FakeEncoder {
+        fn config(&self) -> Option<(String, u32, u32)> {
+            self.configured
+                .then(|| ("avc1.640033".to_string(), 100, 50))
+        }
+        fn set_kbps(&mut self, kbps: u32) {
+            self.kbps.lock().unwrap().push(kbps);
+        }
+        fn force_keyframe(&mut self) {
+            self.key_next = true;
+        }
+        fn encode(&mut self, frame: &Frame) -> Result<Encoded, EncodeError> {
+            self.encoded.fetch_add(1, Ordering::SeqCst);
+            let key = std::mem::take(&mut self.key_next);
+            self.configured |= key;
+            Ok(Encoded {
+                key,
+                capture_us: frame.capture_us,
+                data: vec![7; self.bytes],
+            })
+        }
+    }
+
+    /// Desktop falso para os testes da conexão: tela sempre mudando, quadros de `bytes`.
+    pub struct FakeDesk {
+        pub bytes: usize,
+        pub events: Arc<Mutex<Vec<crate::inject::Ev>>>,
+        pub stats: Arc<Mutex<Option<Arc<Stats>>>>,
+    }
+
+    impl FakeDesk {
+        pub fn new(bytes: usize) -> FakeDesk {
+            FakeDesk {
+                bytes,
+                events: Arc::default(),
+                stats: Arc::default(),
+            }
+        }
+    }
+
+    struct FakeInjector(Arc<Mutex<Vec<crate::inject::Ev>>>);
+
+    impl Injector for FakeInjector {
+        fn send(&mut self, evs: &[crate::inject::Ev]) {
+            self.0.lock().unwrap().extend_from_slice(evs);
+        }
+    }
+
+    impl Desk for FakeDesk {
+        fn start(&self) -> Session {
+            let (bytes, slot) = (self.bytes, self.stats.clone());
+            spawn(move |view, stats| {
+                *slot.lock().unwrap() = Some(stats.clone());
+                let n = || Arc::new(AtomicU64::new(0));
+                let make = maker(bytes, n(), n(), Arc::default());
+                Video::new(FakeSource::new(true), make, view, stats, Instant::now())
+            })
+        }
+        fn injector(&self) -> Box<dyn Injector> {
+            Box::new(FakeInjector(self.events.clone()))
+        }
+        fn awake(&self) -> Option<Box<dyn Send>> {
+            None
+        }
+    }
+
+    pub fn maker(
+        bytes: usize,
+        made: Arc<AtomicU64>,
+        encoded: Arc<AtomicU64>,
+        kbps: Arc<Mutex<Vec<u32>>>,
+    ) -> MakeEncoder<FakeSource, FakeEncoder> {
+        Box::new(move |_src, _kbps| {
+            made.fetch_add(1, Ordering::SeqCst);
+            Ok(FakeEncoder {
+                encoded: encoded.clone(),
+                kbps: kbps.clone(),
+                bytes,
+                key_next: true,
+                configured: false,
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::*;
+    use super::*;
+
+    struct T {
+        v: Video<FakeSource, FakeEncoder>,
+        made: Arc<AtomicU64>,
+        encoded: Arc<AtomicU64>,
+        kbps: Arc<Mutex<Vec<u32>>>,
+        stats: Arc<Stats>,
+        t0: Instant,
+    }
+
+    fn setup() -> T {
+        let (made, encoded) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let kbps = Arc::new(Mutex::new(Vec::new()));
+        let stats = Arc::new(Stats::default());
+        let t0 = Instant::now();
+        let v = Video::new(
+            FakeSource::new(false),
+            maker(10, made.clone(), encoded.clone(), kbps.clone()),
+            Arc::new(Mutex::new(View::default())),
+            stats.clone(),
+            t0,
+        )
+        .unwrap();
+        T {
+            v,
+            made,
+            encoded,
+            kbps,
+            stats,
+            t0,
+        }
+    }
+
+    fn ms(t: &T, n: u64) -> Instant {
+        t.t0 + Duration::from_millis(n)
+    }
+
+    fn push_frame(t: &mut T, at: u64) {
+        let us = at * 1000;
+        let f = t.v.src.frame(us);
+        t.v.src.script.push_back(f);
+        let now = ms(t, at);
+        t.v.poll(Duration::ZERO, now).unwrap();
+    }
+
+    fn kinds(b: &Batch) -> Vec<String> {
+        b.items
+            .iter()
+            .map(|o| match o {
+                Out::Text(s) => serde_json::from_str::<serde_json::Value>(s).unwrap()["t"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                Out::Binary(v) => format!("bin{}", v[0]),
+                Out::Refine { .. } => "refine".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn primeiro_lote_tem_hello_config_e_o_quadro() {
+        let mut t = setup();
+        push_frame(&mut t, 0);
+        let b = t.v.ready(ms(&t, 0)).expect("lote");
+        assert_eq!(kinds(&b), ["hello", "video_config", "bin1"]);
+        // o quadro é completo
+        let Out::Binary(v) = &b.items[2] else {
+            panic!()
+        };
+        assert_eq!(v[1], 1);
+    }
+
+    #[test]
+    fn com_o_portao_fechado_nao_comprime_e_guarda_so_a_mais_nova() {
+        let mut t = setup();
+        push_frame(&mut t, 0);
+        assert!(t.v.ready(ms(&t, 0)).is_some());
+        for i in 1..=10 {
+            push_frame(&mut t, 20 * i);
+            assert!(
+                t.v.ready(ms(&t, 20 * i)).is_none(),
+                "o lote anterior ainda não saiu"
+            );
+        }
+        assert_eq!(t.encoded.load(Ordering::SeqCst), 1);
+        assert_eq!(t.stats.skipped.load(Ordering::SeqCst), 9);
+        t.v.control(Ctl::Drained { at: ms(&t, 205) }, ms(&t, 205));
+        let b = t.v.ready(ms(&t, 210)).expect("lote");
+        assert_eq!(t.encoded.load(Ordering::SeqCst), 2);
+        let Some(Out::Binary(v)) = b.items.last() else {
+            panic!()
+        };
+        // a mais nova (capturada aos 200 ms)
+        assert_eq!(u64::from_le_bytes(v[2..10].try_into().unwrap()), 200_000);
+    }
+
+    #[test]
+    fn no_maximo_60_quadros_por_segundo() {
+        let mut t = setup();
+        push_frame(&mut t, 0);
+        assert!(t.v.ready(ms(&t, 0)).is_some());
+        t.v.control(Ctl::Drained { at: ms(&t, 1) }, ms(&t, 1));
+        push_frame(&mut t, 5);
+        assert!(t.v.ready(ms(&t, 5)).is_none(), "cedo demais");
+        assert!(t.v.ready(ms(&t, 17)).is_some());
+        assert_eq!(t.encoded.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn queda_da_captura_recria_o_compressor_e_manda_config_de_novo() {
+        let mut t = setup();
+        push_frame(&mut t, 0);
+        assert!(t.v.ready(ms(&t, 0)).is_some());
+        t.v.control(Ctl::Drained { at: ms(&t, 1) }, ms(&t, 1));
+        t.v.src.script.push_back(Captured::Lost);
+        t.v.poll(Duration::ZERO, ms(&t, 10)).unwrap();
+        push_frame(&mut t, 30);
+        let b = t.v.ready(ms(&t, 30)).expect("lote");
+        assert_eq!(t.made.load(Ordering::SeqCst), 2);
+        assert_eq!(kinds(&b), ["video_config", "bin1"]);
+    }
+
+    #[test]
+    fn tela_parada_manda_a_imagem_exata_sem_mexer_na_taxa() {
+        let mut t = setup();
+        push_frame(&mut t, 0);
+        assert!(t.v.ready(ms(&t, 0)).is_some());
+        t.v.control(Ctl::Drained { at: ms(&t, 2) }, ms(&t, 2));
+        assert!(t.v.ready(ms(&t, 100)).is_none(), "ainda não parou 300 ms");
+        let b = t.v.ready(ms(&t, 310)).expect("lote");
+        assert_eq!(kinds(&b), ["refine"]);
+        // a imagem exata demorou a sair: não conta como rede lenta
+        t.v.control(Ctl::Drained { at: ms(&t, 900) }, ms(&t, 900));
+        assert!(t.kbps.lock().unwrap().is_empty());
+        // depois, só o sinal de vida
+        let b = t.v.ready(ms(&t, 1910)).expect("lote");
+        assert_eq!(kinds(&b), ["alive"]);
+    }
+
+    #[test]
+    fn rede_lenta_baixa_a_taxa() {
+        let mut t = setup();
+        push_frame(&mut t, 0);
+        assert!(t.v.ready(ms(&t, 0)).is_some());
+        t.v.control(Ctl::Drained { at: ms(&t, 50) }, ms(&t, 50));
+        assert_eq!(*t.kbps.lock().unwrap(), [5_600]);
+    }
+
+    #[test]
+    fn pedido_de_quadro_completo_com_a_tela_parada() {
+        let mut t = setup();
+        push_frame(&mut t, 0);
+        assert!(t.v.ready(ms(&t, 0)).is_some());
+        t.v.control(Ctl::Drained { at: ms(&t, 1) }, ms(&t, 1));
+        t.v.control(Ctl::Keyframe, ms(&t, 50));
+        let b = t.v.ready(ms(&t, 50)).expect("lote");
+        let Some(Out::Binary(v)) = b.items.last() else {
+            panic!()
+        };
+        assert_eq!((v[0], v[1]), (1, 1), "quadro completo da última imagem");
+    }
+
+    #[test]
+    fn ponteiro_vai_com_a_ponta_dentro_do_monitor() {
+        let mut t = setup();
+        let up = PointerUpdate {
+            tip: Some(PointerTip {
+                x: -5,
+                y: 500,
+                visible: true,
+            }),
+            shape: None,
+        };
+        t.v.src.script.push_back(Captured::PointerOnly(up));
+        t.v.poll(Duration::ZERO, ms(&t, 0)).unwrap();
+        let b = t.v.ready(ms(&t, 1)).expect("lote");
+        let Out::Text(s) = &b.items[1] else { panic!() };
+        assert_eq!(s, r#"{"t":"cursor","x":0,"y":49,"visible":true}"#);
+    }
+
+    #[test]
+    fn troca_de_monitor_avisa_e_recomeca_o_compressor() {
+        let mut t = setup();
+        push_frame(&mut t, 0);
+        assert!(t.v.ready(ms(&t, 0)).is_some());
+        t.v.control(Ctl::Drained { at: ms(&t, 1) }, ms(&t, 1));
+        t.v.control(Ctl::Select(1), ms(&t, 20));
+        push_frame(&mut t, 30);
+        let b = t.v.ready(ms(&t, 30)).expect("lote");
+        assert_eq!(kinds(&b), ["monitors", "video_config", "bin1"]);
+        assert_eq!(t.made.load(Ordering::SeqCst), 2);
+    }
+}

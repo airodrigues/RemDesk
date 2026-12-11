@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 async-trait = "0.1.92"
 axum = { version = "0.8.9", features = ["ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.3"
 png = "0.18.1"
 remdesk-host-core = { path = "../remdesk-host-core" }

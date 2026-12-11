@@ -9,6 +9,7 @@ mod diag;
 mod encode;
 mod h264;
 mod inject;
+mod pipeline;
 mod pointer;
 mod power;
 mod refine;
@@ -198,7 +199,15 @@ async fn serve(cfg: HostConfig, dev: bool, dir: PathBuf) -> Result<(), String> {
             return Err("modo de desenvolvimento sem endereço".into());
         };
         let own = tailnet.own_addrs().await;
-        let state = AppState::new(cfg, tailnet, dir, own, true, site);
+        let state = AppState::new(
+            cfg,
+            tailnet,
+            dir,
+            own,
+            true,
+            site,
+            Arc::new(pipeline::RealDesk),
+        );
         let tcp = TcpListener::bind(addr)
             .await
             .map_err(|e| format!("não consegui escutar em {addr}: {e}"))?;
@@ -262,7 +271,15 @@ async fn serve(cfg: HostConfig, dev: bool, dir: PathBuf) -> Result<(), String> {
     };
 
     let own = server::own_with_bound(tailnet.own_addrs().await, addr.ip());
-    let state = AppState::new(cfg.clone(), tailnet.clone(), dir, own, false, site);
+    let state = AppState::new(
+        cfg.clone(),
+        tailnet.clone(),
+        dir,
+        own,
+        false,
+        site,
+        Arc::new(pipeline::RealDesk),
+    );
     let listener = tls::TlsListener::start(tcp, tls::acceptor(store.clone())?, state.clone())
         .map_err(|e| format!("não consegui escutar em {addr}: {e}"))?;
     {

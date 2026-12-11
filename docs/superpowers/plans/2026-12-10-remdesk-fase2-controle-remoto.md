@@ -1399,8 +1399,43 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 
 **Files:** Create `crates/remdesk-host/src/pipeline.rs`; Modify `src/server.rs`.
 
-- [ ] Liga as peças: captura → `LatestSlot` → (se `SendGate::can_encode`) compressor → WebSocket; `RateController` ajusta a taxa; `IdleTracker` decide refinamento e sinal de vida; entrada da página → `parse_client` → `classify` → `Pressed` → injeção. `Blur`, queda da conexão e `TakenOver` chamam `release_all`. Troca de monitor: `select`, `VideoConfig` e quadro completo. Mudança de `Layout`: mensagem `Monitors`.
-- [ ] **Teste automático** com `ScreenSource`, `VideoEncoder` e injetor falsos: conexão lenta (o lado que lê não lê) → o compressor não é chamado de novo e `skipped` cresce, sem memória crescendo; conexão cai com tecla apertada → o injetor falso recebe as solturas; segundo aparelho → o primeiro recebe `taken_over` e fecha.
+**Detalhamento (2026-12-11, antes do código):**
+- **Os testes nunca mexem no desktop de verdade.** O `AppState` recebe um `Desk` (a captura e o compressor, o injetor e o pedido de tela acordada). O programa usa o real; os testes usam um falso.
+- **Thread de vídeo própria** (`pipeline.rs`, `Video::step`, testável com relógio passado de fora):
+  - a captura e o compressor nascem e vivem nela;
+  - a imagem nova vai para o `LatestSlot`;
+  - comprime só com o `SendGate` aberto e no máximo a 60 quadros por segundo;
+  - cada envio é um lote que segura o portão até a escrita confirmar.
+  - O primeiro lote leva `Hello`; o primeiro quadro de cada compressor vai precedido de `VideoConfig`.
+  - Com `Lost`, o compressor só é recriado quando a captura nova existe.
+  - `Keyframe` com a tela parada comprime de novo a última imagem.
+  - O ponteiro vai como `Cursor`, com a ponta limitada ao monitor, e o desenho como binário. A mudança dos monitores vai como `Monitors`.
+  - **Tela parada:** a imagem exata é lida na thread e o PNG é feito fora dela, na escrita. Ela é descartada se uma imagem nova chegou antes de sair. O tempo de saída dela não entra no `RateController`.
+  - **Sinal de vida:** `Alive` a cada 1 s.
+- **Conexão dividida em leitura e escrita:**
+  - **Escrita:** recebe os lotes (fila de 1) e as respostas pequenas (fila de 8, descartando o excesso). Manda um Ping do WebSocket a cada 5 s; o navegador responde sozinho. Desiste se um envio não sair em 20 s.
+  - **Leitura:** fecha se nada chegar em 15 s. Põe as entradas em ordem, por um caminho só (`classify`, `Pressed`, `inject`). A posição do mouse usa os monitores que a thread de vídeo mantém atualizados.
+  - **Ao sair por qualquer caminho** (guarda com `Drop`: fim normal, queda, troca de aparelho): solta tudo o que a conexão apertou, para a thread de vídeo e devolve o pedido de tela acordada.
+  - **Ao conectar:** pede tela acordada e acorda a tela (ponteiro 1 ponto, ida e volta).
+- **Limite conhecido, para a Tarefa 13 (R11):** "o envio saiu" quer dizer que o Windows aceitou os bytes, não que chegaram ao navegador.
+- **A página da Tarefa 8 passa a não depender do ping dela:** quem mantém a conexão viva é o Ping do WebSocket.
+
+- [x] Liga as peças: captura → `LatestSlot` → (se `SendGate::can_encode`) compressor → WebSocket; `RateController` ajusta a taxa; `IdleTracker` decide refinamento e sinal de vida; entrada da página → `parse_client` → `classify` → `Pressed` → injeção. `Blur`, queda da conexão e `TakenOver` chamam `release_all`. Troca de monitor: `select`, `VideoConfig` e quadro completo. Mudança de `Layout`: mensagem `Monitors`.
+- [x] **Teste automático** com `ScreenSource`, `VideoEncoder` e injetor falsos: conexão lenta (o lado que lê não lê) → o compressor não é chamado de novo e `skipped` cresce, sem memória crescendo; conexão cai com tecla apertada → o injetor falso recebe as solturas; segundo aparelho → o primeiro recebe `taken_over` e fecha.
+  **Feito em 2026-12-11** (`pipeline.rs` e a conexão de trabalho em `server.rs`).
+  - **Testes:** 42 no pacote (eram 31).
+    - 9 na thread de vídeo, com relógio passado de fora: primeiro lote com `Hello`, `VideoConfig` e quadro completo; portão fechado não comprime e guarda só a mais nova; teto de 60 quadros por segundo; queda da captura recria o compressor; tela parada manda a imagem exata sem mexer na taxa; rede lenta baixa a taxa; quadro completo com a tela parada; ponteiro dentro do monitor; troca de monitor.
+    - 3 na conexão, pela rede de verdade em `127.0.0.1` e com o desktop falso: abre, responde e cai com um novo login; **tecla apertada é solta quando a conexão cai sem aviso**; **a página que não lê nada por 2 s não faz o programa comprimir de novo** (quadros de 2 MB: menos de 40 comprimidos, mais de 100 descartados).
+    - Clippy limpo; `cargo test --workspace` com 90, 5, 13, 42 e 54. Biblioteca nova: `futures-util` (MIT ou Apache; já vinha com o `axum`).
+  - **Conferido à mão (modo de desenvolvimento, desktop de verdade, só contando mensagens, nenhuma imagem guardada, sem mouse nem teclado):**
+    - chegaram, nesta ordem, `hello` (monitores 1: 2560x1440 e 2: 1920x1200), `cursor`, o desenho do ponteiro, `video_config` (`avc1.640033`, 2560x1440) e os quadros;
+    - pedir o monitor 2 trouxe `monitors` e um `video_config` novo (`avc1.640032`, 1920x1200);
+    - pedir quadro completo trouxe um;
+    - **a conexão continuou aberta por 24 s com a página calada** (o Ping do WebSocket a mantém; o limite é 15 s sem nada chegar);
+    - cerca de 30 quadros por segundo e 37,6 MB em 34 s (perto dos 8.000 kbit/s iniciais);
+    - o registro de acessos gravou `connect` e `disconnect`.
+  - **Não conferido:** a conexão que morre calada sendo fechada aos 15 s (está no código; um teste levaria 15 s); a imagem exata com a tela de verdade parada (os monitores não param enquanto o agente trabalha); o desenho da tela na página (Tarefa 12).
+
 
 ### Task 12: A página (esboço; depende de R6 e R9)
 
