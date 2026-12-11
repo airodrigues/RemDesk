@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RemDesk</title>
+<style>
+  body { font-family: system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #f3f4f6; color: #111; }
+  @media (prefers-color-scheme: dark) { body { background: #111827; color: #f3f4f6; } input { background: #1f2937; color: #f3f4f6; } }
+  main { width: min(22rem, 90vw); }
+  h1 { font-size: 1.1rem; font-weight: 600; }
+  input, button { font: inherit; padding: .6rem; width: 100%; box-sizing: border-box; margin-top: .5rem; }
+  #msg { min-height: 1.5rem; margin-top: .75rem; }
+  .erro { color: #dc2626; }
+  small { opacity: .7; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="titulo">RemDesk</h1>
+  <form id="f">
+    <label for="senha">Senha</label>
+    <input id="senha" type="password" autocomplete="off" required>
+    <button>Conectar</button>
+  </form>
+  <div id="msg" role="status"></div>
+  <small id="acesso"></small>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+function dataHora(ts) {
+  return new Date(ts * 1000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+}
+async function hello() {
+  try {
+    const r = await fetch("/api/hello");
+    const h = await r.json();
+    $("titulo").textContent = "RemDesk · " + h.name;
+    let t = h.last_access ? "Último acesso: " + dataHora(h.last_access) : "Nenhum acesso registrado.";
+    if (h.failed_since > 0) t += " Senhas erradas desde então: " + h.failed_since + ".";
+    $("acesso").textContent = t;
+  } catch (e) {
+    $("msg").textContent = "Sem contato com o desktop.";
+  }
+}
+function mostra(texto, erro) {
+  $("msg").textContent = texto;
+  $("msg").className = erro ? "erro" : "";
+}
+$("f").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const senha = $("senha").value;
+  $("senha").value = "";
+  let r;
+  try {
+    r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: senha }) });
+  } catch (e) {
+    return mostra("Sem contato com o desktop.", true);
+  }
+  const corpo = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    hello();
+    return mostra(corpo.error || "Erro " + r.status + ".", true);
+  }
+  conectar(corpo.token);
+});
+function conectar(token) {
+  const esquema = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(esquema + "//" + location.host + "/api/session", ["remdesk", "t." + token]);
+  ws.onopen = () => {
+    mostra("Conectado. (A tela do desktop vem nas próximas tarefas.)", false);
+    ws.send(JSON.stringify({ t: "ping", t0: performance.now() }));
+  };
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.t === "pong") mostra("Conectado. Ida e volta: " + Math.round(performance.now() - m.t0) + " ms.", false);
+    if (m.t === "taken_over") mostra("Outro aparelho assumiu a conexão.", true);
+  };
+  ws.onclose = () => { if ($("msg").className !== "erro") mostra("Conexão encerrada.", true); };
+}
+hello();
+</script>
+</body>
+</html>

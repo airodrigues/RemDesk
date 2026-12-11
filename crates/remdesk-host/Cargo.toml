@@ -1,0 +1,26 @@
+[package]
+name = "remdesk-host"
+description = "Programa do RemDesk no desktop: HTTPS, login e a conexão de trabalho"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "remdesk"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = "0.1.92"
+axum = { version = "0.8.9", features = ["ws"] }
+getrandom = "0.3"
+remdesk-host-core = { path = "../remdesk-host-core" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "signal", "fs", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_Console", "Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+futures-util = "0.3.34"
+tokio-tungstenite = "0.29"
+tower = { version = "0.5.3", features = ["util"] }

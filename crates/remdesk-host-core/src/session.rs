@@ -66,6 +66,17 @@ impl SessionManager {
         old
     }
 
+    /// Confere o código e o aparelho sem mudar nada (para recusar antes de abrir a conexão).
+    pub fn accepts(&self, token: &str, dev: &DeviceId, now: Instant) -> bool {
+        let Some(s) = self.session.as_ref() else {
+            return false;
+        };
+        let token_ok: bool = token.as_bytes().ct_eq(s.token.as_bytes()).into();
+        token_ok
+            && s.dev == *dev
+            && (s.conn.is_some() || now.saturating_duration_since(s.idle_since) < RECONNECT_GRACE)
+    }
+
     /// Na abertura do WebSocket.
     pub fn attach(&mut self, token: &str, dev: &DeviceId, now: Instant) -> Attach {
         let Some(s) = self.session.as_mut() else {
@@ -174,5 +185,20 @@ mod tests {
                 replaced: Some(c1)
             }
         );
+    }
+
+    #[test]
+    fn conferir_o_codigo_nao_mexe_na_sessao() {
+        let t0 = Instant::now();
+        let mut m = SessionManager::new();
+        m.open(dev("a"), "tok".into(), t0);
+        assert!(m.accepts("tok", &dev("a"), t0));
+        assert!(!m.accepts("errado", &dev("a"), t0));
+        assert!(!m.accepts("tok", &dev("b"), t0));
+        assert!(!m.accepts("tok", &dev("a"), t0 + RECONNECT_GRACE));
+        assert_eq!(m.current(), None);
+        assert!(matches!(m.attach("tok", &dev("a"), t0), Attach::Ok { .. }));
+        // com a conexão aberta, o código não vence
+        assert!(m.accepts("tok", &dev("a"), t0 + RECONNECT_GRACE * 2));
     }
 }

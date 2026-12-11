@@ -1244,15 +1244,54 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
   ```
   `remdesk run --config <arquivo> [--data-dir <pasta>]` e `remdesk set-password [--data-dir <pasta>]` (lê a senha duas vezes do console, sem eco; grava só o resumo). Rotas: `GET /` (página; cabeçalhos `Cache-Control: no-store`, `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`), `GET /api/hello` (`LoginScreenInfo` e o nome da máquina), `POST /api/login`, `GET /api/session`.
 
-- [ ] **Step 1: Testes primeiro**, com um `Tailnet` falso e `tower::ServiceExt::oneshot` (sem HTTPS, que fica na camada de baixo):
+> **Detalhamento (2026-12-11, antes de implementar).**
+> - **HTTPS sem `axum-server`:** o mesmo desenho do protótipo, que funcionou no G3, no G5 e no G8. É um `axum::serve::Listener` próprio que aceita o TCP, liga o `TCP_NODELAY`, pergunta ao Tailscale quem é e recusa **antes do HTTPS** quem não for admitido. Depois faz o HTTPS com `tokio-rustls` e a `ServerConfig` montada com `builder_with_provider(ring)`. O `ConnectInfo<SocketAddr>` chega ao roteador. Conferir com `cargo tree -i aws-lc-sys` que o provedor padrão não entrou.
+> - **O roteador confere tudo de novo, em toda rota** (é o que os testes com `oneshot` provam):
+>   1. identidade (`whois` e `admit`); sem whois para o loopback e para o próprio desktop;
+>   2. `Host`;
+>   3. `Origin`: obrigatório em todo pedido que não seja `GET`/`HEAD` e na abertura do WebSocket.
+>   O `DeviceId` vai como extensão do pedido.
+> - **Endereço esperado:** fora do modo de desenvolvimento, `Host` = nome da máquina (porta 443 opcional) e `Origin` = `https://<nome>` (com `:porta` só se não for 443). No modo de desenvolvimento, `Host` = `127.0.0.1:8770` e `Origin` = `http://127.0.0.1:8770`.
+> - **Login** (`POST /api/login`, JSON `{"password":"..."}`), nesta ordem:
+>   1. identidade, `Host` e `Origin`;
+>   2. o limite de tentativas: bloqueado dá `429` e uma linha `blocked`;
+>   3. a senha, conferida com o Argon2 fora da thread do servidor (`spawn_blocking`), sem segurar trava durante a espera.
+>   Os resultados:
+>   - senha não definida ou arquivo estragado: `503`, e não conta como erro;
+>   - senha errada: conta o erro e grava `wrong_password`; dá `401`, ou `429` quando esse erro bloqueia;
+>   - senha certa: zera o contador do aparelho, sorteia um código de 32 bytes (64 letras hexadecimais) e abre a sessão. A sessão anterior é **derrubada de verdade**: a conexão dela recebe `taken_over` e é fechada.
+> - **`GET /api/session`:** a página oferece os subprotocolos `remdesk` e `t.<código>`; o servidor confere o código e o aparelho **antes** de aceitar a abertura (`401` se falhar) e escolhe `remdesk`. Nesta tarefa a conexão só faz o ciclo de vida (ping e pong, `taken_over`, fechar); a tela vem na Tarefa 9. Registro: `connect` quando a conexão abre e `disconnect` quando fecha.
+> - **Arquivos** (pasta de dados, `%LOCALAPPDATA%\RemDesk` por padrão):
+>   - `senha.txt`: só o resumo;
+>   - `acessos.log`;
+>   - `cert\<nome>.crt` e `.key`.
+> - **Certificado:** a cada 12 h, `tailscale cert` de novo e recarga se o arquivo mudou (o servidor escolhe o certificado por um `ResolvesServerCert` próprio).
+> - **`set-password`:** sem eco quando a entrada é um console; quando a entrada é um cano (testes do agente, com senha de teste numa pasta de teste), lê duas linhas. Nunca pela linha de comando.
+> - **`WeakHostReceive`:** lido pela API do Windows (`GetIpInterfaceTable`), não por texto de comando (o Windows está em português). Só escreve um aviso no registro, nunca impede de iniciar.
+> - **Página mínima de senha** em `GET /` (a página de verdade é a Tarefa 12).
+
+- [x] **Step 1: Testes primeiro**, com um `Tailnet` falso e `tower::ServiceExt::oneshot` (sem HTTPS, que fica na camada de baixo):
   - origem sem whois, de outro login, com tag, do próprio desktop ou do loopback → `403` em **qualquer** caminho, inclusive `GET /`;
   - `Host` diferente do nome configurado → `403`; `POST` sem `Origin` igual → `403`;
   - senha errada → `401` `{"error":"Senha incorreta."}` e uma linha `wrong_password` no registro; 5ª errada → `429` com `retry_after_secs: 60`; **senha certa durante o bloqueio → `429`**; outro aparelho com a senha certa → `200`;
   - senha não definida → `503` `{"error":"A senha do RemDesk ainda não foi definida neste desktop."}`; arquivo estragado → `503` com texto próprio; nunca `200`;
   - senha certa → `200` com o código da sessão; `GET /api/session` sem código, com código errado ou de outro aparelho → `401`; segundo login derruba o primeiro.
-- [ ] **Step 2: Implementar.** O código da sessão vai no cabeçalho `Sec-WebSocket-Protocol` da abertura do WebSocket, para a recusa acontecer antes de a conexão existir. `cargo add` de `rustls` com o provedor `ring` (sem o provedor padrão) e de `axum-server`; conferir a árvore de licenças e que o build não pede ferramenta nova. O laço de escuta segue `next_step` (Tarefa 7). Arquivos em `%LOCALAPPDATA%\RemDesk\` na etapa 1.
-- [ ] **Step 3: Conferir à mão** (modo de desenvolvimento, pasta de dados temporária e senha de teste aleatória de 20 caracteres, gerada na hora): login certo e errado em `http://127.0.0.1:8770/`; `Get-NetTCPConnection` mostra a escuta só em `127.0.0.1`. Sem o modo de desenvolvimento e com o Tailscale: a escuta só no endereço do Tailscale. **A regra de firewall do produto só é pedida na Tarefa 13.**
+- [x] **Step 2: Implementar.** O código da sessão vai no cabeçalho `Sec-WebSocket-Protocol` da abertura do WebSocket, para a recusa acontecer antes de a conexão existir. `cargo add` de `rustls` com o provedor `ring` (sem o provedor padrão) e de `axum-server`; conferir a árvore de licenças e que o build não pede ferramenta nova. O laço de escuta segue `next_step` (Tarefa 7). Arquivos em `%LOCALAPPDATA%\RemDesk\` na etapa 1.
+- [ ] **Step 3: Conferir à mão** (modo de desenvolvimento feito; modo de verdade pendente) (modo de desenvolvimento, pasta de dados temporária e senha de teste aleatória de 20 caracteres, gerada na hora): login certo e errado em `http://127.0.0.1:8770/`; `Get-NetTCPConnection` mostra a escuta só em `127.0.0.1`. Sem o modo de desenvolvimento e com o Tailscale: a escuta só no endereço do Tailscale. **A regra de firewall do produto só é pedida na Tarefa 13.**
 - [ ] **Step 4: Commit.**
+  **Feito em 2026-12-11 (parcial):**
+  - **Código:** pacote `crates/remdesk-host` (programa `remdesk`): `server.rs`, `tls.rs`, `tailscale.rs`, `winnet.rs`, `console.rs`, `main.rs` e a página mínima `assets/login.html`. O núcleo ganhou `SessionManager::accepts`, que confere o código sem mexer na sessão (com teste).
+  - **Testes:** 12 no pacote. São os casos do Step 1, mais o modo de desenvolvimento, uma conexão de verdade (abre, responde ao ping e cai com `taken_over` num novo login) e o "só há endereço com o Tailscale conectado". `cargo test --workspace` passa com 90, 5, 13, 12 e 54; clippy e fmt limpos.
+  - **Bibliotecas novas:** `rustls` e `tokio-rustls` (com `ring`, sem `aws-lc`, conferido com `cargo tree -i`), `async-trait`, `getrandom` e `windows`; nos testes, `tokio-tungstenite`, `futures-util` e `tower`. Nada GPL; nenhuma ferramenta nova.
+  - **Conferido à mão no modo de desenvolvimento**, com pasta e senha de teste aleatórias na pasta temporária da sessão:
+    - a escuta ficou só em `127.0.0.1:8770`;
+    - senha errada mostrou "Senha incorreta." e contou no "Senhas erradas desde então";
+    - a senha certa conectou (ida e volta de 0 a 1 ms);
+    - uma segunda aba com a senha certa derrubou a primeira ("Outro aparelho assumiu a conexão.");
+    - o registro de acessos ganhou `wrong_password`, `connect` e `disconnect`;
+    - o `set-password` pela entrada redirecionada gravou só o resumo, recusou senha curta e recusou senhas diferentes.
+  - **Achado e corrigido:** com o Tailscale desligado, o `tailscale ip -4` ainda devolve o endereço antigo, e o programa desistia ao tentar escutar nele (erro 10049). Agora o endereço vem do `tailscale status --json`, só com `BackendState` = `Running`, e erro ao escutar vira espera.
+  - **Falta:** conferir o modo de verdade (a escuta só no endereço do Tailscale). Às 18:29 o Tailscale do desktop estava desligado de novo (`WantRunning: false`); o agente não o religou sem perguntar.
 
 ### Task 9: Captura, compressor, refinamento e ponteiro (esboço; depende de R5, R6, R8)
 
