@@ -266,9 +266,10 @@ O agente guia, o dono faz, o agente confere só lendo.
   ```
   Esperado: `"ForceDaemon": true`. Em 2026-12-10 a linha não existia. Isso só é provado de verdade no G8.
   **Feito em 2026-12-10:** o dono estava fora de casa e autorizou o agente a ligar pelo comando; o agente rodou `tailscale set --unattended` (código 0, sem pedir permissão de administrador). A conferência mostrou `"ForceDaemon": true`, o Tailscale continuou conectado e o serviço `Tailscale` está com início automático. Documentação conferida no mesmo dia (`tailscale.com/docs/how-to/run-unattended`): o menu é o mesmo do plano.
-- [ ] **G2.3: Tailscale no notebook**, com a mesma conta, e Chrome ou Edge. **Conferência:** `tailscale status` neste desktop lista o notebook; `tailscale ping <nome do notebook>` responde. Anotar o nome e o endereço dele.
+- [x] **G2.3: Tailscale no notebook**, com a mesma conta, e Chrome ou Edge. **Conferência:** `tailscale status` neste desktop lista o notebook; `tailscale ping <nome do notebook>` responde. Anotar o nome e o endereço dele.
+  **Feito em 2026-12-10, à noite, pelo dono:** o notebook entrou como **`msi`**, `100.93.51.60` (identificador estável `nyKQNSozz621CNTRL`, sem tags); `tailscale ping msi` respondeu em 4 ms, direto pela rede de casa (`192.168.31.145:41641`). Navegador: Chrome. Adaptador de rede `Wi-Fi` (Intel Wi-Fi 6E AX211), IP de casa por DHCP `192.168.31.145`.
 - [x] **G2.4: Perguntar ao dono, sem travar o portão:** a conta `admin` do Windows (é dele? tem senha? pode ser desativada?) o tempo de suspensão por ociosidade; e a expiração da chave deste desktop no Tailscale (2027-06-07), que ele pode desativar no painel. Registrar as respostas.
-  **Lido em 2026-12-10, sem mudar nada:** plano de energia "Desempenho Máximo"; na tomada, o Windows nunca suspende e nunca apaga a tela por ociosidade. Conta `admin`: ativa, sem senha, último uso em 26/06/2026 (falta o dono dizer se é dele e se pode ser desativada). Expiração da chave do desktop: continua (o dono pode desligar no painel, página Machines). **Resposta do dono, 2026-12-10:** a conta `admin` é dele e pode ser desativada; o agente tentou (`Disable-LocalUser -Name admin`) e recebeu "Acesso negado" (sessão sem poderes de administrador); fica com o dono, num PowerShell de administrador. A `airod` também é administradora.
+  **Lido em 2026-12-10, sem mudar nada:** plano de energia "Desempenho Máximo"; na tomada, o Windows nunca suspende e nunca apaga a tela por ociosidade. Conta `admin`: ativa, sem senha, último uso em 26/06/2026 (falta o dono dizer se é dele e se pode ser desativada). Expiração da chave do desktop: continua (o dono pode desligar no painel, página Machines). **Resposta do dono, 2026-12-10:** a conta `admin` é dele e pode ser desativada; o agente tentou (`Disable-LocalUser -Name admin`) e recebeu "Acesso negado" (sessão sem poderes de administrador); fica com o dono, num PowerShell de administrador. A `airod` também é administradora. **Resolvido em 2026-12-10, à noite:** o dono **apagou** a conta `admin` (em vez de desativar) ao chegar em casa; conferido só lendo: `Get-LocalUser` não a encontra, e o grupo de administradores (SID `S-1-5-32-544`) tem só `airod` e o `Administrator` embutido, que está desativado.
 
 ### G3 — Certificado, escuta e identidade (R7, a parte que tem de funcionar)
 
@@ -291,9 +292,11 @@ O agente guia, o dono faz, o agente confere só lendo.
 
 Com o `proto-rede` no ar e o notebook **no Wi-Fi de casa, com o Tailscale desligado**. O agente guia; o dono roda os comandos em um PowerShell de administrador do notebook.
 
-- [ ] **G4.1: [AUTORIZAÇÃO]** para (1) capturar pacotes neste desktop com o `pktmon` do Windows, elevado, só na porta 443, e (2) três ajustes temporários de rede no notebook: uma rota, um endereço a mais no Wi-Fi e a remoção dos dois. Antes de começar, entregar ao dono os comandos de desfazer do item G4.6.
-- [ ] **G4.2: Controle** (sem ele, "não conectou" pode ser só um teste malfeito). No notebook, `ping 192.168.31.200` responde. No desktop, o `pktmon` fica contando pacotes para a porta 443 (conferir a sintaxe com `pktmon help` na hora; ao fim, `pktmon stop` e `pktmon filter remove`). Nos itens G4.3 e G4.4, o controle vale se a captura mostrar os pacotes do notebook **chegando pela placa de rede com fio**.
-- [ ] **G4.3: Prova (a): passar pelo endereço de casa.** No notebook:
+- [x] **G4.1: [AUTORIZAÇÃO]** para (1) capturar pacotes neste desktop com o `pktmon` do Windows, elevado, só na porta 443, e (2) três ajustes temporários de rede no notebook: uma rota, um endereço a mais no Wi-Fi e a remoção dos dois. Antes de começar, entregar ao dono os comandos de desfazer do item G4.6.
+    **Autorizado pelo dono em 2026-12-10, às 22:30** ("Sim, autorizo"), depois de receber os comandos de desfazer. Uma segunda autorização, às 23:56, cobriu a opção `dhcpstaticipcoexistence` do notebook e uma segunda captura (ver G4.4). O dono clicou nas duas janelas de permissão do Windows.
+- [x] **G4.2: Controle** (sem ele, "não conectou" pode ser só um teste malfeito). No notebook, `ping 192.168.31.200` responde. No desktop, o `pktmon` fica contando pacotes para a porta 443 (conferir a sintaxe com `pktmon help` na hora; ao fim, `pktmon stop` e `pktmon filter remove`). Nos itens G4.3 e G4.4, o controle vale se a captura mostrar os pacotes do notebook **chegando pela placa de rede com fio**.
+    **Feito em 2026-12-10.** Três controles: (1) **o programa escutava**: com o Tailscale do notebook ainda ligado, o dono abriu `https://desktop-air.tail7bce2d.ts.net/` no Chrome do notebook às 22:36:59 e a página mostrou o login dele e o aparelho `msi`; a escuta (`Get-NetTCPConnection`) foi conferida de novo antes e depois de cada tentativa; (2) **o notebook alcançava o desktop pela rede de casa**: `ping 192.168.31.200` respondeu nas duas rodadas; (3) **a captura via os pacotes**: a primeira rodada registrou as visitas do controle 1 pela placa do Tailscale (30 pacotes em cada sentido), e as tentativas chegaram pela placa com fio (G4.3 e G4.4). A captura foi feita por um script elevado fora do repositório (`pktmon filter add G4 -t TCP -i 100.111.150.85 -p 443`; `pktmon start --capture --comp all --type all --pkt-size 0`; parada por um arquivo-sinal; `etl2txt`; `filter remove`), uma janela de permissão por rodada. Filtrar só pela porta 443 não serve: o desktop tem muito tráfego HTTPS de saída. **Os relógios diferem:** o do desktop estava cerca de 15 s atrás do do notebook.
+- [x] **G4.3: Prova (a): passar pelo endereço de casa.** No notebook:
   ```powershell
   route add 100.111.150.85 mask 255.255.255.255 192.168.31.200
   ```
@@ -301,24 +304,36 @@ Com o `proto-rede` no ar e o notebook **no Wi-Fi de casa, com o Tailscale deslig
   curl.exe -vk --connect-timeout 5 https://100.111.150.85/
   ```
   **Passa se:** o `curl` não conecta **e** o registro do `proto-rede` não tem conexão aceita **e** a captura mostra que os pacotes chegaram (controle).
-- [ ] **G4.4: Prova (b): o mesmo, usando como seu o endereço do S25 no Tailscale.** No notebook (conferir antes o nome do adaptador com `Get-NetAdapter`):
+    **PASSOU em 2026-12-10, às 22:43** (Tailscale do notebook desligado; `Find-NetRoute` mostrou saída pelo `Wi-Fi` com próximo salto `192.168.31.200`). O `curl` esgotou o tempo (5 s); o registro do `proto-rede` não tem conexão nova. **A captura mostra o pedido (SYN) e duas repetições chegando pela placa com fio** (Realtek, vindos do MAC do Wi-Fi do notebook, `192.168.31.145` → `100.111.150.85:443`), passando por todos os filtros da placa (Kaspersky, Zscaler e outros) e **descartados pelo TCP/IP do Windows com o motivo `Not locally destined`**. Nenhum pacote saiu de volta (0 enviados em todas as placas).
+- [x] **G4.4: Prova (b): o mesmo, usando como seu o endereço do S25 no Tailscale.** No notebook (conferir antes o nome do adaptador com `Get-NetAdapter`):
+  ```powershell
+  netsh interface ipv4 set interface "Wi-Fi" dhcpstaticipcoexistence=enabled
+  ```
   ```powershell
   netsh interface ipv4 add address "Wi-Fi" 100.99.115.48 255.255.255.255
   ```
+  **Atenção (achado em 2026-12-10):** sem a opção `dhcpstaticipcoexistence=enabled`, o `add address` **desliga o DHCP do Wi-Fi e tira o IP de casa**; o `curl` então falha no próprio notebook (`bind failed with errno 10049`, código 45) sem mandar pacote nenhum. Antes do `curl`, conferir com `Get-NetIPAddress -InterfaceAlias "Wi-Fi"` os dois endereços como `Preferred` e o DHCP `Enabled`, e confirmar que o Tailscale do notebook continua desligado (ele pode religar sozinho quando a rede volta).
   ```powershell
   curl.exe -vk --interface 100.99.115.48 --connect-timeout 5 https://100.111.150.85/
   ```
   **Passa** pelos mesmos três critérios.
-- [ ] **G4.5: Anotar o que barrou** (a captura diz se o pacote foi descartado na entrada ou se a resposta saiu pelo túnel). Lido em 2026-12-10: este Windows não aceita, em uma placa, pacote endereçado ao IP de outra (`WeakHostReceive` desligado em todas); a prova confirma ou desmente.
-- [ ] **G4.6: Desfazer no notebook e conferir:**
-  ```powershell
-  route delete 100.111.150.85
-  ```
+    **PASSOU em 2026-12-10, às 23:59 e às 00:00 (já 2026-12-11)**, na segunda rodada. A primeira tentativa, às 22:47, **não valeu** (o `add address` desligou o DHCP; ver a atenção acima); o Wi-Fi foi restaurado com `netsh interface ipv4 set address "Wi-Fi" dhcp` antes de repetir. Na segunda rodada, as duas tentativas com `--interface 100.99.115.48` esgotaram o tempo; o registro do `proto-rede` (no ar das 23:57 às 00:01) não tem conexão nenhuma. **A captura mostra os dois pedidos com origem `100.99.115.48`, cada um com duas repetições (6 pacotes), chegando pela placa com fio e descartados pelo TCP/IP com `Not locally destined`**; nenhuma resposta saiu, nem pela placa com fio nem pelo túnel. Detalhe: na tentativa das 23:59 o Tailscale do notebook tinha religado sozinho e o `Find-NetRoute` apontava para ele, mas o pedido, preso ao endereço do Wi-Fi, saiu mesmo assim pela rede de casa (a captura prova); a das 00:00 foi feita com o Tailscale do notebook desligado de novo e o `Find-NetRoute` mostrando `Wi-Fi` e `192.168.31.200`.
+- [x] **G4.5: Anotar o que barrou** (a captura diz se o pacote foi descartado na entrada ou se a resposta saiu pelo túnel). Lido em 2026-12-10: este Windows não aceita, em uma placa, pacote endereçado ao IP de outra (`WeakHostReceive` desligado em todas); a prova confirma ou desmente.
+    **Confirmado em 2026-12-10:** nas duas provas o pacote foi **descartado na entrada** pelo TCP/IP do Windows (`DropReason Not locally destined`), antes do firewall e antes do programa; nenhuma resposta saiu. É o modelo de "host forte" do Windows (`WeakHostReceive` desligado). A regra `Tailscale-In` (perfis Privado e de Domínio; a rede com fio é Pública) nem chegou a ser consultada. **Consequência para o produto:** a barreira 1 depende de `WeakHostReceive` continuar desligado na placa com fio; vale a Tarefa 8 conferir isso ao iniciar e recusar escutar (ou avisar) se estiver ligado.
+- [x] **G4.6: Desfazer no notebook e conferir:**
   ```powershell
   netsh interface ipv4 delete address "Wi-Fi" 100.99.115.48
   ```
-  `route print` e `ipconfig` sem sobras; religar o Tailscale do notebook. No desktop, parar a captura.
-- [ ] **G4.7: Registrar e commitar. Se (a) ou (b) conectar:** a barreira 1 do design precisa de outro meio. **Parar tudo**: nada do produto é construído até o dono decidir (seção 11).
+  ```powershell
+  netsh interface ipv4 set interface "Wi-Fi" dhcpstaticipcoexistence=disabled
+  ```
+  ```powershell
+  route delete 100.111.150.85
+  ```
+  `route print` e `ipconfig` sem sobras; DHCP do Wi-Fi `Enabled`; religar o Tailscale do notebook. No desktop, parar a captura. (Se o DHCP tiver sido desligado por engano: `netsh interface ipv4 set address "Wi-Fi" dhcp`.)
+    **Feito em 2026-12-11, às 00:03.** O Wi-Fi do notebook ficou só com `192.168.31.145` (DHCP), DHCP `Enabled`, `dhcpstaticipcoexistence` desligada (o comando respondeu "Ok."; a leitura de volta falhou por erro de digitação no comando de conferência e não foi repetida), rota apagada, ping ao desktop respondendo, Tailscale religado (`tailscale ping msi` em 5 ms). No desktop, as duas capturas pararam pelo arquivo-sinal e o script removeu o filtro; o `proto-rede` foi encerrado. Os arquivos das capturas ficaram fora do repositório, na pasta temporária da sessão.
+- [x] **G4.7: Registrar e commitar. Se (a) ou (b) conectar:** a barreira 1 do design precisa de outro meio. **Parar tudo**: nada do produto é construído até o dono decidir (seção 11).
+    **Feito em 2026-12-11. R7, a parte que tem de falhar: PASSOU** (nenhuma das duas provas conectou, e a captura prova que os pacotes chegaram e foram descartados na entrada). Com o G3, **o R7 passou inteiro**.
 
 ### G5 — Nitidez e teclas no notebook (a parte do dono no R6, e o R9)
 
