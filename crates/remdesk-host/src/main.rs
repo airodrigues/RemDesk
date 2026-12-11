@@ -8,7 +8,9 @@ mod console;
 mod diag;
 mod encode;
 mod h264;
+mod inject;
 mod pointer;
+mod power;
 mod refine;
 mod server;
 mod tailscale;
@@ -32,7 +34,8 @@ use tailscale::{CliTailnet, Tailnet};
 const USAGE: &str = "Uso:
   remdesk run --config <arquivo.json> [--data-dir <pasta>]
   remdesk set-password [--data-dir <pasta>]
-  remdesk diag-video [--monitor <n>] [--seconds <s>]";
+  remdesk diag-video [--monitor <n>] [--seconds <s>]
+  remdesk diag-input --cantos | --texto | --altgr | --soltar | --roda | --acordar";
 
 /// Uma linha no registro do programa, com a hora local.
 pub fn log(msg: &str) {
@@ -45,6 +48,7 @@ struct Args {
     cmd: String,
     config: Option<PathBuf>,
     data_dir: PathBuf,
+    mode: Option<String>,
     monitor: Option<u32>,
     seconds: u64,
 }
@@ -52,8 +56,17 @@ struct Args {
 fn parse_args(v: &[String]) -> Result<Args, String> {
     let cmd = v.first().ok_or(USAGE)?.clone();
     let (mut config, mut data_dir, mut monitor, mut seconds) = (None, None, None, 20);
+    let mut mode = None;
     let mut i = 1;
     while i < v.len() {
+        if cmd == "diag-input" {
+            let m = v[i]
+                .strip_prefix("--")
+                .ok_or_else(|| format!("opção desconhecida: {}\n{USAGE}", v[i]))?;
+            mode = Some(m.to_string());
+            i += 1;
+            continue;
+        }
         let value = v
             .get(i + 1)
             .ok_or_else(|| format!("{} pede um valor\n{USAGE}", v[i]))?;
@@ -87,6 +100,7 @@ fn parse_args(v: &[String]) -> Result<Args, String> {
         cmd,
         config,
         data_dir,
+        mode,
         monitor,
         seconds,
     })
@@ -108,6 +122,7 @@ fn main() -> ExitCode {
         "run" => run(a),
         "set-password" => set_password(&a.data_dir),
         "diag-video" => diag::run(a.monitor, a.seconds),
+        "diag-input" => diag::input::run(a.mode.as_deref().unwrap_or("")),
         _ => Err(USAGE.to_string()),
     });
     match result {

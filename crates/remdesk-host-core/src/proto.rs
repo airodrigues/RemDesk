@@ -21,6 +21,8 @@ pub enum ClientMsg {
         b: Button,
         down: bool,
     },
+    /// Em unidades da roda do Windows (120 por dente), com o sentido do navegador:
+    /// `dy` positivo = rolar para baixo, `dx` positivo = para a direita.
     Wheel {
         dx: i32,
         dy: i32,

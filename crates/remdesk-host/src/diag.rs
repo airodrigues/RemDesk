@@ -215,3 +215,219 @@ pub fn run(monitor: Option<u32>, seconds: u64) -> Result<(), String> {
     ));
     Ok(())
 }
+
+/// `remdesk diag-input --cantos | --texto | --altgr | --soltar`: confere o mouse e o
+/// teclado neste desktop, sem rede.
+pub mod input {
+    use std::time::Duration;
+
+    use remdesk_host_core::keys::{classify, KeyEvent, KeyMode};
+    use remdesk_host_core::pressed::Pressed;
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetForegroundWindow, GetWindowTextW, SetCursorPos,
+    };
+
+    use crate::capture::{DxgiSource, ScreenSource};
+    use crate::inject::{events, mouse_to, send, wheel};
+    use crate::log;
+    use crate::power::{wake_display, Awake};
+
+    fn cursor() -> (i32, i32) {
+        let mut p = POINT::default();
+        // SAFETY: escreve só no `p`.
+        let _ = unsafe { GetCursorPos(&mut p) };
+        (p.x, p.y)
+    }
+
+    fn focused() -> String {
+        let mut buf = [0u16; 256];
+        // SAFETY: o Windows escreve no máximo `buf.len()` letras.
+        let n = unsafe { GetWindowTextW(GetForegroundWindow(), &mut buf) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    fn held(vk: u16) -> bool {
+        // SAFETY: só lê o estado da tecla.
+        (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
+    }
+
+    fn key(code: &str, k: &str, down: bool, ctrl: bool, alt: bool, altgr: bool) -> KeyEvent {
+        KeyEvent {
+            code: code.into(),
+            key: k.into(),
+            down,
+            ctrl,
+            alt,
+            meta: false,
+            altgr,
+        }
+    }
+
+    /// O caminho da página: classifica, guarda o que ficou apertado e manda ao Windows.
+    fn page(p: &mut Pressed, ev: KeyEvent, total: &mut (u32, u32)) {
+        let (ok, sent) = send(&events(&p.key(classify(&ev, KeyMode::Mixed))));
+        total.0 += ok;
+        total.1 += sent;
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    fn countdown() {
+        for i in (1..=10).rev() {
+            log(&format!("{i}…"));
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        log(&format!("janela em foco: \"{}\"", focused()));
+    }
+
+    pub fn run(mode: &str) -> Result<(), String> {
+        match mode {
+            "cantos" => corners(),
+            "texto" => {
+                countdown();
+                let mut p = Pressed::new();
+                let mut t = (0, 0);
+                for c in "ação, é, ã, ç, à — teste 123 ".chars() {
+                    let s = c.to_string();
+                    page(&mut p, key("KeyA", &s, true, false, false, false), &mut t);
+                    page(&mut p, key("KeyA", &s, false, false, false, false), &mut t);
+                }
+                // "Teste" com o Shift apertado pela posição, como a página manda
+                page(
+                    &mut p,
+                    key("ShiftLeft", "Shift", true, false, false, false),
+                    &mut t,
+                );
+                page(&mut p, key("KeyT", "T", true, false, false, false), &mut t);
+                page(&mut p, key("KeyT", "T", false, false, false, false), &mut t);
+                page(
+                    &mut p,
+                    key("ShiftLeft", "Shift", false, false, false, false),
+                    &mut t,
+                );
+                for c in "este".chars() {
+                    page(
+                        &mut p,
+                        key("KeyA", &c.to_string(), true, false, false, false),
+                        &mut t,
+                    );
+                }
+                log(&format!("o Windows aceitou {} de {} eventos; esperado: \"ação, é, ã, ç, à — teste 123 Teste\"", t.0, t.1));
+                Ok(())
+            }
+            "altgr" => {
+                countdown();
+                let mut p = Pressed::new();
+                let mut t = (0, 0);
+                // o que o Chrome manda para AltGr+e no layout Estados Unidos (Internacional)
+                page(
+                    &mut p,
+                    key("ControlLeft", "Control", true, true, false, false),
+                    &mut t,
+                );
+                page(
+                    &mut p,
+                    key("AltRight", "AltGraph", true, true, true, true),
+                    &mut t,
+                );
+                page(&mut p, key("KeyE", "é", true, true, true, true), &mut t);
+                page(&mut p, key("KeyE", "é", false, true, true, true), &mut t);
+                page(
+                    &mut p,
+                    key("AltRight", "AltGraph", false, true, false, true),
+                    &mut t,
+                );
+                page(
+                    &mut p,
+                    key("ControlLeft", "Control", false, false, false, false),
+                    &mut t,
+                );
+                std::thread::sleep(Duration::from_millis(200));
+                log(&format!(
+                    "o Windows aceitou {} de {}; Ctrl apertado: {}; Alt apertado: {}; esperado: um \"é\", sem a barra de menus",
+                    t.0,
+                    t.1,
+                    held(VK_CONTROL.0),
+                    held(VK_MENU.0)
+                ));
+                Ok(())
+            }
+            "soltar" => {
+                let mut p = Pressed::new();
+                let mut t = (0, 0);
+                page(
+                    &mut p,
+                    key("ControlLeft", "Control", true, true, false, false),
+                    &mut t,
+                );
+                let during = held(VK_CONTROL.0);
+                // a conexão cai: solta tudo
+                let (ok, sent) = send(&events(&p.release_all()));
+                std::thread::sleep(Duration::from_millis(100));
+                let after = held(VK_CONTROL.0);
+                log(&format!(
+                    "Ctrl apertado pela página: {during}; depois de soltar tudo ({ok} de {sent} aceitos): {after}; esperado: true e false"
+                ));
+                Ok(())
+            }
+            "roda" => {
+                countdown();
+                // três dentes para baixo, espera, três para cima
+                let down = send(&wheel(0, 3 * 120));
+                std::thread::sleep(Duration::from_secs(2));
+                let up = send(&wheel(0, -3 * 120));
+                log(&format!(
+                    "roda: {down:?} e {up:?} aceitos; esperado: a janela desce três dentes e volta"
+                ));
+                Ok(())
+            }
+            "acordar" => {
+                let a = Awake::new()?;
+                let (ok, sent) = wake_display();
+                log(&format!("pedido de ficar acordado feito; ponteiro 1 ponto e volta: {ok} de {sent} aceitos"));
+                std::thread::sleep(Duration::from_secs(20));
+                drop(a);
+                log("pedido devolvido");
+                Ok(())
+            }
+            _ => Err(format!("modo desconhecido: {mode}")),
+        }
+    }
+
+    fn corners() -> Result<(), String> {
+        let layout = DxgiSource::new().map_err(|e| e.to_string())?.layout();
+        let start = cursor();
+        let mut wrong = 0;
+        for m in &layout.monitors {
+            for (nx, ny) in [
+                (0u16, 0u16),
+                (65535, 0),
+                (0, 65535),
+                (65535, 65535),
+                (32768, 32768),
+            ] {
+                let Some(ev) = mouse_to(&layout, m.id, nx, ny) else {
+                    continue;
+                };
+                send(&[ev]);
+                std::thread::sleep(Duration::from_millis(60));
+                let got = cursor();
+                let want = layout.to_pixel(m.id, nx, ny).ok_or("monitor sumiu")?;
+                let ok = got == want;
+                wrong += u32::from(!ok);
+                log(&format!(
+                    "monitor {}: pedido ({nx}, {ny}) → esperado {want:?}, ponteiro em {got:?}{}",
+                    m.id,
+                    if ok { "" } else { "  ← DIFERENTE" }
+                ));
+            }
+        }
+        // SAFETY: só devolve o ponteiro ao lugar.
+        let _ = unsafe { SetCursorPos(start.0, start.1) };
+        log(&format!(
+            "{wrong} posições diferentes; ponteiro devolvido a {start:?}"
+        ));
+        Ok(())
+    }
+}

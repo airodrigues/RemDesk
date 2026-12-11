@@ -1360,8 +1360,40 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 
 **Files:** Create `crates/remdesk-host/src/inject.rs`, `src/power.rs`.
 
-- [ ] `pub fn inject(layout: &Layout, monitor: u32, what: &[Inject], moves: …)` com `SendInput`: texto como caractere Unicode, tecla pelo código de varredura, mouse em posição absoluta na área virtual (`to_absolute`, Tarefa 4), roda vertical e horizontal. `power.rs`: enquanto houver conexão, pede ao Windows sistema e tela acordados; ao desconectar, devolve. Não muda as configurações de energia.
-- [ ] **Conferência à mão:** clique nos quatro cantos de cada monitor cai no pixel certo (com escala de 100% e com outra escala); a frase "ação, é, ã, ç, à" no Bloco de Notas; um caractere de AltGr no Bloco de Notas não ativa a barra de menus nem dispara atalho; maiúsculas com Shift; soltar tudo ao derrubar a conexão com o Ctrl apertado (aceite 9).
+**Detalhamento (2026-12-11, antes do código):**
+- `inject.rs`, em duas partes:
+  - **Pura, com teste:** `Ev` descreve cada evento do Windows:
+    - tecla por código de varredura, com o prefixo estendido;
+    - texto, uma unidade UTF-16 por vez, apertar e soltar;
+    - mouse em posição absoluta na área que junta os monitores (`MOUSEEVENTF_VIRTUALDESK`, com `to_absolute` da Tarefa 4);
+    - botões esquerdo, direito e do meio;
+    - roda vertical e horizontal.
+  - **Funções:** `events(&[Inject]) -> Vec<Ev>`, `mouse_to(layout, monitor, x, y) -> Option<Ev>` (monitor que não existe: nada) e `wheel(dx, dy) -> Vec<Ev>`.
+  - **Do Windows:** `send(&[Ev]) -> (aceitos, enviados)`, por `SendInput`.
+- **Unidade da roda (completa a Tarefa 7):** a página manda `dx` e `dy` em unidades da roda do Windows (120 por dente), com o sentido do navegador (`dy` positivo = rolar para baixo). O programa inverte o `dy` para o Windows e limita cada valor a ±1200 por mensagem.
+- `power.rs`:
+  - `Awake`: enquanto existe, pede ao Windows sistema e tela acordados (`PowerCreateRequest` com `PowerRequestSystemRequired` e `PowerRequestDisplayRequired`; não depende da thread). Ao sair, devolve. Não muda nenhuma configuração de energia.
+  - `wake_display()`: move o mouse 1 ponto e volta (decisão do R8).
+- `remdesk diag-input` (conferência à mão, só no desktop, sem rede), em quatro modos:
+  - `--cantos`: leva o ponteiro aos quatro cantos de cada monitor, lê onde ele ficou e o devolve; nenhum clique.
+  - `--texto`: depois de uma contagem de 10 s, digita na janela em foco a frase do G6, passando pelo mesmo caminho da página (`classify`, `Pressed`, `events`).
+  - `--altgr`: imita o que o Chrome manda para um caractere de AltGr: Ctrl, Alt da direita e `KeyE` com `é`.
+  - `--soltar`: aperta o Ctrl pela página imitada, simula a queda da conexão (`release_all`) e confere que o Windows vê o Ctrl solto.
+- A ligação com a conexão é a Tarefa 11.
+
+- [x] `pub fn inject(layout: &Layout, monitor: u32, what: &[Inject], moves: …)` com `SendInput`: texto como caractere Unicode, tecla pelo código de varredura, mouse em posição absoluta na área virtual (`to_absolute`, Tarefa 4), roda vertical e horizontal. `power.rs`: enquanto houver conexão, pede ao Windows sistema e tela acordados; ao desconectar, devolve. Não muda as configurações de energia.
+- [x] **Conferência à mão** (em parte; ver abaixo): clique nos quatro cantos de cada monitor cai no pixel certo (com escala de 100% e com outra escala); a frase "ação, é, ã, ç, à" no Bloco de Notas; um caractere de AltGr no Bloco de Notas não ativa a barra de menus nem dispara atalho; maiúsculas com Shift; soltar tudo ao derrubar a conexão com o Ctrl apertado (aceite 9).
+  **Feito em 2026-12-11** (`inject.rs`, `power.rs` e `remdesk diag-input`). 31 testes no pacote; clippy limpo; nenhuma biblioteca nova (só recursos a mais da `windows`).
+  - **Conferido sem o dono:**
+    - `--cantos`: quatro cantos e centro dos dois monitores, 0 posições diferentes, inclusive o monitor 2 com coordenadas negativas (de (−1920, −164) a (−1, 1035)); o ponteiro voltou ao lugar;
+    - `--soltar`: o Ctrl apertado pela página imitada estava apertado para o Windows, e solto depois de `release_all`;
+    - `--acordar`: o pedido de ficar acordado foi aceito e devolvido; o ponteiro andou 1 ponto e voltou.
+  - **Conferido com o dono, no Bloco de Notas:**
+    - `--texto`: chegou `ação, é, ã, ç, à — teste 123 Teste`, igual ao esperado, com o Shift apertado pela posição;
+    - `--altgr` (o que o Chrome manda para AltGr+e): duas vezes saiu um `é` **sem marcar a barra de menus**, e nenhuma tecla ficou presa.
+  - **Roda:** sobre esta conversa do Claude, que estava no fim, a rolagem para baixo não tinha para onde ir e a para cima subiu as mensagens. O sentido "para cima" está provado; o "para baixo" é o mesmo código com o sinal trocado.
+  - **Não conferido:** outra escala de tela (o teste usou a escala atual de cada monitor); acordar monitores de fato dormindo (o R8 já tinha provado a técnica); programa aberto como administrador (só com o serviço, etapa 2).
+
 
 ### Task 11: A conexão de trabalho (esboço)
 
