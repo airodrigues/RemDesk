@@ -31,7 +31,7 @@
 
 use remdesk_proto_fase2::ambiente::{ambiente_a_vista, iniciar_captura, no_ambiente_a_vista, Anotar, Controle};
 use remdesk_proto_fase2::captura::listar_monitores;
-use remdesk_proto_fase2::inicio::{acordar_tela, comprimir_no_ambiente, ligado_ha_s, resumo_monitores, servir_na_inicializacao, usuario_da_sessao, usuario_na_tela};
+use remdesk_proto_fase2::inicio::{acordar_tela, comprimir_no_ambiente, desbloqueada, descrever_sessao, dono_usando, ligado_ha_s, resumo_monitores, servir_na_inicializacao, usuario_da_sessao};
 use remdesk_proto_fase2::injetar::{self, botao_esquerdo, clicar_aqui, digitar_posicao, digitar_texto, frase_por_posicao, mover_mouse, posicao_mouse, tocar, BACKSPACE, CTRL};
 use std::ffi::OsString;
 use std::io::Write;
@@ -697,15 +697,17 @@ fn inicio_main(_args: Vec<OsString>) {
 fn corpo_inicio(reg: &Arc<Reg>, parar: &std::sync::mpsc::Receiver<()>, pasta: PathBuf) {
     let t0 = Instant::now();
     let sessao0 = unsafe { WTSGetActiveConsoleSessionId() };
-    let conta0 = if sessao0 == u32::MAX { None } else { usuario_da_sessao(sessao0) };
-    let ensaio = conta0.is_some();
+    let conta0 = if sessao0 == u32::MAX { "nenhuma sessão".to_string() } else { descrever_sessao(sessao0) };
+    // Ensaio só se o dono está usando o desktop (sessão desbloqueada). Uma
+    // conta que o Windows abriu sozinho e deixou bloqueada é o teste de verdade.
+    let ensaio = sessao0 != u32::MAX && desbloqueada(sessao0) == Some(true);
     reg.anotar(&format!(
         "serviço (inicialização): no ar como {}; Windows ligado há {:.1} s; sessão na tela: {}; conta aberta: {}; {}",
         conta_atual(),
         ligado_ha_s(),
         if sessao0 == u32::MAX { "nenhuma".to_string() } else { sessao0.to_string() },
-        conta0.as_deref().unwrap_or("ninguém (tela de login)"),
-        if ensaio { "ENSAIO (já havia alguém na conta): encerra em 6 min" } else { "encerra em 10 min, ou 3 min depois de alguém entrar na conta" }
+        conta0,
+        if ensaio { "ENSAIO (o dono está usando o desktop): encerra em 6 min" } else { "encerra em 10 min, ou 3 min depois de o dono desbloquear a sessão" }
     ));
     reg.anotar(&format!("serviço: monitores: {}", resumo_monitores()));
     if !ensaio {
@@ -736,6 +738,7 @@ fn corpo_inicio(reg: &Arc<Reg>, parar: &std::sync::mpsc::Receiver<()>, pasta: Pa
     let mut proxima = Instant::now();
     let mut ult_login = Instant::now() - Duration::from_secs(10);
     let mut erro_ant = String::new();
+    let mut conta_ant = conta0.clone();
     loop {
         if parar.try_recv().is_ok() {
             reg.anotar("serviço: pedido de parada");
@@ -745,15 +748,21 @@ fn corpo_inicio(reg: &Arc<Reg>, parar: &std::sync::mpsc::Receiver<()>, pasta: Pa
             reg.anotar("serviço: tempo do teste esgotado");
             break;
         }
-        if !login_visto && ult_login.elapsed() >= Duration::from_secs(2) {
+        if ult_login.elapsed() >= Duration::from_secs(2) {
             ult_login = Instant::now();
-            if let Some(u) = usuario_na_tela() {
+            let s = unsafe { WTSGetActiveConsoleSessionId() };
+            let d = if s == u32::MAX { "nenhuma sessão".to_string() } else { descrever_sessao(s) };
+            if d != conta_ant {
+                reg.anotar(&format!("serviço: sessão na tela: {d}, {:.1} s depois de o serviço subir (Windows ligado há {:.1} s)", t0.elapsed().as_secs_f64(), ligado_ha_s()));
+                conta_ant = d;
+            }
+            if let Some(u) = dono_usando().filter(|_| !login_visto) {
                 login_visto = true;
                 let novo = Instant::now() + Duration::from_secs(INICIO_DEPOIS_DO_LOGIN_S);
                 if novo < fim {
                     fim = novo;
                 }
-                reg.anotar(&format!("serviço: alguém entrou na conta ({u}), {:.1} s depois de o serviço subir (Windows ligado há {:.1} s); encerra em até 3 min", t0.elapsed().as_secs_f64(), ligado_ha_s()));
+                reg.anotar(&format!("serviço: o dono desbloqueou a sessão ({u}), {:.1} s depois de o serviço subir (Windows ligado há {:.1} s); encerra em até 3 min", t0.elapsed().as_secs_f64(), ligado_ha_s()));
             }
         }
         if let Some((h, pid)) = ajudante {
@@ -811,7 +820,7 @@ fn corpo_inicio(reg: &Arc<Reg>, parar: &std::sync::mpsc::Receiver<()>, pasta: Pa
 }
 
 /// Ajudante do G8: imagens a cada 2 s, 5 s de compressão por ambiente, e
-/// encerra quando alguém entra na conta. Nunca chega aos roteiros do G7.
+/// encerra quando o dono desbloqueia a sessão. Nunca chega aos roteiros do G7.
 fn ajudante_inicio(a: ArgsAjudante) -> i32 {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -829,13 +838,13 @@ fn ajudante_inicio(a: ArgsAjudante) -> i32 {
         std::process::exit(3);
     });
     let sessao = sessao_atual();
-    let conta0 = usuario_da_sessao(sessao);
+    let mut conta_ant = descrever_sessao(sessao);
     reg.anotar(&format!(
-        "ajudante (inicialização) no ar como {}, sessão {sessao}; Windows ligado há {:.1} s; limite {segundos} s; conta aberta: {}",
+        "ajudante (inicialização) no ar como {}, sessão {sessao}; Windows ligado há {:.1} s; limite {segundos} s; conta aberta: {conta_ant}",
         conta_atual(),
         ligado_ha_s(),
-        conta0.as_deref().unwrap_or("ninguém (tela de login)")
     ));
+    let ja_desbloqueada = desbloqueada(sessao) == Some(true);
     let mut v = Vigia::novo(a.saida.clone(), reg.clone());
     let mut comprimidos: Vec<String> = Vec::new();
     let mut acordou = false;
@@ -844,10 +853,18 @@ fn ajudante_inicio(a: ArgsAjudante) -> i32 {
     let (mut ult_mon, mut ult_rel, mut ult_login) = (longe, Instant::now(), longe);
     let mut quadros_ant = 0u64;
     loop {
-        if conta0.is_none() && ult_login.elapsed() >= Duration::from_secs(2) {
+        if ult_login.elapsed() >= Duration::from_secs(1) {
             ult_login = Instant::now();
-            if let Some(u) = usuario_da_sessao(sessao) {
-                reg.anotar(&format!("alguém entrou na conta ({u}); Windows ligado há {:.1} s; o ajudante para de capturar e encerra", ligado_ha_s()));
+            let d = descrever_sessao(sessao);
+            if d != conta_ant {
+                reg.anotar(&format!("sessão: {d}; Windows ligado há {:.1} s", ligado_ha_s()));
+                conta_ant = d;
+            }
+            // Para só quando o dono desbloqueia (ou já estava desbloqueada no
+            // ensaio, aí segue até o tempo): nada é gravado da área de trabalho dele.
+            if !ja_desbloqueada && desbloqueada(sessao) == Some(true) {
+                let u = usuario_da_sessao(sessao).unwrap_or_default();
+                reg.anotar(&format!("o dono desbloqueou a sessão ({u}); Windows ligado há {:.1} s; o ajudante para de capturar e encerra", ligado_ha_s()));
                 v.parar();
                 return 0;
             }
@@ -915,6 +932,11 @@ fn main() {
                 eprintln!("este modo só roda como serviço do Windows: {e}");
                 std::process::exit(1);
             }
+        }
+        Some("estado-sessao") => {
+            // Diagnóstico: conta e bloqueio da sessão na tela, sem mexer em nada.
+            let s = unsafe { WTSGetActiveConsoleSessionId() };
+            println!("sessão na tela: {s}; {}", descrever_sessao(s));
         }
         Some("ensaio-rede") => {
             // Só para o agente ensaiar, como programa comum, a parte de rede do G8.

@@ -31,7 +31,7 @@ use windows::core::PWSTR;
 use windows::Win32::Media::MediaFoundation::{MFStartup, MFSTARTUP_FULL, MF_VERSION};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Power::{SetThreadExecutionState, ES_DISPLAY_REQUIRED};
-use windows::Win32::System::RemoteDesktop::{WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSUserName, WTS_CURRENT_SERVER_HANDLE};
+use windows::Win32::System::RemoteDesktop::{WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSUserName, WTSINFOEXW, WTS_CURRENT_SERVER_HANDLE, WTS_SESSIONSTATE_UNLOCK};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT};
 
@@ -62,6 +62,47 @@ pub fn usuario_da_sessao(sessao: u32) -> Option<String> {
 pub fn usuario_na_tela() -> Option<String> {
     let s = unsafe { WTSGetActiveConsoleSessionId() };
     if s == u32::MAX {
+        return None;
+    }
+    usuario_da_sessao(s)
+}
+
+/// Conta da sessão e se ela está desbloqueada (`Some(false)`: bloqueada;
+/// `None`: não deu para ler). O Windows pode abrir a conta sozinho depois de
+/// ligar e deixá-la bloqueada no PIN (visto no G8): "há uma conta" não quer
+/// dizer "o dono entrou".
+pub fn desbloqueada(sessao: u32) -> Option<bool> {
+    unsafe {
+        let mut p = PWSTR::null();
+        let mut n = 0u32;
+        WTSQuerySessionInformationW(Some(WTS_CURRENT_SERVER_HANDLE), sessao, WTSSessionInfoEx, &mut p, &mut n).ok()?;
+        let r = if n as usize >= std::mem::size_of::<WTSINFOEXW>() {
+            let info = &*(p.0 as *const WTSINFOEXW);
+            (info.Level == 1).then(|| info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_UNLOCK)
+        } else {
+            None
+        };
+        WTSFreeMemory(p.0 as *mut _);
+        r
+    }
+}
+
+/// Conta e estado da sessão, para o registro: "airod (bloqueada)".
+pub fn descrever_sessao(sessao: u32) -> String {
+    match usuario_da_sessao(sessao) {
+        None => "ninguém (tela de login)".into(),
+        Some(u) => match desbloqueada(sessao) {
+            Some(true) => format!("{u} (desbloqueada)"),
+            Some(false) => format!("{u} (bloqueada)"),
+            None => format!("{u} (estado do bloqueio desconhecido)"),
+        },
+    }
+}
+
+/// Conta que está usando o desktop: só se a sessão da tela está desbloqueada.
+pub fn dono_usando() -> Option<String> {
+    let s = unsafe { WTSGetActiveConsoleSessionId() };
+    if s == u32::MAX || desbloqueada(s) != Some(true) {
         return None;
     }
     usuario_da_sessao(s)
@@ -357,8 +398,9 @@ async fn atender(numero: u64, mut tls: tokio_rustls::server::TlsStream<tokio::ne
     let primeira = String::from_utf8_lossy(&buf).lines().next().unwrap_or("").to_string();
     let (codigo, corpo) = if primeira.starts_with("GET / ") {
         let (login, aparelho) = quem_e(quem).await.unwrap_or_else(|e| (format!("(whois falhou: {e})"), String::new()));
-        let conta = usuario_na_tela();
-        a(&format!("página servida (nº {numero}) a {aparelho} ({login}), {}; conta aberta no desktop: {}", t(inicio), conta.as_deref().unwrap_or("ninguém (tela de login)")));
+        let s = unsafe { WTSGetActiveConsoleSessionId() };
+        let conta = (s != u32::MAX).then(|| descrever_sessao(s));
+        a(&format!("página servida (nº {numero}) a {aparelho} ({login}), {}; conta aberta no desktop: {}", t(inicio), conta.as_deref().unwrap_or("nenhuma sessão na tela")));
         let linhas = [
             ("Login", login),
             ("Aparelho", aparelho),
@@ -366,7 +408,7 @@ async fn atender(numero: u64, mut tls: tokio_rustls::server::TlsStream<tokio::ne
             ("Hora no desktop", hora_local()),
             ("Windows ligado há", format!("{:.0} s", ligado_ha_s())),
             ("Serviço de teste no ar há", format!("{:.0} s", inicio.elapsed().as_secs_f64())),
-            ("Conta aberta no desktop", conta.unwrap_or_else(|| "ninguém (tela de login)".into())),
+            ("Conta aberta no desktop", conta.unwrap_or_else(|| "nenhuma sessão na tela".into())),
         ];
         let tabela: String = linhas.iter().map(|(k, v)| format!("<tr><th>{}</th><td>{}</td></tr>", escapar(k), escapar(v))).collect();
         (
