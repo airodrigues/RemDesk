@@ -387,6 +387,8 @@ pub fn run<S: ScreenSource, E: VideoEncoder>(
 /// O que a conexão precisa do desktop. O programa usa o `RealDesk`; os testes, um falso.
 pub trait Injector: Send {
     fn send(&mut self, evs: &[crate::inject::Ev]);
+    /// Bloqueia a sessão do Windows (botão "Bloquear").
+    fn lock(&mut self) {}
 }
 
 pub struct Session {
@@ -437,6 +439,11 @@ struct RealInjector;
 impl Injector for RealInjector {
     fn send(&mut self, evs: &[crate::inject::Ev]) {
         crate::inject::send(evs);
+    }
+
+    fn lock(&mut self) {
+        // SAFETY: sem argumentos; o Windows bloqueia a sessão desta conta.
+        let _ = unsafe { windows::Win32::System::Shutdown::LockWorkStation() };
     }
 }
 
@@ -599,6 +606,7 @@ pub mod fake {
         pub bytes: usize,
         pub events: Arc<Mutex<Vec<crate::inject::Ev>>>,
         pub stats: Arc<Mutex<Option<Arc<Stats>>>>,
+        pub locks: Arc<AtomicU64>,
     }
 
     impl FakeDesk {
@@ -607,15 +615,19 @@ pub mod fake {
                 bytes,
                 events: Arc::default(),
                 stats: Arc::default(),
+                locks: Arc::default(),
             }
         }
     }
 
-    struct FakeInjector(Arc<Mutex<Vec<crate::inject::Ev>>>);
+    struct FakeInjector(Arc<Mutex<Vec<crate::inject::Ev>>>, Arc<AtomicU64>);
 
     impl Injector for FakeInjector {
         fn send(&mut self, evs: &[crate::inject::Ev]) {
             self.0.lock().unwrap().extend_from_slice(evs);
+        }
+        fn lock(&mut self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -630,7 +642,7 @@ pub mod fake {
             })
         }
         fn injector(&self) -> Box<dyn Injector> {
-            Box::new(FakeInjector(self.events.clone()))
+            Box::new(FakeInjector(self.events.clone(), self.locks.clone()))
         }
         fn awake(&self) -> Option<Box<dyn Send>> {
             None

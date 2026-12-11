@@ -1450,6 +1450,30 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 
 **Files:** Create `crates/remdesk-host/assets/index.html` (um arquivo só, sem bibliotecas, embutido com `include_str!`).
 
+**Detalhamento (2026-12-11, antes do código):**
+- `index.html` substitui a página mínima da Tarefa 8 (`login.html` sai). Nada vem da internet: letras do próprio sistema, sem bibliotecas.
+- **Visual (a critério de quem constrói, seção 7):** a tela do desktop é a protagonista e o resto fica quieto. Tons de grafite e uma barra fina em cima. Uma luz de estado na barra, como a luz do gabinete da página da fase 1: verde com contato, âmbar piscando sem contato. Em tela cheia a barra se esconde e volta quando o ponteiro encosta no alto da tela (o dono prefere "tamanho real" em tela cheia, com os textos escondidos, G5).
+- **Vídeo:**
+  - WebCodecs desenhando num `canvas` do tamanho nativo do monitor;
+  - a imagem exata (PNG) por cima, se não chegou quadro mais novo;
+  - erro do decodificador: recomeça e pede quadro completo.
+- **Tamanho** (menu `⋯`): "Ajustado à janela", "Tamanho real" (1 ponto do desktop = 1 ponto da tela do notebook), "Ampliar 125%" e "Ampliar 150%". A escolha fica guardada no navegador.
+- **Ponteiro:** o do próprio notebook, com o desenho do desktop na escala em que a imagem está; some quando o desktop o esconde. No celular, desenhado por cima, na posição que o desktop informa.
+- **Teclado:**
+  - a página manda os fatos de cada tecla (Tarefa 5);
+  - depois de uma tecla morta, deixa o navegador compor num campo escondido e manda o texto do evento `input` (ajuste 4 do G9.3);
+  - no celular, o teclado do aparelho escreve nesse mesmo campo.
+- **Mouse e toque:**
+  - posição em fração do monitor mostrado e roda em unidades do Windows (120 por dente);
+  - toque é clique, toque longo (0,55 s) é botão direito, dois dedos rolam.
+- **Conexão:**
+  - ping da página a cada 2 s (Tarefa 11);
+  - "Sem contato com o desktop." depois de 3 s sem nada chegar, com a imagem esmaecida;
+  - reconecta sozinha a cada 2 s com o código da sessão (só na memória) por até 300 s, e depois pede a senha;
+  - "Outro aparelho assumiu a conexão." não reconecta.
+- **Diagnóstico** (menu `⋯`): atraso (metade da ida e volta do ping, mais a mediana de captura até a tela, com o relógio acertado pelo ping), quadros por segundo e uso de internet.
+- **Bloquear** passa a funcionar (`LockWorkStation`). Ctrl+Alt+Del só aparece quando o programa disser que existe (Tarefa 16).
+
 Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conectar`; `Último acesso: {data e hora}`; `{n} tentativas erradas desde então.`; `Senha incorreta.`; `Muitas tentativas. Tente de novo em {N} s.`; `Sem contato com o desktop.` (3 s sem notícia; a última imagem fica esmaecida); `Outro aparelho assumiu a conexão.`; barra com `Monitor {n} ▾`, `Ctrl+Alt+Del` (só se `ctrl_alt_del`), `Bloquear`, `Tela cheia` e `⋯` (tamanho real ou ajustado; diagnóstico com atraso, quadros por segundo e uso de internet; no celular, abrir o teclado).
 
 - [ ] **Teste automático:** `GET /` devolve a página com esses textos e os cabeçalhos da Tarefa 8.

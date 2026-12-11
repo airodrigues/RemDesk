@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>RemDesk</title>
+<style>
+  :root {
+    --fundo: #1a1e23;
+    --barra: #22272e;
+    --linha: #353c45;
+    --texto: #e3e7eb;
+    --apagado: #98a2ad;
+    --foco: #5aa9e6;
+    --ok: #46c08a;
+    --aviso: #e2a448;
+    --erro: #ee6a62;
+    color-scheme: dark;
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--fundo); color: var(--texto); }
+  button, select, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--foco); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+
+  /* luz de estado, como a do gabinete */
+  .luz { width: .6rem; height: .6rem; border-radius: 50%; background: var(--apagado); flex: none; }
+  .luz.ok { background: var(--ok); box-shadow: 0 0 .45rem var(--ok); }
+  .luz.aviso { background: var(--aviso); box-shadow: 0 0 .45rem var(--aviso); animation: pisca 1.2s steps(2, jump-none) infinite; }
+  @keyframes pisca { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .luz.aviso { animation: none; } }
+
+  /* tela de senha */
+  #entrada { min-height: 100%; display: grid; place-items: center; padding: 1.5rem; }
+  #entrada main { width: min(23rem, 100%); }
+  #entrada h1 { display: flex; align-items: center; gap: .6rem; margin: 0 0 1.75rem; font-size: 1.35rem; font-weight: 400; color: var(--apagado); }
+  #entrada h1 b { color: var(--texto); font-weight: 600; letter-spacing: .01em; }
+  #entrada label { display: block; margin-bottom: .35rem; }
+  #senha { width: 100%; padding: .65rem .75rem; background: #12161a; border: 1px solid var(--linha); border-radius: 6px; }
+  #entrar { margin-top: .9rem; width: 100%; padding: .65rem; border: 0; border-radius: 6px; background: var(--foco); color: #0b1a26; font-weight: 600; cursor: pointer; }
+  #entrar:disabled { opacity: .5; cursor: default; }
+  #aviso { min-height: 1.45em; margin: .9rem 0 0; }
+  #aviso.erro { color: var(--erro); }
+  #acesso { margin: 1.5rem 0 0; color: var(--apagado); font-size: .9rem; }
+
+  /* tela do desktop */
+  #trabalho { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  #barra { display: flex; align-items: center; gap: .35rem; height: 2.5rem; padding: 0 .5rem 0 .75rem; background: var(--barra); border-bottom: 1px solid var(--linha); flex: none; z-index: 3; }
+  #barra .nome { display: flex; align-items: center; gap: .5rem; margin-right: auto; white-space: nowrap; overflow: hidden; color: var(--apagado); }
+  #barra .nome b { color: var(--texto); font-weight: 600; }
+  #barra button, #barra select { background: transparent; border: 1px solid transparent; border-radius: 5px; padding: .25rem .6rem; cursor: pointer; white-space: nowrap; }
+  #barra button:hover, #barra select:hover { background: #2d333b; }
+  #barra select { appearance: none; padding-right: .6rem; }
+  #barra select option { background: var(--barra); }
+  body.cheia #barra { position: absolute; left: 0; right: 0; top: 0; transform: translateY(-100%); transition: transform .15s; }
+  body.cheia.barra-a-vista #barra { transform: none; }
+  #borda { position: absolute; top: 0; left: 0; right: 0; height: 4px; z-index: 2; display: none; }
+  body.cheia #borda { display: block; }
+
+  #tela { position: relative; flex: 1; overflow: auto; display: grid; place-items: center; background: #101316; }
+  body.ajustado #tela { overflow: hidden; }
+  #video { display: block; background: #000; touch-action: none; image-rendering: auto; }
+  body.real #video { image-rendering: pixelated; }
+  #tela.sem-contato #video { opacity: .35; filter: grayscale(.6); }
+  #faixa { position: absolute; left: 50%; top: 3.25rem; transform: translateX(-50%); z-index: 4; padding: .5rem 1rem; border-radius: 6px; background: var(--barra); border: 1px solid var(--linha); max-width: calc(100% - 2rem); }
+  #faixa.aviso { border-color: var(--aviso); }
+  #faixa.erro { border-color: var(--erro); }
+  #faixa button { margin-left: .75rem; background: var(--foco); color: #0b1a26; border: 0; border-radius: 5px; padding: .2rem .7rem; font-weight: 600; cursor: pointer; }
+  #ponteiro { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 1; }
+
+  #menu { position: absolute; right: .5rem; top: 2.6rem; z-index: 5; min-width: 13rem; padding: .35rem; background: var(--barra); border: 1px solid var(--linha); border-radius: 8px; box-shadow: 0 .5rem 1.5rem rgba(0, 0, 0, .45); }
+  #menu button { display: block; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 5px; padding: .4rem .6rem; cursor: pointer; }
+  #menu button:hover { background: #2d333b; }
+  #menu button[aria-checked="true"]::before { content: "● "; color: var(--foco); }
+  #menu button[aria-checked="false"]::before { content: "○ "; color: var(--apagado); }
+  #menu hr { border: 0; border-top: 1px solid var(--linha); margin: .35rem 0; }
+
+  #diag { position: absolute; right: .75rem; bottom: .75rem; z-index: 4; padding: .5rem .75rem; background: rgba(26, 30, 35, .9); border: 1px solid var(--linha); border-radius: 6px; font-variant-numeric: tabular-nums; font-size: .85rem; }
+  #diag div { white-space: nowrap; }
+
+  #digitar { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; }
+
+  @media (max-width: 40rem) {
+    #barra .nome span { display: none; }
+    #barra { gap: .1rem; }
+    #barra button, #barra select { padding: .25rem .45rem; }
+  }
+</style>
+</head>
+<body>
+
+<div id="entrada">
+  <main>
+    <h1><span class="luz" id="luz-entrada"></span><span>RemDesk · <b class="nome-pc">…</b></span></h1>
+    <form id="f">
+      <label for="senha">Senha</label>
+      <input id="senha" type="password" autocomplete="current-password" required>
+      <button id="entrar">Conectar</button>
+    </form>
+    <p id="aviso" role="status"></p>
+    <p id="acesso"></p>
+  </main>
+</div>
+
+<div id="trabalho" hidden>
+  <div id="barra">
+    <div class="nome"><span class="luz" id="luz"></span><span>RemDesk · <b class="nome-pc">…</b></span></div>
+    <select id="monitor" aria-label="Monitor mostrado"></select>
+    <button id="cad" hidden>Ctrl+Alt+Del</button>
+    <button id="bloquear">Bloquear</button>
+    <button id="cheia">Tela cheia</button>
+    <button id="mais" aria-haspopup="menu" aria-expanded="false" aria-label="Mais opções">⋯</button>
+  </div>
+  <div id="borda"></div>
+  <div id="menu" role="menu" hidden>
+    <button role="menuitemradio" data-tamanho="ajustado">Ajustado à janela</button>
+    <button role="menuitemradio" data-tamanho="real">Tamanho real</button>
+    <button role="menuitemradio" data-tamanho="125">Ampliar 125%</button>
+    <button role="menuitemradio" data-tamanho="150">Ampliar 150%</button>
+    <hr>
+    <button role="menuitemcheckbox" id="m-diag">Diagnóstico</button>
+    <button role="menuitem" id="m-teclado">Abrir o teclado</button>
+  </div>
+  <div id="tela">
+    <canvas id="video" width="16" height="9"></canvas>
+    <img id="ponteiro" alt="" hidden>
+    <div id="faixa" role="status" hidden></div>
+    <div id="diag" hidden>
+      <div id="d-atraso">Atraso: —</div>
+      <div id="d-qps">Quadros por segundo: —</div>
+      <div id="d-net">Internet: —</div>
+    </div>
+  </div>
+</div>
+<textarea id="digitar" autocapitalize="off" autocomplete="off" spellcheck="false" aria-label="Texto para o desktop"></textarea>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const tocavel = matchMedia("(pointer: coarse)").matches;
+
+// ---------- tela de senha ----------
+function dataHora(ts) {
+  const d = new Date(ts * 1000), hoje = new Date();
+  const ontem = new Date(); ontem.setDate(hoje.getDate() - 1);
+  const hora = d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === hoje.toDateString()) return "hoje, " + hora;
+  if (d.toDateString() === ontem.toDateString()) return "ontem, " + hora;
+  return d.toLocaleDateString("pt-BR") + ", " + hora;
+}
+function aviso(texto, erro) {
+  $("aviso").textContent = texto;
+  $("aviso").className = erro ? "erro" : "";
+}
+let nomePc = "";
+async function hello() {
+  try {
+    const h = await (await fetch("/api/hello")).json();
+    nomePc = h.name;
+    for (const e of document.querySelectorAll(".nome-pc")) e.textContent = h.name;
+    document.title = "RemDesk · " + h.name;
+    let t = h.last_access ? "Último acesso: " + dataHora(h.last_access) + "." : "Nenhum acesso registrado.";
+    if (h.failed_since === 1) t += " 1 tentativa errada desde então.";
+    else if (h.failed_since > 1) t += " " + h.failed_since + " tentativas erradas desde então.";
+    $("acesso").textContent = t;
+    $("luz-entrada").className = "luz ok";
+  } catch (e) {
+    aviso("Sem contato com o desktop.", true);
+    $("luz-entrada").className = "luz aviso";
+  }
+}
+let espera = 0;
+function contagem(s) {
+  espera = s;
+  $("entrar").disabled = true;
+  const passo = () => {
+    if (espera <= 0) { $("entrar").disabled = false; aviso("", false); return; }
+    aviso("Muitas tentativas. Tente de novo em " + espera + " s.", true);
+    espera--;
+    setTimeout(passo, 1000);
+  };
+  passo();
+}
+$("f").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (espera > 0) return;
+  const senha = $("senha").value;
+  $("senha").value = "";
+  $("entrar").disabled = true;
+  let r, corpo;
+  try {
+    r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: senha }) });
+    corpo = await r.json().catch(() => ({}));
+  } catch (e) {
+    $("entrar").disabled = false;
+    return aviso("Sem contato com o desktop.", true);
+  }
+  $("entrar").disabled = false;
+  if (r.status === 429) return contagem(corpo.retry_after_secs || 60);
+  if (!r.ok) { hello(); return aviso(r.status === 401 ? "Senha incorreta." : (corpo.error || "Erro " + r.status + "."), true); }
+  aviso("", false);
+  iniciar(corpo.token);
+});
+
+// ---------- conexão de trabalho ----------
+let codigo = null, ws = null, assumida = false, caiuEm = 0, ultimaNoticia = 0;
+let monitores = [], monitor = 1, cfg = null, decodificador = null, esperaCompleto = true;
+const RECONECTA_POR = 300000;
+const tela = $("video"), ctx = tela.getContext("2d", { alpha: false });
+
+function mostraTrabalho(sim) {
+  $("entrada").hidden = sim;
+  $("trabalho").hidden = !sim;
+}
+function faixa(texto, tipo, botao) {
+  const f = $("faixa");
+  f.hidden = !texto;
+  f.className = tipo || "";
+  f.textContent = texto || "";
+  if (botao) {
+    const b = document.createElement("button");
+    b.textContent = botao.texto;
+    b.onclick = botao.acao;
+    f.append(b);
+  }
+}
+function luz(estado) { $("luz").className = "luz " + estado; }
+
+function iniciar(token) {
+  codigo = token;
+  assumida = false;
+  caiuEm = 0;
+  mostraTrabalho(true);
+  aplicaTamanho();
+  abrir();
+}
+function voltarParaSenha(texto) {
+  codigo = null;
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  if (document.fullscreenElement) document.exitFullscreen();
+  mostraTrabalho(false);
+  aviso(texto || "", !!texto);
+  hello();
+  $("senha").focus();
+}
+function abrir() {
+  const esquema = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(esquema + "//" + location.host + "/api/session", ["remdesk", "t." + codigo]);
+  ws.binaryType = "arraybuffer";
+  let abriu = false;
+  ws.onopen = () => { abriu = true; ultimaNoticia = performance.now(); caiuEm = 0; pingar(); };
+  ws.onmessage = (ev) => {
+    ultimaNoticia = performance.now();
+    bytes += typeof ev.data === "string" ? ev.data.length : ev.data.byteLength;
+    if (typeof ev.data === "string") texto(JSON.parse(ev.data));
+    else binario(new DataView(ev.data));
+  };
+  ws.onclose = () => {
+    ws = null;
+    if (!codigo) return;
+    if (assumida) {
+      luz("");
+      faixa("Outro aparelho assumiu a conexão.", "erro", { texto: "Conectar de novo", acao: () => voltarParaSenha("") });
+      $("tela").classList.add("sem-contato");
+      return;
+    }
+    if (!caiuEm) caiuEm = performance.now();
+    if (performance.now() - caiuEm > RECONECTA_POR) return voltarParaSenha("A conexão ficou fora por mais de 5 minutos. Digite a senha de novo.");
+    if (!abriu) {
+      // o desktop responde mas recusou a conexão: a sessão acabou (o programa reiniciou ou o código venceu)
+      fetch("/api/hello").then((r) => { if (r.ok && codigo && !ws) voltarParaSenha("A sessão terminou. Digite a senha de novo."); }, () => {});
+    }
+    setTimeout(() => { if (codigo && !ws) abrir(); }, 2000);
+  };
+}
+function enviar(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+
+// sinal de vida e acerto de relógio
+let idaEVolta = null, diferenca = null;
+function pingar() { enviar({ t: "ping", t0: performance.now() }); }
+setInterval(pingar, 2000);
+setInterval(() => {
+  if (!codigo || assumida) return;
+  const calado = !ws || performance.now() - ultimaNoticia > 3000;
+  $("tela").classList.toggle("sem-contato", calado);
+  luz(calado ? "aviso" : "ok");
+  if (calado) faixa("Sem contato com o desktop.", "aviso");
+  else if (!$("faixa").hidden && $("faixa").className === "aviso") faixa("");
+}, 500);
+
+function texto(m) {
+  switch (m.t) {
+    case "hello":
+      monitores = m.monitors; monitor = m.monitor;
+      $("cad").hidden = !m.ctrl_alt_del;
+      listaMonitores();
+      break;
+    case "monitors":
+      monitores = m.monitors; monitor = m.monitor;
+      listaMonitores();
+      break;
+    case "video_config":
+      cfg = m;
+      tela.width = m.w; tela.height = m.h;
+      novoDecodificador();
+      aplicaTamanho();
+      break;
+    case "cursor":
+      ponteiroPos = m;
+      atualizaPonteiro();
+      break;
+    case "pong": {
+      const agora = performance.now();
+      const rtt = agora - m.t0;
+      // relógio do desktop menos o da página, pelo ping mais rápido recente
+      if (idaEVolta === null || rtt <= idaEVolta * 1.5) diferenca = m.ts_us / 1000 - (m.t0 + rtt / 2);
+      idaEVolta = idaEVolta === null ? rtt : idaEVolta * 0.8 + rtt * 0.2;
+      break;
+    }
+    case "taken_over":
+      assumida = true;
+      break;
+  }
+}
+function listaMonitores() {
+  const s = $("monitor");
+  s.replaceChildren(...monitores.map((x) => {
+    const o = document.createElement("option");
+    o.value = x.id;
+    o.textContent = "Monitor " + x.id + " ▾";
+    return o;
+  }));
+  s.value = monitor;
+  s.hidden = monitores.length < 2;
+}
+$("monitor").addEventListener("change", (e) => { enviar({ t: "monitor", id: Number(e.target.value) }); devolveFoco(); });
+
+// ---------- vídeo ----------
+let ultimoDesenhado = 0, quadros = 0, bytes = 0;
+const atrasos = [];
+function novoDecodificador() {
+  if (decodificador && decodificador.state !== "closed") decodificador.close();
+  esperaCompleto = true;
+  decodificador = new VideoDecoder({
+    output: (q) => {
+      ctx.drawImage(q, 0, 0);
+      ultimoDesenhado = q.timestamp;
+      if (diferenca !== null) {
+        atrasos.push(performance.now() - (q.timestamp / 1000 - diferenca));
+        if (atrasos.length > 120) atrasos.shift();
+      }
+      quadros++;
+      q.close();
+    },
+    error: () => { if (cfg) { novoDecodificador(); enviar({ t: "keyframe" }); } },
+  });
+  decodificador.configure({ codec: cfg.codec, codedWidth: cfg.w, codedHeight: cfg.h, optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" });
+}
+function binario(d) {
+  const tipo = d.getUint8(0);
+  if (tipo === 1) {
+    if (!decodificador || decodificador.state !== "configured") return;
+    const completo = d.getUint8(1) === 1;
+    if (esperaCompleto && !completo) return;
+    esperaCompleto = false;
+    const us = Number(d.getBigUint64(2, true));
+    decodificador.decode(new EncodedVideoChunk({ type: completo ? "key" : "delta", timestamp: us, data: new Uint8Array(d.buffer, 10) }));
+  } else if (tipo === 2) {
+    const us = Number(d.getBigUint64(2, true));
+    createImageBitmap(new Blob([new Uint8Array(d.buffer, 10)], { type: "image/png" })).then((img) => {
+      // só vale se nenhum quadro mais novo foi desenhado enquanto o PNG chegava
+      if (us >= ultimoDesenhado && img.width === tela.width && img.height === tela.height) ctx.drawImage(img, 0, 0);
+      img.close();
+    }, () => {});
+  } else if (tipo === 3) {
+    const w = d.getUint16(6, true), h = d.getUint16(8, true);
+    desenhoPonteiro = { hx: d.getUint16(2, true), hy: d.getUint16(4, true), w, h, rgba: new Uint8ClampedArray(d.buffer, 10, w * h * 4) };
+    atualizaPonteiro();
+  }
+}
+
+// ---------- tamanho ----------
+let tamanho = localStorage.getItem("remdesk.tamanho") || "ajustado";
+let escala = 1;
+function aplicaTamanho() {
+  for (const b of document.querySelectorAll("[data-tamanho]")) b.setAttribute("aria-checked", b.dataset.tamanho === tamanho);
+  document.body.classList.toggle("ajustado", tamanho === "ajustado");
+  document.body.classList.toggle("real", tamanho === "real");
+  const w = tela.width, h = tela.height, area = $("tela");
+  if (tamanho === "ajustado") escala = Math.min(area.clientWidth / w, area.clientHeight / h);
+  else escala = ({ real: 1, "125": 1.25, "150": 1.5 })[tamanho] / devicePixelRatio;
+  tela.style.width = Math.round(w * escala) + "px";
+  tela.style.height = Math.round(h * escala) + "px";
+  atualizaPonteiro();
+}
+addEventListener("resize", aplicaTamanho);
+for (const b of document.querySelectorAll("[data-tamanho]")) {
+  b.addEventListener("click", () => {
+    tamanho = b.dataset.tamanho;
+    localStorage.setItem("remdesk.tamanho", tamanho);
+    aplicaTamanho();
+    fechaMenu();
+  });
+}
+
+// ---------- ponteiro ----------
+let desenhoPonteiro = null, ponteiroPos = null;
+function atualizaPonteiro() {
+  const visivel = !ponteiroPos || ponteiroPos.visible;
+  const img = $("ponteiro");
+  if (!desenhoPonteiro || !visivel) {
+    tela.style.cursor = visivel ? "default" : "none";
+    img.hidden = true;
+    return;
+  }
+  const p = desenhoPonteiro;
+  // no tamanho em que a imagem está, sem passar do limite do navegador (128 pontos)
+  const k = Math.min(escala, 128 / Math.max(p.w, p.h));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(p.w * k));
+  c.height = Math.max(1, Math.round(p.h * k));
+  const o = document.createElement("canvas");
+  o.width = p.w; o.height = p.h;
+  o.getContext("2d").putImageData(new ImageData(p.rgba, p.w, p.h), 0, 0);
+  const cc = c.getContext("2d");
+  cc.imageSmoothingEnabled = k < 1;
+  cc.drawImage(o, 0, 0, c.width, c.height);
+  const url = c.toDataURL();
+  if (tocavel) {
+    tela.style.cursor = "none";
+    img.src = url;
+    img.hidden = !ponteiroPos;
+    if (ponteiroPos) {
+      const r = tela.getBoundingClientRect(), a = $("tela").getBoundingClientRect();
+      img.style.transform = "translate(" + (r.left - a.left + $("tela").scrollLeft + (ponteiroPos.x - p.hx) * escala) + "px," + (r.top - a.top + $("tela").scrollTop + (ponteiroPos.y - p.hy) * escala) + "px)";
+      img.style.width = c.width + "px";
+    }
+  } else {
+    img.hidden = true;
+    tela.style.cursor = "url(" + url + ") " + Math.round(p.hx * k) + " " + Math.round(p.hy * k) + ", default";
+  }
+}
+
+// ---------- mouse ----------
+function posicao(ev) {
+  const r = tela.getBoundingClientRect();
+  const fx = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+  const fy = Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height));
+  return { x: Math.round(fx * 65535), y: Math.round(fy * 65535) };
+}
+let movimento = null;
+function mover(ev) {
+  movimento = posicao(ev);
+  requestAnimationFrame(() => { if (movimento) { enviar({ t: "mouse_move", ...movimento }); movimento = null; } });
+}
+const botoes = ["left", "middle", "right"];
+tela.addEventListener("pointermove", (ev) => { if (ev.pointerType === "mouse") mover(ev); });
+tela.addEventListener("pointerdown", (ev) => {
+  if (ev.pointerType !== "mouse" || !botoes[ev.button]) return;
+  ev.preventDefault();
+  tela.setPointerCapture(ev.pointerId);
+  enviar({ t: "mouse_move", ...posicao(ev) });
+  enviar({ t: "mouse_button", b: botoes[ev.button], down: true });
+  devolveFoco();
+});
+tela.addEventListener("pointerup", (ev) => {
+  if (ev.pointerType !== "mouse" || !botoes[ev.button]) return;
+  enviar({ t: "mouse_button", b: botoes[ev.button], down: false });
+});
+tela.addEventListener("contextmenu", (ev) => ev.preventDefault());
+tela.addEventListener("auxclick", (ev) => ev.preventDefault());
+let rodaX = 0, rodaY = 0;
+tela.addEventListener("wheel", (ev) => {
+  ev.preventDefault();
+  const k = ev.deltaMode === 1 ? 40 : ev.deltaMode === 2 ? 800 : 1.2;
+  rodaX += ev.deltaX * k;
+  rodaY += ev.deltaY * k;
+  requestAnimationFrame(() => {
+    const dx = Math.trunc(rodaX), dy = Math.trunc(rodaY);
+    if (dx || dy) { enviar({ t: "wheel", dx, dy }); rodaX -= dx; rodaY -= dy; }
+  });
+}, { passive: false });
+
+// ---------- toque ----------
+let toque = null;
+tela.addEventListener("touchstart", (ev) => {
+  ev.preventDefault();
+  const t = ev.touches;
+  if (t.length === 1) {
+    const p = posicao(t[0]);
+    toque = { p, y: t[0].clientY, x: t[0].clientX, longo: false, mexeu: false, dois: false };
+    toque.timer = setTimeout(() => {
+      toque.longo = true;
+      enviar({ t: "mouse_move", ...p });
+      enviar({ t: "mouse_button", b: "right", down: true });
+      enviar({ t: "mouse_button", b: "right", down: false });
+    }, 550);
+  } else if (t.length === 2 && toque) {
+    clearTimeout(toque.timer);
+    toque.dois = true;
+    toque.y = (t[0].clientY + t[1].clientY) / 2;
+    toque.x = (t[0].clientX + t[1].clientX) / 2;
+  }
+}, { passive: false });
+tela.addEventListener("touchmove", (ev) => {
+  ev.preventDefault();
+  if (!toque) return;
+  const t = ev.touches;
+  if (toque.dois && t.length === 2) {
+    const y = (t[0].clientY + t[1].clientY) / 2, x = (t[0].clientX + t[1].clientX) / 2;
+    const dy = Math.round((toque.y - y) * 3), dx = Math.round((toque.x - x) * 3);
+    if (dx || dy) { enviar({ t: "wheel", dx, dy }); toque.y = y; toque.x = x; }
+  } else if (t.length === 1 && Math.hypot(t[0].clientX - toque.x, t[0].clientY - toque.y) > 10) {
+    toque.mexeu = true;
+    clearTimeout(toque.timer);
+  }
+}, { passive: false });
+tela.addEventListener("touchend", (ev) => {
+  ev.preventDefault();
+  if (!toque || ev.touches.length) return;
+  clearTimeout(toque.timer);
+  if (!toque.longo && !toque.mexeu && !toque.dois) {
+    enviar({ t: "mouse_move", ...toque.p });
+    enviar({ t: "mouse_button", b: "left", down: true });
+    enviar({ t: "mouse_button", b: "left", down: false });
+  }
+  toque = null;
+}, { passive: false });
+
+// ---------- teclado ----------
+const campo = $("digitar");
+let morta = false;
+function devolveFoco() { if (!tocavel) campo.focus({ preventScroll: true }); }
+function tecla(ev, down) {
+  enviar({ t: "key", code: ev.code, key: ev.key, down, ctrl: ev.ctrlKey, alt: ev.altKey, meta: ev.metaKey, altgr: ev.getModifierState("AltGraph") });
+}
+function teclaAtiva() { return codigo && !$("trabalho").hidden && $("menu").hidden; }
+document.addEventListener("keydown", (ev) => {
+  if (!codigo || $("trabalho").hidden) return;
+  if (!$("menu").hidden) { if (ev.key === "Escape") fechaMenu(); return; }
+  if (ev.isComposing || ev.key === "Unidentified" || ev.keyCode === 229) return; // o texto vem pelo campo
+  if (ev.key === "Dead") { morta = true; return; } // o navegador compõe o acento no campo
+  const caractere = [...ev.key].length === 1;
+  const atalho = (ev.ctrlKey || ev.altKey || ev.metaKey) && !ev.getModifierState("AltGraph");
+  if (morta && caractere && !atalho) { morta = false; return; } // vai pelo evento input
+  morta = false;
+  ev.preventDefault();
+  tecla(ev, true);
+});
+document.addEventListener("keyup", (ev) => {
+  if (!teclaAtiva() || ev.key === "Dead" || ev.key === "Unidentified") return;
+  ev.preventDefault();
+  tecla(ev, false);
+});
+campo.addEventListener("input", (ev) => {
+  const s = campo.value;
+  campo.value = "";
+  if (s) enviar({ t: "text", s });
+  else if (ev.inputType === "deleteContentBackward") {
+    const k = { code: "Backspace", key: "Backspace", ctrl: false, alt: false, meta: false, altgr: false };
+    enviar({ t: "key", ...k, down: true });
+    enviar({ t: "key", ...k, down: false });
+  }
+});
+function largou() { morta = false; enviar({ t: "blur" }); }
+addEventListener("blur", largou);
+document.addEventListener("visibilitychange", () => { if (document.hidden) largou(); });
+
+// ---------- barra e menu ----------
+$("bloquear").addEventListener("click", () => { enviar({ t: "action", a: "lock" }); devolveFoco(); });
+$("cad").addEventListener("click", () => { enviar({ t: "action", a: "ctrl_alt_del" }); devolveFoco(); });
+$("cheia").addEventListener("click", async () => {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  try {
+    await document.documentElement.requestFullscreen({ navigationUI: "hide" });
+    if (navigator.keyboard && navigator.keyboard.lock) await navigator.keyboard.lock();
+  } catch (e) {}
+  devolveFoco();
+});
+document.addEventListener("fullscreenchange", () => {
+  const cheia = !!document.fullscreenElement;
+  document.body.classList.toggle("cheia", cheia);
+  $("cheia").textContent = cheia ? "Sair da tela cheia" : "Tela cheia";
+  if (!cheia && navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock();
+  setTimeout(aplicaTamanho, 50);
+});
+$("borda").addEventListener("pointerenter", () => document.body.classList.add("barra-a-vista"));
+$("barra").addEventListener("pointerleave", () => { if ($("menu").hidden) document.body.classList.remove("barra-a-vista"); });
+function fechaMenu() {
+  $("menu").hidden = true;
+  $("mais").setAttribute("aria-expanded", "false");
+  document.body.classList.remove("barra-a-vista");
+  devolveFoco();
+}
+$("mais").addEventListener("click", () => {
+  const abre = $("menu").hidden;
+  $("menu").hidden = !abre;
+  $("mais").setAttribute("aria-expanded", String(abre));
+  if (abre) $("menu").querySelector("button").focus();
+  else fechaMenu();
+});
+document.addEventListener("pointerdown", (ev) => {
+  if (!$("menu").hidden && !$("menu").contains(ev.target) && ev.target !== $("mais")) fechaMenu();
+});
+$("m-teclado").addEventListener("click", () => { $("menu").hidden = true; campo.focus(); });
+$("m-teclado").hidden = !tocavel;
+$("m-diag").setAttribute("aria-checked", "false");
+$("m-diag").addEventListener("click", () => {
+  const liga = $("diag").hidden;
+  $("diag").hidden = !liga;
+  $("m-diag").setAttribute("aria-checked", String(liga));
+  fechaMenu();
+});
+
+// ---------- diagnóstico ----------
+setInterval(() => {
+  if ($("diag").hidden) { quadros = 0; bytes = 0; return; }
+  const ordenados = [...atrasos].sort((a, b) => a - b);
+  const volta = ordenados.length ? ordenados[ordenados.length >> 1] : null;
+  const ida = idaEVolta === null ? null : idaEVolta / 2;
+  $("d-atraso").textContent = "Atraso: " + (volta === null || ida === null ? "—" : Math.round(ida + volta) + " ms (comando " + Math.round(ida) + " + imagem " + Math.round(volta) + ")");
+  $("d-qps").textContent = "Quadros por segundo: " + quadros;
+  $("d-net").textContent = "Internet: " + (bytes * 8 / 1e6).toFixed(1) + " Mbit/s";
+  quadros = 0; bytes = 0;
+  // só conta o atraso dos quadros recentes (tela mudando)
+  atrasos.length = 0;
+}, 1000);
+
+if (!("VideoDecoder" in window)) aviso("Este navegador não mostra o vídeo. Use o Chrome ou o Edge, por HTTPS.", true);
+hello();
+</script>
+</body>
+</html>

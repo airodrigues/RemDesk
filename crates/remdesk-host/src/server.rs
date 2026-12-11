@@ -27,7 +27,7 @@ use remdesk_host_core::limiter::{Gate, LoginLimiter};
 use remdesk_host_core::origin::{host_ok, origin_ok};
 use remdesk_host_core::password::{verify_password, Verify};
 use remdesk_host_core::pressed::{Inject, Pressed};
-use remdesk_host_core::proto::{self, parse_client, ClientMsg, ProtoError, ServerMsg};
+use remdesk_host_core::proto::{self, parse_client, ActionKind, ClientMsg, ProtoError, ServerMsg};
 use remdesk_host_core::session::{Attach, ConnId, SessionManager};
 use remdesk_host_core::DeviceId;
 use serde::Deserialize;
@@ -45,7 +45,7 @@ pub const WS_PROTOCOL: &str = "remdesk";
 /// Prefixo do subprotocolo que leva o código da sessão.
 const TOKEN_PREFIX: &str = "t.";
 
-const PAGE: &str = include_str!("../assets/login.html");
+const PAGE: &str = include_str!("../assets/index.html");
 const NOT_SET: &str = "A senha do RemDesk ainda não foi definida neste desktop.";
 const CORRUPT: &str =
     "O arquivo da senha do RemDesk está ilegível. Defina a senha de novo neste desktop.";
@@ -467,8 +467,17 @@ impl Conn {
             ClientMsg::Keyframe => {
                 let _ = self.ctl.send(Ctl::Keyframe);
             }
-            // Ctrl+Alt+Del e Bloquear: Tarefas 15 e 16
-            ClientMsg::Action { .. } => {}
+            ClientMsg::Action {
+                a: ActionKind::Lock,
+            } => {
+                let e = events(&self.pressed.release_all());
+                self.inj.send(&e);
+                self.inj.lock();
+            }
+            // Ctrl+Alt+Del: Tarefa 16 (com o serviço)
+            ClientMsg::Action {
+                a: ActionKind::CtrlAltDel,
+            } => {}
         }
     }
 }
@@ -933,6 +942,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pagina_tem_os_textos_da_secao_7() {
+        let st = setup("textos", Some(PW));
+        let resp = router(st.clone()).oneshot(get("/", ip(7))).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        let page = String::from_utf8(bytes.to_vec()).unwrap();
+        for t in [
+            "RemDesk · ",
+            "Senha",
+            "Conectar",
+            "Último acesso: ",
+            " tentativas erradas desde então.",
+            "Senha incorreta.",
+            "Muitas tentativas. Tente de novo em ",
+            "Sem contato com o desktop.",
+            "Outro aparelho assumiu a conexão.",
+            "Monitor ",
+            "Ctrl+Alt+Del",
+            "Bloquear",
+            "Tela cheia",
+            "⋯",
+            "Tamanho real",
+            "Ajustado à janela",
+            "Ampliar 125%",
+            "Ampliar 150%",
+            "Diagnóstico",
+            "Abrir o teclado",
+        ] {
+            assert!(page.contains(t), "falta na página: {t}");
+        }
+        // sem nada baixado da internet
+        assert!(
+            !page.contains("http://") && !page.contains("https://"),
+            "a página é toda local"
+        );
+    }
+
+    #[tokio::test]
     async fn hello_mostra_o_nome_curto_e_o_ultimo_acesso() {
         let st = setup("hello", Some(PW));
         let (status, body) = send(&st, get("/api/hello", ip(7))).await;
@@ -1080,6 +1128,23 @@ mod tests {
             vec![ctrl(false), ctrl(true)],
             "apertou e soltou o Ctrl"
         );
+    }
+
+    #[tokio::test]
+    async fn botao_bloquear_bloqueia() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("bloquear", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        ws.send(Message::text(r#"{"t":"action","a":"lock"}"#))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(desk.locks.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
