@@ -654,7 +654,7 @@ Ordem de `admit`: origem `127.0.0.0/8` ou `::1` → com `dev_loopback`, `Ok(Devi
 
 `host_ok`: aceita só `expected_host`, com ou sem `:port`, sem diferenciar maiúsculas. `origin_ok`: ausente → `!required`; presente → igual a `expected_origin`; `"null"` → recusa.
 
-- [ ] **Step 1: Escrever os testes que falham:**
+- [x] **Step 1: Escrever os testes que falham:**
 
   ```rust
   // identity.rs
@@ -713,10 +713,10 @@ Ordem de `admit`: origem `127.0.0.0/8` ou `::1` → com `dev_loopback`, `Ok(Devi
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-host-core`
-- [ ] **Step 3: Implementar** `identity.rs` (leitura com `serde_json`) e `origin.rs`.
-- [ ] **Step 4: Rodar e ver passar.**
-- [ ] **Step 5: Commit** dos arquivos da tarefa: `feat(fase2): identidade pelo Tailscale e conferencia de Host e Origin`.
+- [x] **Step 2: Rodar e ver falhar.** `cargo test -p remdesk-host-core`
+- [x] **Step 3: Implementar** `identity.rs` (leitura com `serde_json`) e `origin.rs`.
+- [x] **Step 4: Rodar e ver passar.** **Feito em 2026-12-11:** 16 testes no pacote (8 novos); `serde_json` 1.0.157 entrou pelo `cargo add` (árvore: MIT, Apache-2.0 ou Unlicense/MIT); clippy e fmt limpos; `cargo test --workspace` com 90, 5, 13 e 16. Duas escolhas do agente: o `Origin` é comparado sem diferenciar maiúsculas, como o `Host`; e uma chave `Tags` que não seja lista conta como "tem tag" (recusa).
+- [x] **Step 5: Commit** dos arquivos da tarefa: `feat(fase2): identidade pelo Tailscale e conferencia de Host e Origin`.
 
 ---
 
