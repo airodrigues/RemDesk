@@ -1348,8 +1348,8 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
     - **a taxa muda com o compressor rodando:** o quadro completo foi de 94 KB a 8000 kbit/s para 19 KB a 2000 kbit/s (lido de volta: 2000);
     - **imagem exata:** voltou idêntica depois do PNG (53 ms em 1920x1200). A tela nunca parou durante os testes (indicador do Claude no monitor 1; algo se mexe no monitor 2), então ela foi forçada no fim.
   - **Ponteiro, com o dono mexendo o mouse por 20 s:** 3667 posições, a ponta sempre dentro do monitor (de (1,0) a (2559,1439), nunca negativa), 31 trocas de desenho. **Todos os desenhos deste desktop chegam como coloridos de 41x39**, inclusive a mão e o cursor de texto; provavelmente o ponteiro do Windows está aumentado ou colorido. Os tipos monocromático e mascarado só têm os testes.
+  - **Mudar a resolução com o programa rodando: passou (2026-12-11, 19:04 a 19:06, com o dono).** Capturando o monitor 2, o dono mudou-o para 1920x1080 e voltou para 1920x1200: nas duas vezes a captura caiu e se refez em menos de 1 s, já no tamanho novo, e o compressor foi recriado com o tamanho novo; nenhuma falha de compressão. Mudar o monitor 2 também derruba a captura do monitor 1, que se refaz igual. O `diag-video` agora avisa quando qualquer monitor muda de tamanho ou de lugar. Detalhe para a Tarefa 11: cada troca dá duas quedas seguidas (a primeira larga a captura, a segunda a refaz); o compressor só deve ser recriado quando a captura nova existe.
   - **Ficou sem conferir:**
-    - mudar a resolução com o programa rodando (caminho `Lost`; precisa do dono);
     - vídeo protegido aparecendo preto;
     - HDR (nenhum monitor tem).
 

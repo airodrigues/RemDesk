@@ -193,7 +193,7 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
       O programa foi encerrado e a pasta de teste foi apagada.
     - **Para a Tarefa 9:** uma conexão que morre calada nunca se desliga; o sinal de vida tem de fechar a conexão cuja página ficou muda.
     - **Escolhas do agente:** sem `axum-server`; o registro grava `connect` e `disconnect` na abertura e no fechamento da conexão de trabalho; no modo de desenvolvimento a página só vale por `127.0.0.1:8770`; o modo de verdade exige o Tailscale `Running`.
-  - **Etapa 1, Tarefa 9 (captura, compressor, imagem exata e ponteiro): concluída em 2026-12-11**, com duas conferências faltando (ver o fim do item). Só as peças; a ligação com a conexão é a Tarefa 11 e a página é a 12.
+  - **Etapa 1, Tarefa 9 (captura, compressor, imagem exata e ponteiro): concluída em 2026-12-11**, com uma conferência faltando (ver o fim do item). Só as peças; a ligação com a conexão é a Tarefa 11 e a página é a 12.
     - **Código** em `crates/remdesk-host`:
       - `capture.rs`: a captura (Desktop Duplication); cada monitor é identificado pelo nome do Windows.
       - `encode.rs`: o H.264 da placa pelo Media Foundation, com a conversão de cor na placa.
@@ -209,7 +209,8 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
       - a imagem exata volta idêntica do PNG;
       - o ponteiro tem a ponta sempre dentro do monitor, e todos os desenhos deste desktop são coloridos de 41x39 (provável ponteiro aumentado nas configurações do Windows).
     - **Testes:** 25 no pacote; clippy limpo. Biblioteca nova: `png` (MIT ou Apache).
-    - **Sem conferir:** mudar a resolução com o programa rodando (precisa do dono) e vídeo protegido. A imagem exata com a tela parada não aconteceu naturalmente, porque os monitores nunca param enquanto o agente trabalha (indicador do Claude no 1; algo se mexe no 2).
+    - **Mudar a resolução com o programa rodando: passou** (com o dono, às 19:05): a captura do monitor 2 caiu e se refez em menos de 1 s, já em 1920x1080, e depois de volta em 1920x1200; o compressor foi recriado com o tamanho novo, sem falha.
+    - **Sem conferir:** vídeo protegido. A imagem exata com a tela parada não aconteceu naturalmente, porque os monitores nunca param enquanto o agente trabalha (indicador do Claude no 1; algo se mexe no 2).
   - **Quedas da rede do desktop, investigadas em 2026-12-11 a pedido do dono (só leitura, nada mudado).** O dono notou a internet do PC caindo de tempos em tempos.
     - **Não é o RemDesk:** nenhum programa do projeto estava rodando, o serviço de teste já tinha sido removido, e nada do projeto mexe na placa de rede.
     - **É a rede com fio ("COSMOS") caindo e voltando em poucos segundos** (registro do Windows `NetworkProfile`: 1 a 9 quedas por dia de 1 a 10 de dezembro; **62 em 2026-12-11**, em rajadas às 09:15–11:42, 14:15–14:21, 15:26–15:30 e 17:01, fora as dos dois desligamentos do G8). O Wi-Fi do PC está desligado.

@@ -88,7 +88,22 @@ pub fn run(monitor: Option<u32>, seconds: u64) -> Result<(), String> {
     let mut refined_seq = 0u64;
     let mut next_key = Instant::now();
     let mut switched = false;
+    // qualquer monitor que mude de tamanho ou de lugar aparece aqui, capturado ou não
+    let mut seen = src.layout();
+    let mut next_look = Instant::now() + Duration::from_secs(2);
     while start.elapsed() < total {
+        if Instant::now() >= next_look {
+            next_look = Instant::now() + Duration::from_secs(2);
+            if let Ok(fresh) = DxgiSource::new() {
+                let now = fresh.layout();
+                if now != seen {
+                    for line in fresh.describe() {
+                        log(&format!("monitores mudaram: {line}"));
+                    }
+                    seen = now;
+                }
+            }
+        }
         let phase = usize::from(start.elapsed() >= half);
         if phase == 1 && !switched {
             switched = true;
@@ -123,6 +138,7 @@ pub fn run(monitor: Option<u32>, seconds: u64) -> Result<(), String> {
                 lost += 1;
                 log("a captura caiu e foi refeita (troca de modo ou de ambiente)");
                 if let Some(g) = src.gpu() {
+                    log(&format!("captura refeita: agora {}x{}", g.w, g.h));
                     enc = MfEncoder::new(&g, 60, if switched { 2_000 } else { 8_000 })
                         .map_err(|e| e.to_string())?;
                 }
