@@ -489,7 +489,23 @@ Só depois de G2, G3 e G7 terem passado. **Este teste desliga o desktop: a sess�
 
 - [x] **G9.1: Tabela de resultados** dos onze riscos no `AGENTS.md` (passou, falhou, não testado e por quê; R11 fica para a Tarefa 13). Feita em 2026-12-11, no item "Portão 0, item G9.1" do `AGENTS.md`: R1 a R7, R9 e R10 passaram (com as ressalvas da tabela); R8 falhou sem ação e foi resolvido pela decisão do dono de acordar a tela.
 - [x] **G9.2: Conferir que nada ficou no sistema:** nenhum serviço `RemDeskProto`, nenhuma regra "RemDesk prototipo", nenhuma pasta `RemDeskProto` em `Program Files`, `ProgramData` ou `%LOCALAPPDATA%`, nenhuma captura do `pktmon` rodando, o notebook sem a rota e sem o endereço a mais. **Conferido em 2026-12-11:** no notebook (comando rodado pelo dono), o Wi-Fi tem só `192.168.31.145`, por DHCP, e não há rota para `192.168.31.200`. A linha da coexistência não apareceu na saída do `netsh` nessa versão; no G4 ela foi desligada e conferida. No desktop: nenhum serviço, processo ou pasta `RemDeskProto` em `Program Files` e `ProgramData`, nada escutando na porta 443, e nenhum processo do `pktmon` (o estado do `pktmon` só aparece com elevação). **Sobras encontradas:** a pasta `%LOCALAPPDATA%\RemDeskProto` com o certificado e a chave do G3, e 12 regras de firewall "permitir entrada" (perfis Privado e Público) para os binários de teste da fase 1 em `D:\ia\remdesk\target\debug\`. Essas regras foram criadas pelo próprio Windows quando o dono respondeu ao aviso do firewall nos testes da fase 1, e não pelo Portão 0. **Apagadas com o "pode apagar" do dono, em 2026-12-11:** as 12 regras (elevado; restam 0 com "remdesk" no nome) e a pasta do certificado de teste. Se o monitor 2 do G5 for testado um dia, o `proto-video` pede um certificado novo.
-- [ ] **G9.3: Replanejar.** Reler as Tarefas 8 a 22 com os resultados na mão e corrigir este plano: qual compressor, qual formato de refinamento, quais atalhos viram botão, em quais programas e telas vale o modo "pela posição", os tempos de espera na inicialização. Cada decisão devolvida ao dono é tomada por ele antes de a tarefa correspondente começar.
+- [x] **G9.3: Replanejar.** Reler as Tarefas 8 a 22 com os resultados na mão e corrigir este plano: qual compressor, qual formato de refinamento, quais atalhos viram botão, em quais programas e telas vale o modo "pela posição", os tempos de espera na inicialização. Cada decisão devolvida ao dono é tomada por ele antes de a tarefa correspondente começar.
+    **Feito em 2026-12-11.** O que o Portão 0 mudou nas tarefas está na lista "Ajustes do G9.3", logo abaixo. As notas "(G9.3)" dentro das Tarefas 5, 8, 9, 10, 12, 13, 14, 15 e 17 apontam para ela.
+
+    **Ajustes do G9.3** (decisões do agente, salvo onde diz "dono"):
+    1. **Compressor (Tarefa 9):** o H.264 da placa pelo Media Foundation ("NVIDIA H.264 Encoder MFT"), sem a interface direta da NVIDIA. Ajustes medidos: até 60 quadros/s, 20.000 kbit/s, perfil High, nenhum quadro B (o compressor recusa o ajuste, mas não os produz). Cada quadro vai para a página assim que sai do compressor, com `TCP_NODELAY` na conexão. Com a tela parada, o compressor é realimentado com a última imagem quando precisa de um quadro completo (ao conectar, ou ao trocar de monitor ou de ambiente), porque o Windows só entrega imagem quando a tela muda (G8).
+    2. **Refinamento (Tarefa 9):** PNG sem perda, feito fora da thread de captura, e mandado quando a tela **inteira** para (decisão do dono no G1). Imagem exata igual à anterior não é mandada de novo. A captura segue cada monitor pelo nome do Windows (`\\.\DISPLAY1`), não pela ordem.
+    3. **Monitores dormindo (Tarefa 10, `power.rs`):** ao conectar, o programa pede tela ligada ao Windows e move o mouse 1 ponto, ida e volta (decisão do dono no R8). No G8, a tela de login recém-ligada já tinha imagem sem isso.
+    4. **Teclas (Tarefas 5 e 12):** a regra "Shift como tecla, letra como texto" funcionou em todos os programas testados (G6). O modo `PositionOnly` fica só para as telas seguras (Tarefa 15), onde o layout do desktop vale; o do notebook é o mesmo, Estados Unidos (Internacional). **Tecla morta (achado do G5):** depois de um `Dead`, a página manda como texto o que o navegador inserir na tecla seguinte (evento `input` de um campo escondido), em vez do `key`. Assim, `'` seguido de `f` chega como `'f`. A Tarefa 12 confere isso repetindo a tabela do G5.3 no Chrome do notebook.
+    5. **Atalhos (Tarefa 12):** em tela cheia no Chrome, só o Ctrl+Alt+Del não chega, e ele vira botão. O Edge não foi testado: a Tarefa 12 testa. Modos de tamanho: real, 125%, 150% e ajustado à janela (decisão do dono no G5).
+    6. **Rede (Tarefas 8 e 13):** as regras `Tailscale-In`, do próprio Tailscale, já deixam entrar conexões no IP do Tailscale (perfis Privado e Domínio; o adaptador do Tailscale é Privado), e o G3, o G5 e o G8 funcionaram sem regra nossa. **Proposta para o dono:** o produto não cria regra de firewall própria (sai o ponto de autorização da Tarefa 13 e a regra da Tarefa 17). Se um teste da etapa 1 mostrar que ela faz falta, ela volta. Ao iniciar, o programa confere se `WeakHostReceive` continua desligado na placa com fio (é o que barra a rede de casa, G4) e escreve um aviso no registro se não estiver. O pedido do próprio desktop é recusado pelo endereço, porque o whois dele responde.
+    7. **TLS (Tarefa 8):** `rustls` com o provedor `ring`, como no protótipo. O `ring` aparece como obsoleto por não ter troca de chaves pós-quântica, e o provedor padrão (`aws-lc-rs`) pediria CMake e NASM, que são instalações novas. Fica o `ring`; trocar depois é ponto de autorização.
+    8. **Espera pela rede ao iniciar (Tarefa 7 e etapa 2):** no G8 o Tailscale teve endereço 59 s depois de o Windows ligar e ficou pronto aos 63 s. O serviço tenta a cada 2 s, sem desistir, e registra só as mudanças. O certificado pedido pela conta do sistema saiu em 0,8 s.
+    9. **Serviço e ajudante (Tarefa 14):** o ajudante roda com uma cópia do token do próprio serviço trocada para a sessão da tela (G7). "Há uma conta na sessão" **não** quer dizer "o dono está usando": o serviço lê se a sessão está bloqueada (`WTSSessionInfoEx`; G8). Depois de desligar pelo menu Iniciar, o Windows entra sozinho na conta do dono e a deixa bloqueada (G8, primeira rodada); depois do `shutdown /s`, fica na tela de login. O serviço atende os dois casos.
+    10. **Troca de ambiente (Tarefa 15):** a primeira imagem depois de cada troca veio em 0,86 a 1,16 s (limite de 3 s). A cortina do relógio fica no `Winlogon` na tela de login, e no `Default` na sessão bloqueada; nos dois casos o campo do PIN só aparece com um clique ou uma tecla, e o ambiente seguro aparece só com o campo e com a UAC. Mouse (apertar, segurar, soltar) e teclado funcionaram nas duas telas seguras.
+    11. **Instalar (Tarefa 17):** pelo `New-Service`, com o caminho entre aspas (a pasta tem espaço). Antes de remover, conferir que o serviço está parado e que não sobrou processo.
+    12. **O que continua sem prova:** texto com acento num campo de senha (o PIN do dono só tem números); programas abertos como administrador (só com o serviço, na etapa 2); o Edge; o monitor 2 no notebook (opcional); monitores desligados no botão; o R11, de fora de casa (Tarefa 13).
+
 - [ ] **G9.4: O dono confirma o começo da etapa 1.**
 
 ---
@@ -849,6 +865,8 @@ A página manda a posição como fração do monitor mostrado: `nx`, `ny` de 0 a
 
 ### Task 5: Teclas, AltGr e "nenhuma tecla presa"
 
+> **(G9.3)** Tecla morta: ver o ajuste 4 do G9.3. A regra 1 (`Dead` → `Ignore`) continua; o texto da tecla seguinte vem da página, pelo evento `input`.
+
 **Files:**
 - Create: `crates/remdesk-host-core/src/keys.rs`, `src/pressed.rs`
 - Modify: `src/lib.rs`
@@ -1201,6 +1219,8 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 
 ### Task 8: O programa, o HTTPS e o login (esboço; depende de R7)
 
+> **(G9.3)** R7 passou. Ver os ajustes 6, 7 e 8 do G9.3: sem regra de firewall própria (se o dono confirmar), `ring`, conferência do `WeakHostReceive` e espera sem limite pelo Tailscale.
+
 **Files:** Create `crates/remdesk-host/Cargo.toml`, `src/main.rs`, `src/tailscale.rs`, `src/server.rs`.
 
 **Interfaces:**
@@ -1232,6 +1252,8 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 
 ### Task 9: Captura, compressor, refinamento e ponteiro (esboço; depende de R5, R6, R8)
 
+> **(G9.3)** R5 e R6 passaram, e o R8 foi resolvido por decisão do dono. Ver os ajustes 1, 2 e 3 do G9.3.
+
 **Files:** Create `crates/remdesk-host/src/capture.rs`, `src/encode.rs`, `src/refine.rs`.
 
 **Interfaces:**
@@ -1248,6 +1270,8 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 
 ### Task 10: Injeção e energia (esboço; depende de R10)
 
+> **(G9.3)** R10 passou (G6). Ver os ajustes 3 e 4 do G9.3. Um programa comum não injeta em janela aberta como administrador; isso só vale depois do serviço (etapa 2).
+
 **Files:** Create `crates/remdesk-host/src/inject.rs`, `src/power.rs`.
 
 - [ ] `pub fn inject(layout: &Layout, monitor: u32, what: &[Inject], moves: …)` com `SendInput`: texto como caractere Unicode, tecla pelo código de varredura, mouse em posição absoluta na área virtual (`to_absolute`, Tarefa 4), roda vertical e horizontal. `power.rs`: enquanto houver conexão, pede ao Windows sistema e tela acordados; ao desconectar, devolve. Não muda as configurações de energia.
@@ -1261,6 +1285,8 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
 - [ ] **Teste automático** com `ScreenSource`, `VideoEncoder` e injetor falsos: conexão lenta (o lado que lê não lê) → o compressor não é chamado de novo e `skipped` cresce, sem memória crescendo; conexão cai com tecla apertada → o injetor falso recebe as solturas; segundo aparelho → o primeiro recebe `taken_over` e fecha.
 
 ### Task 12: A página (esboço; depende de R6 e R9)
+
+> **(G9.3)** R9 passou no Chrome. Ver os ajustes 4 e 5 do G9.3: tecla morta, Edge a testar, modos 125% e 150%.
 
 **Files:** Create `crates/remdesk-host/assets/index.html` (um arquivo só, sem bibliotecas, embutido com `include_str!`).
 
@@ -1284,6 +1310,8 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
 
 ### Task 13: Aceite da etapa 1 (depende de R11)
 
+> **(G9.3)** O Step 2 só cria a regra de firewall se o dono não confirmar o ajuste 6 do G9.3, ou se um teste mostrar que ela faz falta. A senha do dono continua sendo definida por ele.
+
 - [ ] **Step 1:** `cargo test --workspace` e `cargo clippy --workspace -- -D warnings` (aceite 12).
 - [ ] **Step 2: [AUTORIZAÇÃO] Regra de firewall do produto:** porta 443, só na interface do Tailscale, só para o `remdesk.exe`. O dono define a senha dele com `remdesk set-password`, no terminal dele, sem o agente olhar. Lembrá-lo de não salvar essa senha no navegador (seção 10).
 - [ ] **Step 3: O agente confere** os aceites 3 (as duas primeiras frases), 4, 5, 7, 9 e 10 da seção 13, no modo de desenvolvimento e, o que precisa de outro aparelho, guiando o dono.
@@ -1298,6 +1326,8 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
 
 ### Task 14: Serviço e ajudante
 
+> **(G9.3)** R1 a R4 passaram: a etapa 2 continua de pé. Ver os ajustes 8 e 9 do G9.3.
+
 **Files:** Create `crates/remdesk-host/src/service.rs`, `src/helper.rs`, `src/ipc.rs`.
 
 - [ ] O **serviço** (conta do sistema) fica com a rede, a senha, o limite e a sessão: é o `router` da Tarefa 8 com `RunMode::Service` (o modo de desenvolvimento é ignorado; já testado na Tarefa 7). O **ajudante** é o mesmo executável (`remdesk helper`), lançado pelo serviço dentro da sessão que está na tela, e fica com a captura, o compressor e a injeção (Tarefas 9 e 10).
@@ -1306,6 +1336,8 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
 - [ ] Conferir a árvore de licenças depois do `cargo add windows-service`.
 
 ### Task 15: Troca de ambiente (login, UAC, bloqueio)
+
+> **(G9.3)** Ver o ajuste 10 do G9.3. `position_only` vai `true` nas telas seguras.
 
 **Files:** Create `crates/remdesk-host/src/desktop.rs`.
 
@@ -1319,6 +1351,8 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
 - [ ] **[AUTORIZAÇÃO]** para ligar a política (só para serviços), **se o dono quiser o botão**. Sem ela, `ctrl_alt_del` vai `false` e o botão não aparece. "Bloquear" bloqueia a sessão a partir do ajudante.
 
 ### Task 17: Instalar e desinstalar
+
+> **(G9.3)** Ver os ajustes 6 e 11 do G9.3: sem regra de firewall, se o dono confirmar.
 
 **Files:** Create `crates/remdesk-host/src/install.rs`.
 
