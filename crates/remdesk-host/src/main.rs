@@ -4,6 +4,9 @@
 //! - `remdesk set-password [--data-dir <pasta>]`
 
 mod console;
+mod h264;
+mod pointer;
+mod refine;
 mod server;
 mod tailscale;
 mod tls;

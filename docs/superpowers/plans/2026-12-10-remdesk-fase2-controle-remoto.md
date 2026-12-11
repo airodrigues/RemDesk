@@ -1314,6 +1314,30 @@ Regras (números do plano; a seção 16 do design deixa o ajuste a critério de 
                            fn force_keyframe(&mut self); fn encode(&mut self, frame: &Frame) -> Result<Encoded, EncodeError>; }
   pub fn refine_png(frame: &Frame) -> Vec<u8>;
   ```
+> **Detalhamento (2026-12-11, antes de implementar).** Escopo: só as peças. A ligação com a conexão é a Tarefa 11, e a página é a Tarefa 12; por isso a conferência desta tarefa é por números.
+> - **`h264.rs`** (puro): unidades do Annex B, "tem quadro completo" (tipo 5) e o texto do codec para o navegador (`avc1.PPCCLL`, do SPS).
+> - **`pointer.rs`** (puro): o desenho do ponteiro do Windows em RGBA.
+>   - **Colorido:** BGRA, vira RGBA.
+>   - **Monocromático:** máscara E e máscara OU-exclusivo, com altura dobrada.
+>   - **Colorido mascarado:** alfa 0 = cor; alfa 255 = OU-exclusivo.
+>   - **Pontos de "inverter"** (é o caso do cursor de texto): ficam **pretos com um contorno branco de 1 ponto**, para aparecer em fundo claro e escuro.
+>   - A posição do ponteiro que vai para a página é a **ponta** (posição do desenho + ponto quente), em pixels do monitor mostrado, de 0 a largura−1. Fica documentado em `proto.rs`.
+> - **`refine.rs`** (puro): `refine_png(&Rgba)` gera PNG RGB 8 bits sem perda, compressão rápida. O teste confere a volta (decodificar dá os mesmos pontos).
+> - **`capture.rs`:** `ScreenSource` e `DxgiSource` (Desktop Duplication).
+>   - O identificador de cada monitor sai do nome do Windows (`\\.\DISPLAY2` → 2; função pura, com teste); principal é o que começa em (0,0).
+>   - `next` devolve `Frame`, `PointerOnly`, `Nothing` ou `Lost`. A primeira entrega de uma captura nova é copiada mesmo quando o Windows diz "só o ponteiro" (G7). Quadro "novo" sem região alterada não conta como mudança (G1).
+>   - `read_rgba` lê a última imagem.
+>   - O processo se declara ciente da escala de cada monitor (Per-Monitor v2).
+>   - O espaço de cor de cada monitor vai para o registro (HDR).
+> - **`encode.rs`:** `VideoEncoder` e `MfEncoder`: H.264 da placa pelo Media Foundation, assíncrono, com a conversão BGRA → NV12 na placa. Ajustes do G1: baixa latência, CBR, nenhum quadro B, perfil High.
+>   - `encode` entrega o quadro e espera a saída dele (até 100 ms).
+>   - `config()` devolve o codec só depois do primeiro quadro completo.
+>   - `set_kbps` muda a taxa com o compressor rodando; **conferir que o tamanho acompanha**. Se não acompanhar, recriar o compressor e registrar.
+> - **`remdesk diag-video [--monitor N] [--seconds S]`:** captura e comprime só na memória, sem rede e sem gravar imagem.
+>   - Mostra quadros, quadros completos, bytes por segundo antes e depois de baixar a taxa à metade, e os tipos de ponteiro vistos.
+>   - Em cada parada da tela, compara o resumo SHA-256 dos pontos capturados com o do PNG decodificado.
+>   - Mostra os monitores com o espaço de cor de cada um.
+
 - [ ] Escrever o código de novo dentro do pacote (o protótipo é referência de leitura, não é copiado inteiro). O processo se declara ciente da escala de cada monitor (DPI), para as medidas serem em pixels físicos. `Lost` (o Windows trocou de modo ou de ambiente) refaz a captura e relê o `Layout`. Um quadro por entrada, sem quadro B; um quadro completo a pedido e ao conectar.
 - [ ] **Conferência à mão:** os dois monitores; mudar a resolução de um com o programa rodando; HDR, se algum monitor tiver (cores lavadas?); ponteiro de seta, mão, texto e escondido; vídeo protegido aparece preto (esperado).
 
