@@ -9,11 +9,29 @@
 //!       sozinho em no máximo 6 minutos. Com --so-capturar não digita nem mexe
 //!       no mouse: só acompanha o ambiente à vista e grava imagens (ensaio).
 //!
-//! Não obedece a nada vindo de fora: não abre porta, não lê arquivo de
-//! comando, não lê o teclado. Nunca envia Enter.
+//!   proto-sistema servico-inicio
+//!       modo de inicialização do G8 (riscos R3 e R4): instalado para subir
+//!       junto com o Windows. Lança o ajudante-inicio na sessão da tela
+//!       (relançando se ele cair), espera o Tailscale, pega o certificado
+//!       com a conta do sistema e serve a página mínima só para o login do
+//!       dono. Encerra 10 minutos depois de subir ou 3 minutos depois de
+//!       alguém entrar na conta; se já havia alguém na conta ao subir
+//!       (ensaio), encerra em 6 minutos. Ao subir com ninguém na conta, volta
+//!       o próprio início para manual (um único reinício).
+//!   proto-sistema ajudante-inicio [--saida <pasta>] [--segundos 600]
+//!       grava imagens do ambiente à vista a cada 2 s, roda 5 s do
+//!       compressor da placa uma vez em cada ambiente, e encerra quando
+//!       alguém entra na conta (ou pelo tempo). Não digita nada; o único
+//!       movimento é o "acordar a tela" (mouse 1 ponto, ida e volta), e só
+//!       se não vier imagem nenhuma.
+//!
+//! O G7 não abre porta. O G8 escuta só no endereço do Tailscale, porta 443,
+//! e recusa antes do HTTPS quem não tem o login do dono. Nenhum dos dois lê
+//! arquivo de comando ou o teclado. Nunca envia Enter.
 
 use remdesk_proto_fase2::ambiente::{ambiente_a_vista, iniciar_captura, no_ambiente_a_vista, Anotar, Controle};
 use remdesk_proto_fase2::captura::listar_monitores;
+use remdesk_proto_fase2::inicio::{acordar_tela, comprimir_no_ambiente, ligado_ha_s, resumo_monitores, servir_na_inicializacao, usuario_da_sessao, usuario_na_tela};
 use remdesk_proto_fase2::injetar::{self, botao_esquerdo, clicar_aqui, digitar_posicao, digitar_texto, frase_por_posicao, mover_mouse, posicao_mouse, tocar, BACKSPACE, CTRL};
 use std::ffi::OsString;
 use std::io::Write;
@@ -37,6 +55,11 @@ const PASTA_DADOS: &str = r"C:\ProgramData\RemDeskProto";
 const LIMITE_AJUDANTE_S: u64 = 360;
 /// Limite do serviço: um pouco mais, para o ajudante encerrar primeiro.
 const LIMITE_SERVICO_S: u64 = 420;
+/// G8: limites do modo de inicialização.
+const INICIO_SEM_LOGIN_S: u64 = 600;
+const INICIO_DEPOIS_DO_LOGIN_S: u64 = 180;
+const INICIO_ENSAIO_S: u64 = 360;
+const INICIO_FORCA_S: u64 = 660;
 const TEXTO: &str = "Teste-ação-123";
 const TECLAS: &str = "Teste-acao-123";
 
@@ -105,6 +128,17 @@ fn servico_main(_args: Vec<OsString>) {
 }
 
 fn rodar_servico(reg: &Arc<Reg>) -> Result<(), Box<dyn std::error::Error>> {
+    com_servico(reg, LIMITE_SERVICO_S, |reg, rx| {
+        reg.anotar(&format!("serviço: no ar como {}, sessão {}", conta_atual(), sessao_atual()));
+        if let Err(e) = lancar_ajudante(reg, rx) {
+            reg.anotar(&format!("serviço: não lançou o ajudante: {e}"));
+        }
+    })
+}
+
+/// Registra o serviço no Windows, roda `corpo` e marca o serviço como parado.
+/// Encerra o processo à força em `limite_s`, aconteça o que acontecer.
+fn com_servico(reg: &Arc<Reg>, limite_s: u64, corpo: impl FnOnce(&Arc<Reg>, &std::sync::mpsc::Receiver<()>)) -> Result<(), Box<dyn std::error::Error>> {
     use windows_service::service::*;
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
     let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -130,16 +164,11 @@ fn rodar_servico(reg: &Arc<Reg>) -> Result<(), Box<dyn std::error::Error>> {
     // Vigia do limite: encerra o processo de qualquer jeito.
     let r2 = reg.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(LIMITE_SERVICO_S));
+        std::thread::sleep(Duration::from_secs(limite_s));
         r2.anotar("serviço: limite de tempo; encerrando à força");
         std::process::exit(3);
     });
-    reg.anotar(&format!("serviço: no ar como {}, sessão {}", conta_atual(), sessao_atual()));
-
-    let r = lancar_ajudante(reg, &rx);
-    if let Err(e) = &r {
-        reg.anotar(&format!("serviço: não lançou o ajudante: {e}"));
-    }
+    corpo(reg, &rx);
     reg.anotar("serviço: encerrando");
     status.set_service_status(estado(ServiceState::Stopped, ServiceControlAccept::empty()))?;
     Ok(())
@@ -160,6 +189,31 @@ fn lancar_ajudante(reg: &Arc<Reg>, parar: &std::sync::mpsc::Receiver<()>) -> Res
         std::thread::sleep(Duration::from_secs(2));
     };
     reg.anotar(&format!("serviço: sessão na tela: {sessao}"));
+    let (processo, pid) = lancar_na_sessao(sessao, &format!("ajudante --saida \"{PASTA_DADOS}\""))?;
+    reg.anotar(&format!("serviço: ajudante lançado (processo {pid}) na sessão {sessao}"));
+    unsafe {
+        loop {
+            if WaitForSingleObject(processo, 500) == WAIT_OBJECT_0 {
+                let mut cod = 0u32;
+                let _ = GetExitCodeProcess(processo, &mut cod);
+                reg.anotar(&format!("serviço: ajudante saiu com código {cod}"));
+                break;
+            }
+            if parar.try_recv().is_ok() {
+                reg.anotar("serviço: pedido de parada; encerrando o ajudante");
+                let _ = TerminateProcess(processo, 4);
+                break;
+            }
+        }
+        let _ = CloseHandle(processo);
+    }
+    Ok(())
+}
+
+/// Lança este mesmo programa, com `args`, na sessão `sessao`, com a conta do
+/// sistema (cópia do próprio token do serviço, trocada de sessão).
+/// Devolve o processo (quem chama fecha) e o número dele.
+fn lancar_na_sessao(sessao: u32, args: &str) -> Result<(HANDLE, u32), Box<dyn std::error::Error>> {
     unsafe {
         let mut meu = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID, &mut meu)?;
@@ -169,7 +223,7 @@ fn lancar_ajudante(reg: &Arc<Reg>, parar: &std::sync::mpsc::Receiver<()>) -> Res
         r?;
         SetTokenInformation(copia, TokenSessionId, &sessao as *const u32 as *const _, 4)?;
         let exe = std::env::current_exe()?;
-        let mut linha: Vec<u16> = format!("\"{}\" ajudante --saida \"{}\"", exe.display(), PASTA_DADOS).encode_utf16().chain([0]).collect();
+        let mut linha: Vec<u16> = format!("\"{}\" {args}", exe.display()).encode_utf16().chain([0]).collect();
         let mut mesa: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
         let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(mesa.as_mut_ptr()), ..Default::default() };
         let mut pi = PROCESS_INFORMATION::default();
@@ -177,23 +231,8 @@ fn lancar_ajudante(reg: &Arc<Reg>, parar: &std::sync::mpsc::Receiver<()>) -> Res
         let _ = CloseHandle(copia);
         r?;
         let _ = CloseHandle(pi.hThread);
-        reg.anotar(&format!("serviço: ajudante lançado (processo {}) na sessão {sessao}", pi.dwProcessId));
-        loop {
-            if WaitForSingleObject(pi.hProcess, 500) == WAIT_OBJECT_0 {
-                let mut cod = 0u32;
-                let _ = windows::Win32::System::Threading::GetExitCodeProcess(pi.hProcess, &mut cod);
-                reg.anotar(&format!("serviço: ajudante saiu com código {cod}"));
-                break;
-            }
-            if parar.try_recv().is_ok() {
-                reg.anotar("serviço: pedido de parada; encerrando o ajudante");
-                let _ = TerminateProcess(pi.hProcess, 4);
-                break;
-            }
-        }
-        let _ = CloseHandle(pi.hProcess);
+        Ok((pi.hProcess, pi.dwProcessId))
     }
-    Ok(())
 }
 
 // ---------------- ajudante ----------------
@@ -204,8 +243,8 @@ struct ArgsAjudante {
     so_capturar: bool,
 }
 
-fn ler_args_ajudante(mut it: impl Iterator<Item = String>) -> Result<ArgsAjudante, String> {
-    let mut a = ArgsAjudante { saida: PathBuf::from(PASTA_DADOS), segundos: LIMITE_AJUDANTE_S, so_capturar: false };
+fn ler_args_ajudante(mut it: impl Iterator<Item = String>, limite: u64) -> Result<ArgsAjudante, String> {
+    let mut a = ArgsAjudante { saida: PathBuf::from(PASTA_DADOS), segundos: limite, so_capturar: false };
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--saida" => a.saida = PathBuf::from(it.next().ok_or("falta o valor de --saida")?),
@@ -214,7 +253,7 @@ fn ler_args_ajudante(mut it: impl Iterator<Item = String>) -> Result<ArgsAjudant
             outro => return Err(format!("opção desconhecida: {outro}")),
         }
     }
-    a.segundos = a.segundos.min(LIMITE_AJUDANTE_S);
+    a.segundos = a.segundos.min(limite);
     Ok(a)
 }
 
@@ -636,6 +675,225 @@ fn ajudante(a: ArgsAjudante) -> i32 {
     }
 }
 
+// ---------------- G8: modo de inicialização ----------------
+
+windows_service::define_windows_service!(ffi_inicio, inicio_main);
+
+fn carimbo_data() -> String {
+    let t = unsafe { GetLocalTime() };
+    format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+fn inicio_main(_args: Vec<OsString>) {
+    let pasta = PathBuf::from(PASTA_DADOS).join(format!("inicio-{}", carimbo_data()));
+    let _ = std::fs::create_dir_all(&pasta);
+    let Ok(reg) = Reg::novo(pasta.join("servico.log")) else { return };
+    let p2 = pasta.clone();
+    if let Err(e) = com_servico(&reg, INICIO_FORCA_S, move |reg, rx| corpo_inicio(reg, rx, p2)) {
+        reg.anotar(&format!("serviço: erro: {e}"));
+    }
+}
+
+fn corpo_inicio(reg: &Arc<Reg>, parar: &std::sync::mpsc::Receiver<()>, pasta: PathBuf) {
+    let t0 = Instant::now();
+    let sessao0 = unsafe { WTSGetActiveConsoleSessionId() };
+    let conta0 = if sessao0 == u32::MAX { None } else { usuario_da_sessao(sessao0) };
+    let ensaio = conta0.is_some();
+    reg.anotar(&format!(
+        "serviço (inicialização): no ar como {}; Windows ligado há {:.1} s; sessão na tela: {}; conta aberta: {}; {}",
+        conta_atual(),
+        ligado_ha_s(),
+        if sessao0 == u32::MAX { "nenhuma".to_string() } else { sessao0.to_string() },
+        conta0.as_deref().unwrap_or("ninguém (tela de login)"),
+        if ensaio { "ENSAIO (já havia alguém na conta): encerra em 6 min" } else { "encerra em 10 min, ou 3 min depois de alguém entrar na conta" }
+    ));
+    reg.anotar(&format!("serviço: monitores: {}", resumo_monitores()));
+    if !ensaio {
+        // Um único reinício: a próxima subida do Windows não roda isto de novo.
+        let r = std::process::Command::new("sc.exe").args(["config", NOME_SERVICO, "start=", "demand"]).output();
+        reg.anotar(&format!(
+            "serviço: início do serviço voltado para manual: {}",
+            match r {
+                Ok(o) => format!("código {:?}", o.status.code()),
+                Err(e) => format!("falhou: {e}"),
+            }
+        ));
+    }
+
+    // Tailscale, certificado e página, em paralelo.
+    let r2 = reg.clone();
+    let linha: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |s: &str| r2.anotar(s));
+    let cert = PathBuf::from(PASTA_DADOS).join("cert");
+    std::thread::spawn(move || match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+        Ok(rt) => rt.block_on(servir_na_inicializacao(cert, linha, t0)),
+        Err(e) => linha(&format!("tokio: {e}")),
+    });
+
+    let mut fim = t0 + Duration::from_secs(if ensaio { INICIO_ENSAIO_S } else { INICIO_SEM_LOGIN_S });
+    let mut login_visto = ensaio;
+    let mut ajudante: Option<(HANDLE, u32)> = None;
+    let mut relancar = true;
+    let mut proxima = Instant::now();
+    let mut ult_login = Instant::now() - Duration::from_secs(10);
+    let mut erro_ant = String::new();
+    loop {
+        if parar.try_recv().is_ok() {
+            reg.anotar("serviço: pedido de parada");
+            break;
+        }
+        if Instant::now() >= fim {
+            reg.anotar("serviço: tempo do teste esgotado");
+            break;
+        }
+        if !login_visto && ult_login.elapsed() >= Duration::from_secs(2) {
+            ult_login = Instant::now();
+            if let Some(u) = usuario_na_tela() {
+                login_visto = true;
+                let novo = Instant::now() + Duration::from_secs(INICIO_DEPOIS_DO_LOGIN_S);
+                if novo < fim {
+                    fim = novo;
+                }
+                reg.anotar(&format!("serviço: alguém entrou na conta ({u}), {:.1} s depois de o serviço subir (Windows ligado há {:.1} s); encerra em até 3 min", t0.elapsed().as_secs_f64(), ligado_ha_s()));
+            }
+        }
+        if let Some((h, pid)) = ajudante {
+            if unsafe { WaitForSingleObject(h, 0) } == WAIT_OBJECT_0 {
+                let mut cod = 0u32;
+                unsafe {
+                    let _ = GetExitCodeProcess(h, &mut cod);
+                    let _ = CloseHandle(h);
+                }
+                ajudante = None;
+                if cod == 0 {
+                    relancar = false;
+                    reg.anotar(&format!("serviço: o ajudante (processo {pid}) terminou o trabalho (código 0); não relança"));
+                } else {
+                    reg.anotar(&format!("serviço: o ajudante (processo {pid}) saiu com código {cod}; relança em 2 s"));
+                    proxima = Instant::now() + Duration::from_secs(2);
+                }
+            }
+        } else if relancar && Instant::now() >= proxima && fim.saturating_duration_since(Instant::now()) > Duration::from_secs(5) {
+            proxima = Instant::now() + Duration::from_secs(2);
+            let s = unsafe { WTSGetActiveConsoleSessionId() };
+            if s == u32::MAX {
+                let e = "serviço: nenhuma sessão na tela ainda; tentando a cada 2 s".to_string();
+                if e != erro_ant {
+                    reg.anotar(&e);
+                    erro_ant = e;
+                }
+            } else {
+                let resta = fim.saturating_duration_since(Instant::now()).as_secs().max(1);
+                match lancar_na_sessao(s, &format!("ajudante-inicio --saida \"{}\" --segundos {resta}", pasta.display())) {
+                    Ok((h, pid)) => {
+                        ajudante = Some((h, pid));
+                        erro_ant.clear();
+                        reg.anotar(&format!("serviço: ajudante lançado (processo {pid}) na sessão {s}, {:.1} s depois de o serviço subir (Windows ligado há {:.1} s)", t0.elapsed().as_secs_f64(), ligado_ha_s()));
+                    }
+                    Err(e) => {
+                        let e = format!("serviço: não lançou o ajudante na sessão {s}: {e}; tentando a cada 2 s");
+                        if e != erro_ant {
+                            reg.anotar(&e);
+                            erro_ant = e;
+                        }
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    if let Some((h, pid)) = ajudante {
+        unsafe {
+            let _ = TerminateProcess(h, 4);
+            let _ = CloseHandle(h);
+        }
+        reg.anotar(&format!("serviço: ajudante (processo {pid}) encerrado"));
+    }
+}
+
+/// Ajudante do G8: imagens a cada 2 s, 5 s de compressão por ambiente, e
+/// encerra quando alguém entra na conta. Nunca chega aos roteiros do G7.
+fn ajudante_inicio(a: ArgsAjudante) -> i32 {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = SetConsoleOutputCP(65001);
+    }
+    if std::fs::create_dir_all(&a.saida).is_err() {
+        return 1;
+    }
+    let Ok(reg) = Reg::novo(a.saida.join("ajudante.log")) else { return 1 };
+    let r2 = reg.clone();
+    let segundos = a.segundos;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(segundos));
+        r2.anotar(&format!("tempo esgotado ({segundos} s); encerrando"));
+        std::process::exit(3);
+    });
+    let sessao = sessao_atual();
+    let conta0 = usuario_da_sessao(sessao);
+    reg.anotar(&format!(
+        "ajudante (inicialização) no ar como {}, sessão {sessao}; Windows ligado há {:.1} s; limite {segundos} s; conta aberta: {}",
+        conta_atual(),
+        ligado_ha_s(),
+        conta0.as_deref().unwrap_or("ninguém (tela de login)")
+    ));
+    let mut v = Vigia::novo(a.saida.clone(), reg.clone());
+    let mut comprimidos: Vec<String> = Vec::new();
+    let mut acordou = false;
+    let mut mon_ant = String::new();
+    let longe = Instant::now() - Duration::from_secs(60);
+    let (mut ult_mon, mut ult_rel, mut ult_login) = (longe, Instant::now(), longe);
+    let mut quadros_ant = 0u64;
+    loop {
+        if conta0.is_none() && ult_login.elapsed() >= Duration::from_secs(2) {
+            ult_login = Instant::now();
+            if let Some(u) = usuario_da_sessao(sessao) {
+                reg.anotar(&format!("alguém entrou na conta ({u}); Windows ligado há {:.1} s; o ajudante para de capturar e encerra", ligado_ha_s()));
+                v.parar();
+                return 0;
+            }
+        }
+        let nome = v.passo(true);
+        if ult_mon.elapsed() >= Duration::from_secs(2) {
+            ult_mon = Instant::now();
+            let m = resumo_monitores();
+            if m != mon_ant {
+                reg.anotar(&format!("monitores: {m}"));
+                mon_ant = m;
+            }
+        }
+        if ult_rel.elapsed() >= Duration::from_secs(10) {
+            ult_rel = Instant::now();
+            let q = v.quadros();
+            reg.anotar(&format!("ambiente {}; imagens novas da tela nos últimos 10 s: {}", nome.as_deref().unwrap_or("(sem acesso)"), q.saturating_sub(quadros_ant)));
+            quadros_ant = q;
+        }
+        if let Some(n) = &nome {
+            if v.estavel != Classe::Desconhecida && v.troca.elapsed() >= Duration::from_secs(3) && !comprimidos.contains(n) {
+                v.parar();
+                match comprimir_no_ambiente(5, 30, v.anotar.clone()) {
+                    Ok((nm, true)) => comprimidos.push(nm),
+                    Ok((nm, false)) if !acordou => {
+                        acordou = true;
+                        acordar_tela(&v.anotar);
+                        std::thread::sleep(Duration::from_secs(2));
+                        let _ = nm;
+                    }
+                    Ok((nm, false)) => {
+                        reg.anotar(&format!("compressão ({nm}): sem imagem nem depois de acordar a tela; não tenta de novo neste ambiente"));
+                        comprimidos.push(nm);
+                    }
+                    Err(e) => {
+                        reg.anotar(&format!("compressão ({n}): erro: {e}; não tenta de novo neste ambiente"));
+                        comprimidos.push(n.clone());
+                    }
+                }
+                quadros_ant = 0;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 fn main() {
     let mut it = std::env::args().skip(1);
     match it.next().as_deref() {
@@ -645,15 +903,54 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Some("ajudante") => match ler_args_ajudante(it) {
+        Some("ajudante") => match ler_args_ajudante(it, LIMITE_AJUDANTE_S) {
             Ok(a) => std::process::exit(ajudante(a)),
             Err(e) => {
                 eprintln!("erro: {e}");
                 std::process::exit(1);
             }
         },
+        Some("servico-inicio") => {
+            if let Err(e) = windows_service::service_dispatcher::start(NOME_SERVICO, ffi_inicio) {
+                eprintln!("este modo só roda como serviço do Windows: {e}");
+                std::process::exit(1);
+            }
+        }
+        Some("ensaio-rede") => {
+            // Só para o agente ensaiar, como programa comum, a parte de rede do G8.
+            let mut pasta = None;
+            let mut segundos = 60u64;
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--cert" => pasta = it.next().map(PathBuf::from),
+                    "--segundos" => segundos = it.next().and_then(|s| s.parse().ok()).unwrap_or(60).min(300),
+                    _ => {}
+                }
+            }
+            let Some(pasta) = pasta else {
+                eprintln!("uso: proto-sistema ensaio-rede --cert <pasta fora do repositório> [--segundos 60]");
+                std::process::exit(1);
+            };
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(segundos));
+                std::process::exit(0);
+            });
+            let inicio = Instant::now();
+            let linha: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |s: &str| {
+                let _ = writeln!(std::io::stdout(), "[{:6.1} s] {s}", inicio.elapsed().as_secs_f64());
+            });
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
+            rt.block_on(servir_na_inicializacao(pasta, linha, inicio));
+        }
+        Some("ajudante-inicio") => match ler_args_ajudante(it, INICIO_FORCA_S) {
+            Ok(a) => std::process::exit(ajudante_inicio(a)),
+            Err(e) => {
+                eprintln!("erro: {e}");
+                std::process::exit(1);
+            }
+        },
         _ => {
-            eprintln!("uso: proto-sistema servico | proto-sistema ajudante [--saida <pasta>] [--segundos 360] [--so-capturar]");
+            eprintln!("uso: proto-sistema servico | servico-inicio | ajudante [--saida <pasta>] [--segundos 360] [--so-capturar] | ajudante-inicio [--saida <pasta>] [--segundos 600]");
             std::process::exit(1);
         }
     }

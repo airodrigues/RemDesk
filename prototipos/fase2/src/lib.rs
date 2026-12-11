@@ -9,6 +9,7 @@ pub mod captura;
 pub mod compressor;
 pub mod conversor;
 pub mod estat;
+pub mod inicio;
 pub mod injetar;
 pub mod janela;
 pub mod r8;

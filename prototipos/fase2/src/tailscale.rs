@@ -6,14 +6,14 @@ use crate::Res;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor;
 
-const TAILSCALE: &str = r"C:\Program Files\Tailscale\tailscale.exe";
+pub const TAILSCALE: &str = r"C:\Program Files\Tailscale\tailscale.exe";
 
 pub struct Preparo {
     pub ip: Ipv4Addr,
@@ -49,16 +49,21 @@ pub fn preparar() -> Res<Preparo> {
     if !(crt.exists() && key.exists()) {
         rodar(&["cert", "--cert-file", &crt.to_string_lossy(), "--key-file", &key.to_string_lossy(), &nome])?;
     }
+    Ok(Preparo { ip, nome, dono, aceitador: aceitador(&crt, &key)? })
+}
+
+/// HTTPS com o certificado e a chave destes arquivos.
+pub fn aceitador(crt: &Path, key: &Path) -> Res<TlsAcceptor> {
     let mut cadeia = Vec::new();
-    for c in CertificateDer::pem_file_iter(&crt).map_err(|e| format!("não consegui ler o certificado: {e}"))? {
+    for c in CertificateDer::pem_file_iter(crt).map_err(|e| format!("não consegui ler o certificado: {e}"))? {
         cadeia.push(c.map_err(|e| format!("certificado ilegível: {e}"))?);
     }
-    let chave = PrivateKeyDer::from_pem_file(&key).map_err(|e| format!("não consegui ler a chave: {e}"))?;
+    let chave = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("não consegui ler a chave: {e}"))?;
     #[allow(deprecated)] // o ring não tem troca de chaves pós-quântica; ver o registro do G3
     let provedor = Arc::new(rustls::crypto::ring::default_provider());
     let mut cfg = rustls::ServerConfig::builder_with_provider(provedor).with_safe_default_protocol_versions()?.with_no_client_auth().with_single_cert(cadeia, chave)?;
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Preparo { ip, nome, dono, aceitador: TlsAcceptor::from(Arc::new(cfg)) })
+    Ok(TlsAcceptor::from(Arc::new(cfg)))
 }
 
 /// Login e nome do aparelho que chegou deste endereço, pelo Tailscale.
@@ -103,6 +108,7 @@ impl axum::serve::Listener for Ouvinte {
                     continue;
                 }
             };
+            (self.registrar)(&format!("conexão TCP de {quem}; perguntando ao Tailscale quem é"));
             match quem_e(quem).await {
                 Ok((login, aparelho)) if login == self.dono => {
                     (self.registrar)(&format!("conexão de {quem}: {aparelho}, login do dono; aceita"));
