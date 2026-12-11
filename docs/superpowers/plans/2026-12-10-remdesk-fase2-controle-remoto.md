@@ -904,7 +904,7 @@ Regra de `classify` em `Mixed` (seção 8.5), nesta ordem:
 
 Em `PositionOnly`, só a regra 3. `Pressed::key`: `Text` com `altgr` solta antes os Ctrl e Alt que estiverem apertados (o Windows enxerga AltGr como Ctrl+Alt; sem isso o texto chegaria como atalho); soltar uma tecla que não está apertada não gera nada; apertar de novo uma tecla já apertada passa (repetição).
 
-- [ ] **Step 1: Escrever os testes que falham.** Antes, conferir com as anotações do G5.3 que os valores de `key`, `code` e `altgr` abaixo são os que o Chrome do notebook manda; se forem outros, corrigir os testes primeiro e registrar.
+- [x] **Step 1: Escrever os testes que falham.** Antes, conferir com as anotações do G5.3 que os valores de `key`, `code` e `altgr` abaixo são os que o Chrome do notebook manda; se forem outros, corrigir os testes primeiro e registrar.
 
   ```rust
   // keys.rs
@@ -991,10 +991,14 @@ Em `PositionOnly`, só a regra 3. `Pressed::key`: `Text` com `altgr` solta antes
   }
   ```
 
-- [ ] **Step 2: Rodar e ver falhar.**
-- [ ] **Step 3: Implementar** `keys.rs` (tabela estática) e `pressed.rs`.
-- [ ] **Step 4: Rodar e ver passar.**
-- [ ] **Step 5: Commit:** `feat(fase2): tabela de teclas, regra do AltGr e soltar tudo`.
+- [x] **Step 2: Rodar e ver falhar.**
+- [x] **Step 3: Implementar** `keys.rs` (tabela estática) e `pressed.rs`.
+- [x] **Step 4: Rodar e ver passar.** **Feito em 2026-12-11:** 37 testes no pacote (11 novos); nenhuma biblioteca nova; clippy e fmt limpos; `cargo test --workspace` com 90, 5, 13 e 37. Os valores dos testes batem com a tabela do G5.3 (AltGr chega com Ctrl e Alt marcados). Escolhas do agente:
+  1. O teste `toda_tecla_de_um_teclado_comum_tem_entrada` ganhou a lista concreta das 107 teclas e confere também que nenhum código se repete.
+  2. `Pause` é `0x45` e `NumLock` é `0x45` com o prefixo E0, como o Windows trata essas duas; conferir na Tarefa 10, à mão.
+  3. `release_all` solta do último apertado para o primeiro, primeiro os botões do mouse e depois as teclas.
+  4. **Para a Tarefa 12:** depois de um `Dead`, a página manda o texto do evento `input` e **não** manda o `keydown` da tecla seguinte como caractere; senão o caractere sairia duas vezes (`'f` e depois `f`).
+- [x] **Step 5: Commit:** `feat(fase2): tabela de teclas, regra do AltGr e soltar tudo`.
 
 ---
 

@@ -3,9 +3,11 @@
 
 pub mod geometry;
 pub mod identity;
+pub mod keys;
 pub mod limiter;
 pub mod origin;
 pub mod password;
+pub mod pressed;
 pub mod session;
 
 /// Identificador estável de um aparelho no Tailscale (o `StableID` do whois).
