@@ -4,10 +4,12 @@
 //! repositório no fim da etapa 2. Nada disto aceita mouse ou teclado
 //! vindos da rede.
 
+pub mod ambiente;
 pub mod captura;
 pub mod compressor;
 pub mod conversor;
 pub mod estat;
+pub mod injetar;
 pub mod janela;
 pub mod r8;
 pub mod relogio;

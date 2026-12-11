@@ -1,0 +1,34 @@
+# DESCARTAVEL (Portao 0, item G7). Roda ELEVADO, so depois do "sim" do dono.
+# Copia o proto-sistema.exe para C:\Program Files\RemDeskProto\, cria a pasta de
+# dados C:\ProgramData\RemDeskProto\ (so o sistema, os administradores e a conta
+# do dono leem), cria o servico RemDeskProto com inicio MANUAL e sem reinicio
+# automatico, e o inicia uma vez. O servico encerra sozinho em 7 minutos.
+# Para desfazer: remover-proto-sistema.ps1 (mesma pasta).
+param(
+    [Parameter(Mandatory = $true)][string]$Usuario,
+    [string]$Registro = ""
+)
+$ErrorActionPreference = 'Stop'
+if ($Registro) { Start-Transcript -Path $Registro -Force | Out-Null }
+try {
+    $origem = Join-Path $PSScriptRoot '..\target\release\proto-sistema.exe'
+    $pasta = 'C:\Program Files\RemDeskProto'
+    $dados = 'C:\ProgramData\RemDeskProto'
+    if (Get-Service -Name RemDeskProto -ErrorAction SilentlyContinue) { throw 'o servico RemDeskProto ja existe; rode antes o remover-proto-sistema.ps1' }
+    New-Item -ItemType Directory -Force $pasta | Out-Null
+    Copy-Item $origem (Join-Path $pasta 'proto-sistema.exe') -Force
+    New-Item -ItemType Directory -Force $dados | Out-Null
+    # Sistema e administradores: tudo. A conta do dono: so ler (o agente le as imagens por ela).
+    & icacls.exe $dados /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${Usuario}:(OI)(CI)RX" | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'icacls falhou' }
+    & sc.exe create RemDeskProto binPath= "`"$pasta\proto-sistema.exe`" servico" start= demand obj= LocalSystem DisplayName= 'RemDesk prototipo (temporario)' | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'sc create falhou' }
+    & sc.exe qfailure RemDeskProto | Out-Host
+    & sc.exe start RemDeskProto | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'sc start falhou' }
+    Write-Host 'Servico de teste instalado e iniciado.'
+} catch {
+    Write-Host "ERRO: $_"
+} finally {
+    if ($Registro) { Stop-Transcript | Out-Null }
+}
