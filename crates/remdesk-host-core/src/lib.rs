@@ -1,6 +1,7 @@
 //! Lógica pura do programa do desktop (fase 2). Nada aqui fala com o Windows nem com a rede:
 //! tudo compila e testa em qualquer sistema.
 
+pub mod geometry;
 pub mod identity;
 pub mod limiter;
 pub mod origin;

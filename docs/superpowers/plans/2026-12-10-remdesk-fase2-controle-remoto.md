@@ -818,7 +818,7 @@ O código da sessão (32 bytes aleatórios, em hexadecimal) é sorteado por quem
 
 A página manda a posição como fração do monitor mostrado: `nx`, `ny` de 0 a 65535. `px = x + round(nx × (w − 1) / 65535)`. Para o Windows (movimento absoluto na área virtual): `ax = round((px − vx) × 65535 / (vw − 1))`; o mesmo para y.
 
-- [ ] **Step 1: Escrever os testes que falham.** Dois monitores como os do dono: o segundo à esquerda, em coordenadas negativas.
+- [x] **Step 1: Escrever os testes que falham.** Dois monitores como os do dono: o segundo à esquerda, em coordenadas negativas.
 
   ```rust
   fn casa() -> Layout { Layout { monitors: vec![
@@ -856,10 +856,10 @@ A página manda a posição como fração do monitor mostrado: `nx`, `ny` de 0 a
 
   (Conta de `28078`: pixel −1 fica a 1919 da borda; 1919 × 65535 / 4479 = 28078,07.)
 
-- [ ] **Step 2: Rodar e ver falhar.**
-- [ ] **Step 3: Implementar** `geometry.rs` com aritmética de 64 bits.
-- [ ] **Step 4: Rodar e ver passar.**
-- [ ] **Step 5: Commit:** `feat(fase2): monitores e conversao de posicao do mouse`.
+- [x] **Step 2: Rodar e ver falhar.**
+- [x] **Step 3: Implementar** `geometry.rs` com aritmética de 64 bits.
+- [x] **Step 4: Rodar e ver passar.** **Feito em 2026-12-11:** 26 testes no pacote (5 novos); `serde` 1.0.230 (com `derive`) entrou pelo `cargo add` e trouxe a licença Unicode-3.0 do `unicode-ident`, permissiva; clippy e fmt limpos; `cargo test --workspace` com 90, 5, 13 e 26. Escolha do agente: sem monitor marcado como principal, `pick` cai para o primeiro da lista.
+- [x] **Step 5: Commit:** `feat(fase2): monitores e conversao de posicao do mouse`.
 
 ---
 
