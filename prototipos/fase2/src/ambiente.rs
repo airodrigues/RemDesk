@@ -142,6 +142,7 @@ fn capturar(saida: &PathBuf, inicio: Instant, troca: Instant, ctl: &Controle, an
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     anotar(format!("captura: começou no ambiente {nome}"));
+    let comeco = Instant::now();
     let mut primeira = true;
     let mut ultima_gravacao = Instant::now() - Duration::from_secs(60);
     'refazer: while !ctl.parar.load(Ordering::SeqCst) {
@@ -164,6 +165,7 @@ fn capturar(saida: &PathBuf, inicio: Instant, troca: Instant, ctl: &Controle, an
         let alvo = criar_textura(&disp.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0)?;
         let apoio = criar_textura(&disp.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32)?;
         let mut tem_imagem = false;
+        let mut avisou_sem_imagem = false;
         let mut ultima_checagem = Instant::now();
         loop {
             if ctl.parar.load(Ordering::SeqCst) {
@@ -175,7 +177,16 @@ fn capturar(saida: &PathBuf, inicio: Instant, troca: Instant, ctl: &Controle, an
                     break 'refazer;
                 }
             }
-            match dup.proximo(&disp.ctx, 100, &alvo) {
+            match dup.proximo_ex(&disp.ctx, 100, &alvo, !tem_imagem) {
+                Ok(Passo::Quadro(info)) if info.t_presente_us == 0 => {
+                    // Entrega forçada (o Windows não disse que a imagem mudou): só vale se
+                    // não for preta. Medido em 2026-12-11: numa tela que muda, a primeira
+                    // entrega assim veio preta, e a imagem de verdade veio logo depois.
+                    if fracao_clara(&ler_rgba(&disp.ctx, &alvo, &apoio, w, h)?) > 0.0 {
+                        tem_imagem = true;
+                        anotar(format!("captura: primeira imagem de {nome} veio sem aviso de mudança (tela parada) e não é preta; vale"));
+                    }
+                }
                 Ok(Passo::Quadro(_)) => {
                     tem_imagem = true;
                     ctl.quadros.fetch_add(1, Ordering::SeqCst);
@@ -191,8 +202,13 @@ fn capturar(saida: &PathBuf, inicio: Instant, troca: Instant, ctl: &Controle, an
                     continue 'refazer;
                 }
             }
+            if !tem_imagem && !avisou_sem_imagem && comeco.elapsed() > Duration::from_secs(3) {
+                avisou_sem_imagem = true;
+                anotar(format!("captura: nenhuma imagem de {nome} em 3 s"));
+            }
             let pedido = if tem_imagem { ctl.pedidos.rotulo.lock().unwrap().take() } else { None };
-            let intervalo = Duration::from_millis(ctl.intervalo_ms.load(Ordering::SeqCst));
+            // Nos primeiros 3 s de cada ambiente, uma imagem a cada 0,5 s (o R1 mede a primeira boa em até 3 s).
+            let intervalo = if comeco.elapsed() < Duration::from_secs(3) { Duration::from_millis(500) } else { Duration::from_millis(ctl.intervalo_ms.load(Ordering::SeqCst)) };
             if tem_imagem && (pedido.is_some() || primeira || ultima_gravacao.elapsed() >= intervalo) {
                 ultima_gravacao = Instant::now();
                 let rgba = ler_rgba(&disp.ctx, &alvo, &apoio, w, h)?;

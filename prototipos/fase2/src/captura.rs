@@ -157,6 +157,13 @@ impl Duplicacao {
     /// Espera até `espera_ms` pela próxima mudança da tela. Se a imagem
     /// mudou, copia para `destino` (mesmo tamanho, BGRA) e libera o quadro.
     pub fn proximo(&self, ctx: &ID3D11DeviceContext, espera_ms: u32, destino: &ID3D11Texture2D) -> windows::core::Result<Passo> {
+        self.proximo_ex(ctx, espera_ms, destino, false)
+    }
+
+    /// Como `proximo`; com `forcar`, copia a imagem mesmo quando o Windows
+    /// diz que só o ponteiro mudou (serve para a primeira entrega de uma
+    /// captura nova numa tela parada, item G7).
+    pub fn proximo_ex(&self, ctx: &ID3D11DeviceContext, espera_ms: u32, destino: &ID3D11Texture2D, forcar: bool) -> windows::core::Result<Passo> {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut recurso: Option<IDXGIResource> = None;
@@ -166,7 +173,7 @@ impl Duplicacao {
                 Err(e) => return Err(e),
             }
             let t_captura_us = relogio::agora_us();
-            let passo = if info.LastPresentTime == 0 {
+            let passo = if info.LastPresentTime == 0 && !(forcar && recurso.is_some()) {
                 Passo::SoMouse
             } else {
                 let textura: ID3D11Texture2D = recurso.as_ref().unwrap().cast()?;

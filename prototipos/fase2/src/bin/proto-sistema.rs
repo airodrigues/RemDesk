@@ -59,7 +59,8 @@ impl Reg {
     }
     fn anotar(&self, s: &str) {
         let linha = format!("[{:7.2} s  {}] {s}", self.inicio.elapsed().as_secs_f64(), hora_local());
-        println!("{linha}");
+        // Nunca `println!`: se a saída fechar, ele entra em pânico e a thread do limite de tempo morre junto.
+        let _ = writeln!(std::io::stdout(), "{linha}");
         let mut f = self.arq.lock().unwrap();
         let _ = writeln!(f, "{linha}");
         let _ = f.flush();
@@ -226,13 +227,31 @@ struct Vigia {
     ultimo: Option<Option<String>>,
     troca: Instant,
     ultimo_inicio: Instant,
+    classe_ant: Classe,
+    estavel: Classe,
+}
+
+/// Como o ambiente à vista foi lido. `Desconhecida` é "não deu para ler".
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Classe {
+    Normal,
+    Segura,
+    Desconhecida,
+}
+
+fn classe_de(nome: &Option<String>) -> Classe {
+    match nome.as_deref() {
+        Some("Default") => Classe::Normal,
+        Some(_) => Classe::Segura,
+        None => Classe::Desconhecida,
+    }
 }
 
 impl Vigia {
     fn novo(saida: PathBuf, reg: Arc<Reg>) -> Self {
         let r = reg.clone();
         let anotar: Anotar = Arc::new(move |s: String| r.anotar(&s));
-        Self { saida, reg, anotar, atual: None, ultimo: None, troca: Instant::now(), ultimo_inicio: Instant::now() - Duration::from_secs(10) }
+        Self { saida, reg, anotar, atual: None, ultimo: None, troca: Instant::now(), ultimo_inicio: Instant::now() - Duration::from_secs(10), classe_ant: Classe::Desconhecida, estavel: Classe::Desconhecida }
     }
 
     /// Confere o ambiente à vista e mantém (ou para) a captura. Devolve o nome.
@@ -243,6 +262,12 @@ impl Vigia {
             self.troca = Instant::now();
             self.ultimo = Some(nome.clone());
         }
+        // Só vale a leitura que se repete duas vezes seguidas; "não deu para ler" não muda nada.
+        let c = classe_de(&nome);
+        if c == self.classe_ant && c != Classe::Desconhecida {
+            self.estavel = c;
+        }
+        self.classe_ant = c;
         if let Some((h, _)) = &self.atual {
             if h.is_finished() {
                 self.atual = None;
@@ -291,8 +316,8 @@ impl Vigia {
     fn esperar(&mut self, ms: u64) -> bool {
         let fim = Instant::now() + Duration::from_millis(ms);
         loop {
-            let nome = self.passo(true);
-            if nome.as_deref() == Some("Default") {
+            self.passo(true);
+            if self.estavel == Classe::Normal {
                 return false;
             }
             if Instant::now() >= fim {
@@ -332,7 +357,8 @@ struct Tela {
 
 fn conferir_mouse(reg: &Reg, tela: Tela, etiqueta: &str) {
     let (cx, cy) = (tela.x + tela.w / 2, tela.y + tela.h / 2);
-    let pontos = [(cx, cy), (cx - 300, cy - 150), (cx + 300, cy + 150), (cx, cy)];
+    // Termina no alto da tela, longe de qualquer botão.
+    let pontos = [(cx, cy), (cx - 300, cy - 150), (cx + 300, cy + 150), (cx, tela.y + tela.h * 8 / 100)];
     let r = na_tela_segura(reg, &format!("{etiqueta}: mover o ponteiro"), move || {
         pontos
             .iter()
@@ -377,11 +403,12 @@ fn apagar_campo(v: &mut Vigia, rotulo: &str) -> bool {
 }
 
 /// Passo 1 do G7.3: a tela bloqueada. Devolve quando acabou ou quando a área
-/// de trabalho voltou antes da hora.
-fn roteiro_bloqueio(v: &mut Vigia, tela: Tela) {
+/// de trabalho voltou antes da hora. `true` se alguma tecla foi enviada.
+fn roteiro_bloqueio(v: &mut Vigia, tela: Tela) -> (bool, bool) {
     let reg = v.reg.clone();
     reg.anotar("=== PASSO 1: tela bloqueada percebida; o roteiro começa (não toque no desktop até os 3 bipes longos) ===");
     bip(1, 880, 300);
+    let mut digitou = false;
     let ok = (|| {
         if !v.esperar(3000) {
             return false;
@@ -394,13 +421,14 @@ fn roteiro_bloqueio(v: &mut Vigia, tela: Tela) {
         // Fazer o campo de senha aparecer: primeiro uma tecla (Ctrl, que não digita nada).
         let q0 = v.quadros();
         let r = na_tela_segura(&reg, "tecla Ctrl para o campo aparecer", || tocar(CTRL, 1, 50));
+        digitou = true;
         if let Some(a) = r {
             reg.anotar(&format!("  Ctrl: {} de {} eventos aceitos", a.aceitos, a.enviados));
         }
         if !v.esperar(2500) {
             return false;
         }
-        let mudou = v.quadros() - q0;
+        let mudou = v.quadros().saturating_sub(q0);
         reg.anotar(&format!("  quadros novos depois do Ctrl: {mudou}"));
         if mudou < 5 {
             // A tela quase não mudou: a cortina não subiu. Um clique no alto da tela a levanta
@@ -446,10 +474,14 @@ fn roteiro_bloqueio(v: &mut Vigia, tela: Tela) {
     v.parar();
     if ok {
         reg.anotar("=== Roteiro do bloqueio terminado. Captura e digitação PARADAS até a área de trabalho voltar. PASSO 2: desbloqueie com a sua senha. ===");
-    } else {
+    } else if digitou {
         reg.anotar("=== A área de trabalho voltou antes do fim do roteiro do bloqueio; roteiro interrompido. ===");
+    } else {
+        reg.anotar("=== A área de trabalho voltou antes de qualquer tecla; o roteiro do bloqueio espera um novo Win+L. ===");
+        return (false, false);
     }
     bip(3, 440, 600);
+    (ok, digitou)
 }
 
 /// Passo 3 do G7.3: a UAC.
@@ -563,14 +595,19 @@ fn ajudante(a: ArgsAjudante) -> i32 {
     let mut fase = Fase::EsperaBloqueio;
     let mut fim_em: Option<Instant> = None;
     loop {
-        let nome = v.passo(fase != Fase::EsperaDesbloqueio);
-        let seguro = nome.as_deref() != Some("Default");
+        v.passo(fase != Fase::EsperaDesbloqueio);
+        let seguro = v.estavel == Classe::Segura;
+        let normal = v.estavel == Classe::Normal;
         match fase {
             Fase::EsperaBloqueio if seguro => {
-                roteiro_bloqueio(&mut v, tela);
-                fase = Fase::EsperaDesbloqueio;
+                let (_, digitou) = roteiro_bloqueio(&mut v, tela);
+                if digitou {
+                    fase = Fase::EsperaDesbloqueio;
+                } else {
+                    reg.anotar("PASSO 1 de novo: aperte Win+L para bloquear a tela.");
+                }
             }
-            Fase::EsperaDesbloqueio if !seguro => {
+            Fase::EsperaDesbloqueio if normal => {
                 reg.anotar("Área de trabalho de volta; captura religada.");
                 reg.anotar("PASSO 3: abra o Bloco de Notas com \"Executar como administrador\" (deve aparecer a janela de permissão).");
                 bip(1, 660, 200);

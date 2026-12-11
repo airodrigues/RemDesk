@@ -21,8 +21,15 @@ try {
     # Sistema e administradores: tudo. A conta do dono: so ler (o agente le as imagens por ela).
     & icacls.exe $dados /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${Usuario}:(OI)(CI)RX" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'icacls falhou' }
-    & sc.exe create RemDeskProto binPath= "`"$pasta\proto-sistema.exe`" servico" start= demand obj= LocalSystem DisplayName= 'RemDesk prototipo (temporario)' | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw 'sc create falhou' }
+    # New-Service, e nao sc.exe: o PowerShell 5.1 quebra as aspas do caminho com espaco ao chamar sc.exe.
+    $caminho = '"C:\Program Files\RemDeskProto\proto-sistema.exe" servico'
+    New-Service -Name RemDeskProto -BinaryPathName $caminho -DisplayName 'RemDesk prototipo (temporario)' -StartupType Manual | Out-Host
+    $lido = (Get-CimInstance Win32_Service -Filter "Name='RemDeskProto'")
+    Write-Host ("PathName: " + $lido.PathName + " | conta: " + $lido.StartName + " | inicio: " + $lido.StartMode)
+    if ($lido.PathName -ne $caminho) {
+        & sc.exe delete RemDeskProto | Out-Host
+        throw 'o caminho do servico nao ficou como devia; servico apagado'
+    }
     & sc.exe qfailure RemDeskProto | Out-Host
     & sc.exe start RemDeskProto | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'sc start falhou' }
