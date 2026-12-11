@@ -487,7 +487,7 @@ Só depois de G2, G3 e G7 terem passado. **Este teste desliga o desktop: a sess�
 
 ### G9 — Fechar o portão
 
-- [ ] **G9.1: Tabela de resultados** dos onze riscos no `AGENTS.md` (passou, falhou, não testado e por quê; R11 fica para a Tarefa 13).
+- [x] **G9.1: Tabela de resultados** dos onze riscos no `AGENTS.md` (passou, falhou, não testado e por quê; R11 fica para a Tarefa 13). Feita em 2026-12-11, no item "Portão 0, item G9.1" do `AGENTS.md`: R1 a R7, R9 e R10 passaram (com as ressalvas da tabela); R8 falhou sem ação e foi resolvido pela decisão do dono de acordar a tela.
 - [ ] **G9.2: Conferir que nada ficou no sistema:** nenhum serviço `RemDeskProto`, nenhuma regra "RemDesk prototipo", nenhuma pasta `RemDeskProto` em `Program Files`, `ProgramData` ou `%LOCALAPPDATA%`, nenhuma captura do `pktmon` rodando, o notebook sem a rota e sem o endereço a mais.
 - [ ] **G9.3: Replanejar.** Reler as Tarefas 8 a 22 com os resultados na mão e corrigir este plano: qual compressor, qual formato de refinamento, quais atalhos viram botão, em quais programas e telas vale o modo "pela posição", os tempos de espera na inicialização. Cada decisão devolvida ao dono é tomada por ele antes de a tarefa correspondente começar.
 - [ ] **G9.4: O dono confirma o começo da etapa 1.**

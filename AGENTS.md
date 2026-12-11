@@ -123,6 +123,22 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
       - Anotar também, como relato do dono, o aceite 1 da fase 1 (se ligou e em quantos segundos).
     - **Depois de ler (G8.7):** conferir sem elevar que o serviço está parado (`sc query RemDeskProto`) e que não há processo `proto-sistema`. Então, com o "sim" do dono, rodar elevado `powershell -ExecutionPolicy Bypass -File D:\IA\RemDesk\prototipos\fase2\scripts\remover-proto-sistema.ps1` e conferir que o serviço sumiu (código 1060) e que as duas pastas não existem.
     - **Se o desktop não ligar pelo S22:** o dono liga pelo botão do gabinete. O teste da fase 2 continua valendo, e o achado da fase 1 (talvez o Android 16 barrando o pacote) fica anotado à parte.
+  - **Portão 0, item G9.1: tabela final dos riscos (2026-12-11).** Os detalhes estão nos itens G1 a G8, acima, e no plano.
+
+    | Risco | Resultado | Ressalva |
+    |---|---|---|
+    | R1: capturar a tela bloqueada e a UAC com a conta do sistema | Passou (G7) | — |
+    | R2: mouse e teclado nessas telas | Passou (G7) | O texto com acento num campo de senha não foi provado: o PIN do dono só aceita números |
+    | R3: tela de login logo depois de ligar, e compressor antes do login | Passou (G8, segunda rodada) | Com os monitores como estavam no teste; não foi preciso acordar a tela |
+    | R4: Tailscale, HTTPS e identidade antes do login | Passou (G8, segunda rodada) | Tailscale pronto 63 s depois de o Windows ligar |
+    | R5: atraso do compressor | Passou (G1) | Mediana de 3,4 a 6,6 ms |
+    | R6: o navegador descomprime e o texto fica nítido | Passou (G1 e G5) no monitor principal | Monitor 2 não julgado pelo dono (opcional). A imagem exata depende de a tela inteira parar; o dono tirou o medidor da barra de tarefas |
+    | R7: certificado, escuta e identidade; a rede de casa não alcança | Passou (G3 e G4) | Depende de `WeakHostReceive` continuar desligado na placa com fio |
+    | R8: monitores dormindo | Falhou sem ação; resolvido por decisão do dono | O programa acorda a tela (mouse de 1 ponto e pedido de tela ligada). Desligados no botão: não testado |
+    | R9: atalhos em tela cheia no navegador | Passou no Chrome (G5) | Ctrl+Alt+Del vira botão. O Edge não foi testado |
+    | R10: texto com acento nos programas | Passou (G6) | Não testados: programa aberto como administrador, Edge e outros editores |
+    | R11: atraso e velocidade de fora de casa | Fica para a Tarefa 13 | É medido com a etapa 1 pronta, como o design manda |
+
   - **Os programas do G6 e do G7, como foram escritos em 2026-12-11 de madrugada** (o bloco abaixo é anterior aos testes):
     - **`proto-teclas` (G6, R10):** digita `ação, é, ã, ç, à — teste 123` como texto na janela em foco depois de uma contagem de 5 s; `--com-shift` digita `Teste` como texto com o Shift apertado pela posição. Mostra a janela em foco e quantos eventos o Windows aceitou. Tem um `--ensaio` em janela própria, que só digita com ela em foco; rodado pelo agente sem ninguém ao lado, abortou sem digitar (o foco estava em outro programa), como devia. Um programa comum não digita em janela aberta "como administrador": no teste, abrir o terminal do jeito normal.
     - **`proto-sistema` (G7, R1 e R2):** serviço que lança um ajudante com a conta do sistema na sessão da tela; o ajudante segue o roteiro do G7.3 (tela bloqueada: mover o ponteiro, Ctrl e, se preciso, clique no alto para o campo aparecer, `Teste-ação-123` como texto, 10 s para o dono segurar o "olho", apagar, `Teste-acao-123` como teclas, "olho", apagar, e então para de capturar e digitar até a área de trabalho voltar; UAC: mover o ponteiro, 15 s para o dono pôr o ponteiro em "Não", clique). Encerra em 6 minutos (o serviço, em 7). Imagens e registros em `C:\ProgramData\RemDeskProto\`. Scripts `prototipos/fase2/scripts/instalar-proto-sistema.ps1` e `remover-proto-sistema.ps1`, ainda não rodados. Ensaio só de captura, como programa comum: funcionou (imagens vistas e apagadas). Biblioteca nova: `windows-service` 0.8.1 (com `widestring`), licenças MIT ou Apache-2.0.
