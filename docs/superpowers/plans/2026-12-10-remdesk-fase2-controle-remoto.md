@@ -1528,12 +1528,20 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
 
 > **(G9.3)** R1 a R4 passaram: a etapa 2 continua de pé. Ver os ajustes 8 e 9 do G9.3.
 
-**Files:** Create `crates/remdesk-host/src/service.rs`, `src/helper.rs`, `src/ipc.rs`.
+**Files:** Create `crates/remdesk-host-core/src/ipc.rs` (enquadramento, lógica pura), `crates/remdesk-host/src/ipc.rs` (o lado do serviço), `src/helper.rs` (o ajudante), `src/service.rs` (canal do Windows, vigia, entrada do serviço). Modify `src/main.rs` (comandos `service`, `helper` e `run --split`; registro em arquivo) e `src/server.rs` (relógio comum aos processos).
 
-- [ ] O **serviço** (conta do sistema) fica com a rede, a senha, o limite e a sessão: é o `router` da Tarefa 8 com `RunMode::Service` (o modo de desenvolvimento é ignorado; já testado na Tarefa 7). O **ajudante** é o mesmo executável (`remdesk helper`), lançado pelo serviço dentro da sessão que está na tela, e fica com a captura, o compressor e a injeção (Tarefas 9 e 10).
-- [ ] Os dois conversam por um canal local que só a conta do sistema abre (as mensagens são as de `proto.rs`, mais os quadros). **Teste automático** do enquadramento das mensagens nesse canal, na lógica pura.
-- [ ] Mudança de sessão (login, saída da conta) e ajudante que morre: o serviço lança outro; a conexão com a página **não cai** (aceite 16). Só a sessão física é atendida.
-- [ ] Conferir a árvore de licenças depois do `cargo add windows-service`.
+**Detalhado e adiantado em 2026-12-11**, a pedido do dono ("pode adiantar"), antes do aceite da etapa 1 (Tarefa 13) e sem instalar nada.
+
+- [x] O **serviço** (conta do sistema) fica com a rede, a senha, o limite e a sessão: é o mesmo `router` da Tarefa 8, com `RunMode::Service` (o modo de desenvolvimento é ignorado). O **ajudante** é o mesmo executável (`remdesk helper --pipe <nome> --server-pid <n> [--log <arquivo>]`) e fica com a captura, o compressor e a injeção (Tarefas 9 e 10). A divisão fica atrás do `Desk` da Tarefa 11: o serviço usa o `RemoteDesk`, que repassa tudo ao ajudante; `server.rs` e `index.html` não mudaram.
+- [x] Os dois conversam por um named pipe com nome sorteado, que **só a conta do sistema abre** (`D:P(A;;GA;;;SY)`), primeira instância exclusiva e sem clientes de rede. O serviço só aceita o processo que o vigia acabou de ligar (número do processo conferido), e o ajudante só segue se do outro lado estiver o processo que o ligou. A permissão vem do modo, nunca de uma opção: só a entrada do serviço cria o canal da conta do sistema; o `run --split` (teste sem serviço) cria o canal só da conta de quem rodou. **Teste automático** do enquadramento na lógica pura (quadro cortado, grande demais, tipo desconhecido, conteúdo errado: erro, nunca pânico nem memória reservada à toa).
+- [x] O que não atravessa processo foi refeito: a imagem exata vira PNG no ajudante (fora da thread de vídeo, descartada se a tela mudou); a confirmação de lote é carimbada pelo ajudante ao chegar; os monitores vão antes do primeiro lote; **o relógio passou a ser o do Windows (`QueryPerformanceCounter`), comum aos dois processos**, para o atraso da página continuar certo.
+- [x] Ajudante que morre: o vigia liga outro e a conexão com a página **não cai** (aceite 16). Cada ajudante tem um número que só cresce; um lote do anterior que ainda estava na página não abre o portão do novo; o lote pela metade é jogado fora; o novo recebe "começar", o monitor escolhido e o pedido de tela acordada, e solta as teclas que o anterior deixou apertadas. Canal fechado: o ajudante solta o que apertou, para o vídeo, devolve a tela acordada e sai. Uma conexão antiga que para não para a nova.
+- [x] Conferir a árvore de licenças depois do `cargo add windows-service`: `windows-service` 0.8.1 e `widestring` 1.2.1, MIT ou Apache-2.0; nada GPL.
+- [ ] **Não provado (precisa do serviço instalado, Tarefa 17):** a entrada do serviço (`remdesk service`), o lançamento do ajudante na sessão da tela com a conta do sistema (`CreateProcessAsUser`, o caminho do G7 e do G8) e a troca de sessão (login, saída da conta). O código existe e compila; o vigia tem teste com lançador falso.
+
+**Testes:** 7 no núcleo (`ipc`) e 12 no programa (8 em `ipc.rs`, 4 em `service.rs`), entre eles `ajudante_novo_entra_sem_derrubar_a_conexao_e_solta_as_teclas`, `confirmacao_do_lote_antigo_nao_abre_o_portao_do_ajudante_novo` (falhou antes da correção: o número do ajudante repetia), `canal_recusa_quem_o_vigia_nao_ligou_e_aceita_o_esperado` e `vigia_liga_outro_ajudante_quando_morre_ou_a_sessao_muda`.
+
+**Conferido à mão em 2026-12-11** com `remdesk run --split` no modo de desenvolvimento (senha de teste aleatória, apagada depois), no navegador embutido: imagem pelo canal, 2 monitores, atraso de 8 ms e 41 quadros por segundo; matando o ajudante, o vigia ligou outro em cerca de 1 s, a página ficou na mesma conexão e a imagem voltou; matando o programa principal, o ajudante saiu sozinho.
 
 ### Task 15: Troca de ambiente (login, UAC, bloqueio)
 

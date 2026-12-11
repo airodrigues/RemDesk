@@ -197,10 +197,22 @@ fn unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Relógio do programa em microssegundos (o mesmo dos quadros de vídeo).
+/// Relógio em microssegundos desde que o Windows ligou (o mesmo dos quadros de vídeo). É o
+/// mesmo em todos os processos: o ajudante marca o quadro, o serviço responde ao ping da
+/// página, e o atraso que a página calcula continua certo.
 pub fn now_us() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    static FREQ: OnceLock<i64> = OnceLock::new();
+    let f = *FREQ.get_or_init(|| {
+        let mut f = 0i64;
+        // SAFETY: só escreve no inteiro.
+        let _ = unsafe { QueryPerformanceFrequency(&mut f) };
+        f.max(1)
+    });
+    let mut c = 0i64;
+    // SAFETY: só escreve no inteiro.
+    let _ = unsafe { QueryPerformanceCounter(&mut c) };
+    (c as u128 * 1_000_000 / f as u128) as u64
 }
 
 fn error(status: StatusCode, msg: &str) -> Response {

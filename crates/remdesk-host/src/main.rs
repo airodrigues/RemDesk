@@ -8,20 +8,26 @@ mod console;
 mod diag;
 mod encode;
 mod h264;
+mod helper;
 mod inject;
+mod ipc;
 mod pipeline;
 mod pointer;
 mod power;
 mod refine;
 mod server;
+mod service;
 mod tailscale;
 mod tls;
 mod winnet;
 
+use std::future::Future;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::serve::ListenerExt;
 use remdesk_host_core::config::{HostConfig, RunMode};
@@ -33,16 +39,39 @@ use server::{AppState, Site, PASSWORD_FILE};
 use tailscale::{CliTailnet, Tailnet};
 
 const USAGE: &str = "Uso:
-  remdesk run --config <arquivo.json> [--data-dir <pasta>]
+  remdesk run --config <arquivo.json> [--data-dir <pasta>] [--split]
   remdesk set-password [--data-dir <pasta>]
+  remdesk service          (só o Windows chama: o serviço instalado)
+  remdesk helper --pipe <nome> --server-pid <n> [--log <arquivo>]   (só o serviço chama)
   remdesk diag-video [--monitor <n>] [--seconds <s>]
   remdesk diag-input --cantos | --texto | --altgr | --soltar | --roda | --acordar";
+
+static LOG_FILE: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
+
+/// A partir daqui, o registro vai também para `path` (o serviço não tem console).
+pub fn set_log_file(path: &Path) -> Result<(), String> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("não consegui abrir {}: {e}", path.display()))?;
+    let _ = LOG_FILE.set(Mutex::new(f));
+    Ok(())
+}
 
 /// Uma linha no registro do programa, com a hora local.
 pub fn log(msg: &str) {
     // SAFETY: GetLocalTime só preenche e devolve uma estrutura.
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    eprintln!("[{:02}:{:02}:{:02}] {msg}", t.wHour, t.wMinute, t.wSecond);
+    let line = format!(
+        "[{:04}-{:02}-{:02} {:02}:{:02}:{:02}] {msg}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    );
+    eprintln!("[{}", &line[12..]);
+    if let Some(f) = LOG_FILE.get() {
+        let mut f = f.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = writeln!(f, "{line}");
+    }
 }
 
 struct Args {
@@ -52,14 +81,24 @@ struct Args {
     mode: Option<String>,
     monitor: Option<u32>,
     seconds: u64,
+    split: bool,
+    pipe: Option<String>,
+    server_pid: Option<u32>,
+    log: Option<PathBuf>,
 }
 
 fn parse_args(v: &[String]) -> Result<Args, String> {
     let cmd = v.first().ok_or(USAGE)?.clone();
     let (mut config, mut data_dir, mut monitor, mut seconds) = (None, None, None, 20);
     let mut mode = None;
+    let (mut split, mut pipe, mut server_pid, mut log_file) = (false, None, None, None);
     let mut i = 1;
     while i < v.len() {
+        if v[i] == "--split" {
+            split = true;
+            i += 1;
+            continue;
+        }
         if cmd == "diag-input" {
             let m = v[i]
                 .strip_prefix("--")
@@ -86,16 +125,26 @@ fn parse_args(v: &[String]) -> Result<Args, String> {
                     .parse()
                     .map_err(|_| format!("tempo inválido: {value}"))?
             }
+            "--pipe" => pipe = Some(value.clone()),
+            "--server-pid" => {
+                server_pid = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("processo inválido: {value}"))?,
+                )
+            }
+            "--log" => log_file = Some(PathBuf::from(value)),
             other => return Err(format!("opção desconhecida: {other}\n{USAGE}")),
         }
         i += 2;
     }
     let data_dir = match data_dir {
         Some(d) => d,
-        None => PathBuf::from(
+        None if cmd == "run" || cmd == "set-password" => PathBuf::from(
             std::env::var("LOCALAPPDATA").map_err(|_| "a variável LOCALAPPDATA não existe")?,
         )
         .join("RemDesk"),
+        None => PathBuf::new(),
     };
     Ok(Args {
         cmd,
@@ -104,6 +153,10 @@ fn parse_args(v: &[String]) -> Result<Args, String> {
         mode,
         monitor,
         seconds,
+        split,
+        pipe,
+        server_pid,
+        log: log_file,
     })
 }
 
@@ -121,6 +174,8 @@ fn main() -> ExitCode {
     let v: Vec<String> = std::env::args().skip(1).collect();
     let result = parse_args(&v).and_then(|a| match a.cmd.as_str() {
         "run" => run(a),
+        "service" => service::run_dispatcher(),
+        "helper" => helper(a),
         "set-password" => set_password(&a.data_dir),
         "diag-video" => diag::run(a.monitor, a.seconds),
         "diag-input" => diag::input::run(a.mode.as_deref().unwrap_or("")),
@@ -183,7 +238,58 @@ fn run(a: Args) -> Result<(), String> {
         Err(e) => log(&format!("aviso: não consegui conferir o WeakHostReceive: {e}")),
     }
     let rt = tokio::runtime::Runtime::new().map_err(|e| format!("não consegui iniciar: {e}"))?;
-    rt.block_on(serve(cfg, dev, a.data_dir))
+    let kind = if a.split {
+        DeskKind::Split
+    } else {
+        DeskKind::Local
+    };
+    rt.block_on(serve(cfg, dev, a.data_dir, kind, Box::pin(ctrl_c())))
+}
+
+/// O serviço instalado: configuração e dados em `dir` (`C:\ProgramData\RemDesk`), nunca o
+/// modo de desenvolvimento, e o ajudante na sessão da tela.
+pub fn run_as_service(dir: PathBuf, shutdown: Shutdown) -> Result<(), String> {
+    let cfg = read_config(&dir.join("config.json"))?;
+    let dev = cfg.dev_loopback_effective(RunMode::Service);
+    if !dir.join(PASSWORD_FILE).exists() {
+        log("aviso: a senha do RemDesk ainda não foi definida");
+    }
+    let rt = tokio::runtime::Runtime::new().map_err(|e| format!("não consegui iniciar: {e}"))?;
+    rt.block_on(serve(cfg, dev, dir, DeskKind::Service, shutdown))
+}
+
+fn helper(a: Args) -> Result<(), String> {
+    if let Some(f) = &a.log {
+        set_log_file(f)?;
+    }
+    let pipe = a.pipe.ok_or_else(|| format!("falta --pipe\n{USAGE}"))?;
+    let server_pid = a
+        .server_pid
+        .ok_or_else(|| format!("falta --server-pid\n{USAGE}"))?;
+    let rt = tokio::runtime::Runtime::new().map_err(|e| format!("não consegui iniciar: {e}"))?;
+    rt.block_on(async {
+        let c = service::connect_to_service(&pipe, server_pid).await?;
+        log(&format!(
+            "ajudante ligado ao serviço (processo {})",
+            std::process::id()
+        ));
+        helper::serve_helper(c, Arc::new(pipeline::RealDesk), std::process::id()).await;
+        log("canal com o serviço fechado; ajudante encerrando");
+        Ok(())
+    })
+}
+
+pub type Shutdown = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Quem faz a captura, o vídeo e o mouse.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeskKind {
+    /// Este mesmo processo (programa comum).
+    Local,
+    /// Um ajudante desta conta, por um canal (`run --split`, para testar sem serviço).
+    Split,
+    /// Um ajudante na sessão da tela, ligado pelo serviço.
+    Service,
 }
 
 async fn ctrl_c() {
@@ -191,7 +297,39 @@ async fn ctrl_c() {
     log("encerrando");
 }
 
-async fn serve(cfg: HostConfig, dev: bool, dir: PathBuf) -> Result<(), String> {
+async fn serve(
+    cfg: HostConfig,
+    dev: bool,
+    dir: PathBuf,
+    kind: DeskKind,
+    shutdown: Shutdown,
+) -> Result<(), String> {
+    let (desk, stop): (Arc<dyn pipeline::Desk>, _) = match kind {
+        DeskKind::Local => (Arc::new(pipeline::RealDesk), None),
+        DeskKind::Split => {
+            let (hub, stop) = service::start_helpers(service::Mode::Split, None);
+            (Arc::new(ipc::RemoteDesk::new(hub)), Some(stop))
+        }
+        DeskKind::Service => {
+            let (hub, stop) =
+                service::start_helpers(service::Mode::Service, Some(&dir.join("ajudante.log")));
+            (Arc::new(ipc::RemoteDesk::new(hub)), Some(stop))
+        }
+    };
+    let r = serve_with(cfg, dev, dir, desk, shutdown).await;
+    if let Some(s) = stop {
+        s.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    r
+}
+
+async fn serve_with(
+    cfg: HostConfig,
+    dev: bool,
+    dir: PathBuf,
+    desk: Arc<dyn pipeline::Desk>,
+    shutdown: Shutdown,
+) -> Result<(), String> {
     let tailnet: Arc<dyn Tailnet> = Arc::new(CliTailnet);
     let site = Site::for_config(&cfg, dev);
     if dev {
@@ -199,15 +337,7 @@ async fn serve(cfg: HostConfig, dev: bool, dir: PathBuf) -> Result<(), String> {
             return Err("modo de desenvolvimento sem endereço".into());
         };
         let own = tailnet.own_addrs().await;
-        let state = AppState::new(
-            cfg,
-            tailnet,
-            dir,
-            own,
-            true,
-            site,
-            Arc::new(pipeline::RealDesk),
-        );
+        let state = AppState::new(cfg, tailnet, dir, own, true, site, desk);
         let tcp = TcpListener::bind(addr)
             .await
             .map_err(|e| format!("não consegui escutar em {addr}: {e}"))?;
@@ -219,7 +349,7 @@ async fn serve(cfg: HostConfig, dev: bool, dir: PathBuf) -> Result<(), String> {
         });
         let app = server::router(state).into_make_service_with_connect_info::<SocketAddr>();
         return axum::serve(tcp, app)
-            .with_graceful_shutdown(ctrl_c())
+            .with_graceful_shutdown(shutdown)
             .await
             .map_err(|e| e.to_string());
     }
@@ -271,15 +401,7 @@ async fn serve(cfg: HostConfig, dev: bool, dir: PathBuf) -> Result<(), String> {
     };
 
     let own = server::own_with_bound(tailnet.own_addrs().await, addr.ip());
-    let state = AppState::new(
-        cfg.clone(),
-        tailnet.clone(),
-        dir,
-        own,
-        false,
-        site,
-        Arc::new(pipeline::RealDesk),
-    );
+    let state = AppState::new(cfg.clone(), tailnet.clone(), dir, own, false, site, desk);
     let listener = tls::TlsListener::start(tcp, tls::acceptor(store.clone())?, state.clone())
         .map_err(|e| format!("não consegui escutar em {addr}: {e}"))?;
     {
@@ -305,7 +427,7 @@ async fn serve(cfg: HostConfig, dev: bool, dir: PathBuf) -> Result<(), String> {
     ));
     let app = server::router(state).into_make_service_with_connect_info::<tls::TlsPeer>();
     axum::serve(listener, app)
-        .with_graceful_shutdown(ctrl_c())
+        .with_graceful_shutdown(shutdown)
         .await
         .map_err(|e| e.to_string())
 }

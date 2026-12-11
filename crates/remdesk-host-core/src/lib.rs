@@ -5,6 +5,7 @@ pub mod accesslog;
 pub mod config;
 pub mod geometry;
 pub mod identity;
+pub mod ipc;
 pub mod keys;
 pub mod limiter;
 pub mod listen;

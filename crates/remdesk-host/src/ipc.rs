@@ -1,0 +1,785 @@
+//! O lado do serviço no canal com o ajudante: um `Desk` que repassa tudo ao ajudante.
+//!
+//! A conexão com a página (servidor) continua igual: ela fala com um `Desk`. Este `Desk` manda
+//! os pedidos ao ajudante que estiver ligado e devolve os lotes que ele manda. Se o ajudante
+//! morre ou a sessão do Windows muda, o serviço liga outro e o canal novo entra no lugar do
+//! antigo, sem fechar a conexão com a página.
+
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use remdesk_host_core::ipc::{decode_view, FrameReader, FromHelper, ToHelper};
+use remdesk_host_core::pressed::Button;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{mpsc, watch};
+
+use crate::inject::Ev;
+use crate::pipeline::{Batch, Ctl, Desk, Injector, Out, Session, Stats, View};
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---------- eventos no canal ----------
+
+fn button_byte(b: Button) -> u8 {
+    match b {
+        Button::Left => 0,
+        Button::Right => 1,
+        Button::Middle => 2,
+    }
+}
+
+/// Os eventos de mouse e teclado em bytes, para `ToHelper::Inject`.
+pub fn encode_evs(evs: &[Ev]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(evs.len() * 9);
+    for e in evs {
+        match *e {
+            Ev::Key { code, extended, up } => {
+                v.push(1);
+                v.extend(code.to_le_bytes());
+                v.extend([extended as u8, up as u8]);
+            }
+            Ev::Unit { u, up } => {
+                v.push(2);
+                v.extend(u.to_le_bytes());
+                v.push(up as u8);
+            }
+            Ev::MouseAbs { x, y } => {
+                v.push(3);
+                v.extend(x.to_le_bytes());
+                v.extend(y.to_le_bytes());
+            }
+            Ev::MouseRel { dx, dy } => {
+                v.push(4);
+                v.extend(dx.to_le_bytes());
+                v.extend(dy.to_le_bytes());
+            }
+            Ev::Button { b, up } => v.extend([5, button_byte(b), up as u8]),
+            Ev::Wheel { delta } => {
+                v.push(6);
+                v.extend(delta.to_le_bytes());
+            }
+            Ev::HWheel { delta } => {
+                v.push(7);
+                v.extend(delta.to_le_bytes());
+            }
+        }
+    }
+    v
+}
+
+pub fn decode_evs(mut p: &[u8]) -> Option<Vec<Ev>> {
+    fn take<'a>(p: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        if p.len() < n {
+            return None;
+        }
+        let (a, b) = p.split_at(n);
+        *p = b;
+        Some(a)
+    }
+    fn flag(b: u8) -> Option<bool> {
+        match b {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+    let i32_of = |b: &[u8]| i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    let mut out = Vec::new();
+    while let Some(&tag) = p.first() {
+        p = &p[1..];
+        out.push(match tag {
+            1 => {
+                let b = take(&mut p, 4)?;
+                Ev::Key {
+                    code: u16::from_le_bytes([b[0], b[1]]),
+                    extended: flag(b[2])?,
+                    up: flag(b[3])?,
+                }
+            }
+            2 => {
+                let b = take(&mut p, 3)?;
+                Ev::Unit {
+                    u: u16::from_le_bytes([b[0], b[1]]),
+                    up: flag(b[2])?,
+                }
+            }
+            3 | 4 => {
+                let b = take(&mut p, 8)?;
+                let (x, y) = (i32_of(&b[0..4]), i32_of(&b[4..8]));
+                if tag == 3 {
+                    Ev::MouseAbs { x, y }
+                } else {
+                    Ev::MouseRel { dx: x, dy: y }
+                }
+            }
+            5 => {
+                let b = take(&mut p, 2)?;
+                let button = match b[0] {
+                    0 => Button::Left,
+                    1 => Button::Right,
+                    2 => Button::Middle,
+                    _ => return None,
+                };
+                Ev::Button {
+                    b: button,
+                    up: flag(b[1])?,
+                }
+            }
+            6 => Ev::Wheel {
+                delta: i32_of(take(&mut p, 4)?),
+            },
+            7 => Ev::HWheel {
+                delta: i32_of(take(&mut p, 4)?),
+            },
+            _ => return None,
+        });
+    }
+    Some(out)
+}
+
+/// O que um lado do canal deixou apertado no Windows, para soltar se o outro lado sumir.
+#[derive(Default)]
+pub struct Downs {
+    keys: HashSet<(u16, bool)>,
+    units: HashSet<u16>,
+    buttons: HashSet<u8>,
+}
+
+impl Downs {
+    pub fn note(&mut self, evs: &[Ev]) {
+        for e in evs {
+            match *e {
+                Ev::Key { code, extended, up } => {
+                    if up {
+                        self.keys.remove(&(code, extended));
+                    } else {
+                        self.keys.insert((code, extended));
+                    }
+                }
+                Ev::Unit { u, up } => {
+                    if up {
+                        self.units.remove(&u);
+                    } else {
+                        self.units.insert(u);
+                    }
+                }
+                Ev::Button { b, up } => {
+                    if up {
+                        self.buttons.remove(&button_byte(b));
+                    } else {
+                        self.buttons.insert(button_byte(b));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Os eventos que soltam tudo; depois disso nada fica anotado.
+    pub fn release(&mut self) -> Vec<Ev> {
+        let mut out: Vec<Ev> = self
+            .keys
+            .drain()
+            .map(|(code, extended)| Ev::Key {
+                code,
+                extended,
+                up: true,
+            })
+            .collect();
+        out.extend(self.units.drain().map(|u| Ev::Unit { u, up: true }));
+        out.extend(self.buttons.drain().map(|b| Ev::Button {
+            b: match b {
+                0 => Button::Left,
+                1 => Button::Right,
+                _ => Button::Middle,
+            },
+            up: true,
+        }));
+        out
+    }
+}
+
+// ---------- o lado do serviço ----------
+
+/// Escreve os quadros no canal até ele fechar.
+pub async fn write_frames<W: AsyncWrite + Unpin>(
+    mut w: W,
+    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
+) {
+    while let Some(f) = rx.recv().await {
+        if w.write_all(&f).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Lê quadros do canal e entrega cada um a `each`; termina no fim do canal ou num quadro errado.
+pub async fn read_frames<R: AsyncRead + Unpin>(
+    mut r: R,
+    mut each: impl FnMut(u8, Vec<u8>) -> bool,
+) {
+    let mut fr = FrameReader::default();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match r.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        fr.push(&buf[..n]);
+        loop {
+            match fr.next() {
+                Ok(Some((k, p))) => {
+                    if !each(k, p) {
+                        return;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    crate::log(&format!("canal com o ajudante: quadro inválido ({e:?})"));
+                    return;
+                }
+            }
+        }
+    }
+}
+
+struct HubState {
+    /// Número do canal ligado agora (0 = nenhum).
+    link: u64,
+    /// Só cresce: um ajudante novo nunca tem o número de um anterior.
+    links_made: u64,
+    to_helper: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    /// A conexão com a página que manda no ajudante agora, e para onde vão os lotes dele.
+    session: Option<(u64, mpsc::UnboundedSender<(u64, FromHelper)>)>,
+    next_session: u64,
+    downs: Downs,
+    awake: u32,
+}
+
+/// O ajudante ligado agora, visto pelo serviço.
+pub struct Hub {
+    state: Mutex<HubState>,
+    links: watch::Sender<u64>,
+}
+
+impl Hub {
+    pub fn new() -> Arc<Hub> {
+        Arc::new(Hub {
+            state: Mutex::new(HubState {
+                link: 0,
+                links_made: 0,
+                to_helper: None,
+                session: None,
+                next_session: 0,
+                downs: Downs::default(),
+                awake: 0,
+            }),
+            links: watch::channel(0).0,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn connected(&self) -> bool {
+        lock(&self.state).link != 0
+    }
+
+    /// Um ajudante novo se ligou por `io`: ele passa a ser o ajudante, no lugar do anterior.
+    pub fn attach<IO: AsyncRead + AsyncWrite + Send + 'static>(self: &Arc<Self>, io: IO) -> u64 {
+        let (r, w) = tokio::io::split(io);
+        let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        tokio::spawn(write_frames(w, rx));
+        let gen = {
+            let mut st = lock(&self.state);
+            st.links_made += 1;
+            let gen = st.links_made;
+            // o ajudante anterior pode ter morrido com teclas apertadas: o novo solta
+            let ups = st.downs.release();
+            if !ups.is_empty() {
+                let _ = tx.send(ToHelper::Inject(encode_evs(&ups)).encode());
+            }
+            if st.awake > 0 {
+                let _ = tx.send(ToHelper::Awake(true).encode());
+            }
+            st.link = gen;
+            st.to_helper = Some(tx);
+            gen
+        };
+        self.links.send_replace(gen);
+        let hub = self.clone();
+        tokio::spawn(async move {
+            read_frames(r, |k, p| match FromHelper::decode(k, &p) {
+                Ok(m) => {
+                    let st = lock(&hub.state);
+                    if st.link != gen {
+                        return false;
+                    }
+                    if let Some((_, s)) = &st.session {
+                        let _ = s.send((gen, m));
+                    }
+                    true
+                }
+                Err(e) => {
+                    crate::log(&format!("canal com o ajudante: mensagem inválida ({e:?})"));
+                    false
+                }
+            })
+            .await;
+            hub.detach(gen);
+        });
+        gen
+    }
+
+    fn detach(&self, gen: u64) {
+        let mut st = lock(&self.state);
+        if st.link == gen {
+            st.link = 0;
+            st.to_helper = None;
+            drop(st);
+            self.links.send_replace(0);
+            crate::log("o ajudante se desligou");
+        }
+    }
+
+    fn send(&self, m: &ToHelper) {
+        if let Some(tx) = &lock(&self.state).to_helper {
+            let _ = tx.send(m.encode());
+        }
+    }
+
+    /// Manda só se `session` ainda for a conexão que manda no ajudante.
+    fn send_for(&self, session: u64, m: &ToHelper) -> bool {
+        let st = lock(&self.state);
+        if st.session.as_ref().map(|s| s.0) != Some(session) {
+            return false;
+        }
+        if let Some(tx) = &st.to_helper {
+            let _ = tx.send(m.encode());
+        }
+        true
+    }
+
+    fn inject(&self, evs: &[Ev]) {
+        let mut st = lock(&self.state);
+        st.downs.note(evs);
+        if let Some(tx) = &st.to_helper {
+            let _ = tx.send(ToHelper::Inject(encode_evs(evs)).encode());
+        }
+    }
+
+    fn set_awake(&self, on: bool) {
+        let mut st = lock(&self.state);
+        if on {
+            st.awake += 1;
+        } else {
+            st.awake = st.awake.saturating_sub(1);
+        }
+        let want = st.awake > 0;
+        if on == want {
+            if let Some(tx) = &st.to_helper {
+                let _ = tx.send(ToHelper::Awake(on).encode());
+            }
+        }
+    }
+}
+
+/// O `Desk` do serviço: tudo vai para o ajudante.
+pub struct RemoteDesk {
+    hub: Arc<Hub>,
+}
+
+impl RemoteDesk {
+    pub fn new(hub: Arc<Hub>) -> RemoteDesk {
+        RemoteDesk { hub }
+    }
+}
+
+struct RemoteInjector(Arc<Hub>);
+
+impl Injector for RemoteInjector {
+    fn send(&mut self, evs: &[Ev]) {
+        self.0.inject(evs);
+    }
+    fn lock(&mut self) {
+        self.0.send(&ToHelper::Lock);
+    }
+}
+
+struct AwakeGuard(Arc<Hub>);
+
+impl Drop for AwakeGuard {
+    fn drop(&mut self) {
+        self.0.set_awake(false);
+    }
+}
+
+impl Desk for RemoteDesk {
+    fn start(&self) -> Session {
+        let (ctl, ctl_rx) = std::sync::mpsc::channel::<Ctl>();
+        let (batches_tx, batches) = mpsc::channel(1);
+        let view = Arc::new(Mutex::new(View::default()));
+        let stats = Arc::new(Stats::default());
+        let (from_tx, from_rx) = mpsc::unbounded_channel();
+        let id = {
+            let mut st = lock(&self.hub.state);
+            st.next_session += 1;
+            let id = st.next_session;
+            // a conexão nova passa a mandar no ajudante; a antiga deixa de receber lotes
+            st.session = Some((id, from_tx));
+            id
+        };
+        // os pedidos da conexão chegam por um canal comum (síncrono): uma thread repassa
+        let (ctl_async, ctl_async_rx) = mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            while let Ok(c) = ctl_rx.recv() {
+                let stop = matches!(c, Ctl::Stop);
+                if ctl_async.send(c).is_err() || stop {
+                    return;
+                }
+            }
+        });
+        tokio::spawn(pump(
+            self.hub.clone(),
+            id,
+            ctl_async_rx,
+            from_rx,
+            batches_tx,
+            view.clone(),
+        ));
+        Session {
+            ctl,
+            batches,
+            view,
+            stats,
+        }
+    }
+
+    fn injector(&self) -> Box<dyn Injector> {
+        Box::new(RemoteInjector(self.hub.clone()))
+    }
+
+    fn awake(&self) -> Option<Box<dyn Send>> {
+        self.hub.set_awake(true);
+        Some(Box::new(AwakeGuard(self.hub.clone())))
+    }
+}
+
+/// Liga uma conexão com a página ao ajudante ligado agora (e aos que vierem depois).
+async fn pump(
+    hub: Arc<Hub>,
+    id: u64,
+    mut ctl: mpsc::UnboundedReceiver<Ctl>,
+    mut from: mpsc::UnboundedReceiver<(u64, FromHelper)>,
+    batches: mpsc::Sender<Batch>,
+    view: Arc<Mutex<View>>,
+) {
+    let mut links = hub.links.subscribe();
+    let mut link = 0u64;
+    let mut monitor = 0u32;
+    let mut items: Vec<Out> = Vec::new();
+    // de qual ajudante é cada lote que foi para a página e ainda não foi confirmado
+    let mut in_page: VecDeque<u64> = VecDeque::new();
+    loop {
+        let now = *links.borrow_and_update();
+        if now != link {
+            link = now;
+            items.clear();
+            if link != 0 && !hub.send_for(id, &ToHelper::Start { monitor }) {
+                return;
+            }
+        }
+        tokio::select! {
+            c = ctl.recv() => match c {
+                None | Some(Ctl::Stop) => {
+                    hub.send_for(id, &ToHelper::Stop);
+                    return;
+                }
+                Some(Ctl::Select(m)) => {
+                    monitor = m;
+                    hub.send_for(id, &ToHelper::Select(m));
+                }
+                Some(Ctl::Keyframe) => {
+                    hub.send_for(id, &ToHelper::Keyframe);
+                }
+                Some(Ctl::Drained { .. }) => {
+                    // a confirmação de um lote do ajudante anterior não abre o portão do novo
+                    if in_page.pop_front() == Some(link) && link != 0 {
+                        hub.send_for(id, &ToHelper::Drained);
+                    }
+                }
+            },
+            r = links.changed() => {
+                if r.is_err() {
+                    return;
+                }
+            }
+            m = from.recv() => {
+                let Some((gen, m)) = m else { return };
+                if gen != link {
+                    continue;
+                }
+                match m {
+                    FromHelper::Ready { .. } => {}
+                    FromHelper::Text(t) => items.push(Out::Text(t)),
+                    FromHelper::Binary(b) => items.push(Out::Binary(b)),
+                    FromHelper::View(p) => {
+                        if let Ok((layout, m)) = decode_view(&p) {
+                            monitor = m;
+                            *lock(&view) = View { layout, monitor: m };
+                        }
+                    }
+                    FromHelper::BatchEnd => {
+                        let b = Batch { items: std::mem::take(&mut items) };
+                        in_page.push_back(gen);
+                        if batches.send(b).await.is_err() {
+                            hub.send_for(id, &ToHelper::Stop);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::helper::serve_helper;
+    use crate::inject::Ev;
+    use crate::pipeline::fake::FakeDesk;
+    use crate::pipeline::{Batch, Ctl, Desk, Out};
+    use remdesk_host_core::pressed::Button;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use tokio::task::JoinHandle;
+
+    fn kinds(b: &Batch) -> Vec<String> {
+        b.items
+            .iter()
+            .map(|i| match i {
+                Out::Text(t) => serde_json::from_str::<serde_json::Value>(t).unwrap()["t"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                Out::Binary(_) => "bin".into(),
+                Out::Refine { .. } => "refine".into(),
+            })
+            .collect()
+    }
+
+    fn helper(hub: &Arc<Hub>, fake: Arc<FakeDesk>) -> JoinHandle<()> {
+        let (a, b) = tokio::io::duplex(1 << 20);
+        hub.attach(a);
+        tokio::spawn(async move {
+            serve_helper(b, fake, 7).await;
+        })
+    }
+
+    async fn next_batch(s: &mut crate::pipeline::Session) -> Batch {
+        tokio::time::timeout(Duration::from_secs(3), s.batches.recv())
+            .await
+            .expect("um lote chegou")
+            .expect("o canal de lotes continua aberto")
+    }
+
+    async fn until<F: Fn() -> bool>(f: F) {
+        for _ in 0..300 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("não aconteceu em 3 s");
+    }
+
+    const CTRL: Ev = Ev::Key {
+        code: 0x1d,
+        extended: false,
+        up: false,
+    };
+
+    #[test]
+    fn eventos_vao_e_voltam() {
+        let evs = vec![
+            CTRL,
+            Ev::Key {
+                code: 0x4b,
+                extended: true,
+                up: true,
+            },
+            Ev::Unit { u: 0xe7, up: false },
+            Ev::MouseAbs { x: 0, y: 65535 },
+            Ev::MouseRel { dx: -1, dy: 1 },
+            Ev::Button {
+                b: Button::Right,
+                up: false,
+            },
+            Ev::Wheel { delta: -120 },
+            Ev::HWheel { delta: 240 },
+        ];
+        assert_eq!(decode_evs(&encode_evs(&evs)), Some(evs));
+        assert_eq!(decode_evs(&[9]), None);
+        assert_eq!(decode_evs(&[1, 0x1d]), None);
+    }
+
+    #[test]
+    fn o_que_ficou_apertado_e_solto_uma_vez() {
+        let mut d = Downs::default();
+        d.note(&[
+            CTRL,
+            Ev::Button {
+                b: Button::Left,
+                up: false,
+            },
+        ]);
+        d.note(&[
+            Ev::Unit { u: 0x61, up: false },
+            Ev::Unit { u: 0x61, up: true },
+        ]);
+        let ups = d.release();
+        assert!(ups.contains(&Ev::Key {
+            code: 0x1d,
+            extended: false,
+            up: true
+        }));
+        assert!(ups.contains(&Ev::Button {
+            b: Button::Left,
+            up: true
+        }));
+        assert_eq!(ups.len(), 2);
+        assert!(d.release().is_empty());
+    }
+
+    #[tokio::test]
+    async fn servico_e_ajudante_levam_video_monitores_e_teclas() {
+        let hub = Hub::new();
+        let fake = Arc::new(FakeDesk::new(50));
+        let _h = helper(&hub, fake.clone());
+        let desk = RemoteDesk::new(hub.clone());
+        let mut s = desk.start();
+        let b = next_batch(&mut s).await;
+        assert_eq!(kinds(&b)[0], "hello");
+        assert!(kinds(&b).contains(&"bin".to_string()));
+        // os monitores chegam antes do primeiro lote: o mouse já tem para onde ir
+        assert!(!s.view.lock().unwrap().layout.monitors.is_empty());
+        s.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
+        next_batch(&mut s).await;
+        let mut inj = desk.injector();
+        inj.send(&[CTRL]);
+        inj.lock();
+        until(|| fake.events.lock().unwrap().contains(&CTRL)).await;
+        until(|| fake.locks.load(std::sync::atomic::Ordering::SeqCst) == 1).await;
+    }
+
+    #[tokio::test]
+    async fn ajudante_novo_entra_sem_derrubar_a_conexao_e_solta_as_teclas() {
+        let hub = Hub::new();
+        let first = Arc::new(FakeDesk::new(50));
+        let h1 = helper(&hub, first.clone());
+        let desk = RemoteDesk::new(hub.clone());
+        let mut s = desk.start();
+        next_batch(&mut s).await;
+        let mut inj = desk.injector();
+        inj.send(&[CTRL]);
+        until(|| first.events.lock().unwrap().contains(&CTRL)).await;
+
+        // o ajudante morre (o processo caiu) e o serviço liga outro
+        h1.abort();
+        let _ = h1.await;
+        until(|| !hub.connected()).await;
+        let second = Arc::new(FakeDesk::new(50));
+        let _h2 = helper(&hub, second.clone());
+
+        // o lote que estava na página é confirmado; o ajudante novo manda o hello de novo
+        s.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
+        let b = next_batch(&mut s).await;
+        assert_eq!(kinds(&b)[0], "hello");
+        // a tecla que o antigo deixou apertada é solta pelo novo
+        let up = Ev::Key {
+            code: 0x1d,
+            extended: false,
+            up: true,
+        };
+        until(|| second.events.lock().unwrap().first() == Some(&up)).await;
+    }
+
+    #[tokio::test]
+    async fn confirmacao_do_lote_antigo_nao_abre_o_portao_do_ajudante_novo() {
+        let hub = Hub::new();
+        let h1 = helper(&hub, Arc::new(FakeDesk::new(50)));
+        let desk = RemoteDesk::new(hub.clone());
+        let mut s = desk.start();
+        next_batch(&mut s).await; // está "na página", sem confirmação ainda
+        h1.abort();
+        let _ = h1.await;
+        until(|| !hub.connected()).await;
+        let _h2 = helper(&hub, Arc::new(FakeDesk::new(50)));
+        // o primeiro lote do ajudante novo entra na fila (o portão dele começa aberto)
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // a página confirma o lote ANTIGO: isso não pode liberar o segundo lote do novo
+        s.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
+        let b = next_batch(&mut s).await;
+        assert_eq!(kinds(&b)[0], "hello");
+        let none = tokio::time::timeout(Duration::from_millis(400), s.batches.recv()).await;
+        assert!(none.is_err(), "dois lotes do ajudante novo sem confirmação");
+        // confirmado o primeiro lote do novo, o próximo vem
+        s.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
+        next_batch(&mut s).await;
+    }
+
+    #[tokio::test]
+    async fn sem_ajudante_a_conexao_comeca_e_espera() {
+        let hub = Hub::new();
+        let desk = RemoteDesk::new(hub.clone());
+        let mut s = desk.start();
+        let none = tokio::time::timeout(Duration::from_millis(200), s.batches.recv()).await;
+        assert!(
+            none.is_err(),
+            "sem ajudante não há lote, mas o canal fica aberto"
+        );
+        let _h = helper(&hub, Arc::new(FakeDesk::new(50)));
+        assert_eq!(kinds(&next_batch(&mut s).await)[0], "hello");
+    }
+
+    #[tokio::test]
+    async fn conexao_antiga_que_para_nao_para_a_nova() {
+        let hub = Hub::new();
+        let _h = helper(&hub, Arc::new(FakeDesk::new(50)));
+        let desk = RemoteDesk::new(hub.clone());
+        let old = desk.start();
+        let mut new = desk.start();
+        // o Stop atrasado da conexão antiga chega depois de a nova começar
+        old.ctl.send(Ctl::Stop).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let b = next_batch(&mut new).await;
+        new.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
+        assert_eq!(kinds(&b)[0], "hello");
+        next_batch(&mut new).await;
+    }
+
+    #[tokio::test]
+    async fn ajudante_solta_tudo_quando_o_canal_fecha() {
+        let fake = Arc::new(FakeDesk::new(50));
+        let (mut a, b) = tokio::io::duplex(1 << 20);
+        let f2 = fake.clone();
+        let h = tokio::spawn(async move { serve_helper(b, f2, 7).await });
+        use tokio::io::AsyncWriteExt;
+        a.write_all(&ToHelper::Inject(encode_evs(&[CTRL])).encode())
+            .await
+            .unwrap();
+        until(|| fake.events.lock().unwrap().contains(&CTRL)).await;
+        drop(a);
+        tokio::time::timeout(Duration::from_secs(3), h)
+            .await
+            .expect("o ajudante termina quando o canal fecha")
+            .unwrap();
+        let up = Ev::Key {
+            code: 0x1d,
+            extended: false,
+            up: true,
+        };
+        assert_eq!(fake.events.lock().unwrap().last(), Some(&up));
+    }
+}
