@@ -1524,9 +1524,15 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
 
 > **(G9.3)** O Step 2 só cria a regra de firewall se o dono não confirmar o ajuste 6 do G9.3, ou se um teste mostrar que ela faz falta. A senha do dono continua sendo definida por ele.
 
-- [ ] **Step 1:** `cargo test --workspace` e `cargo clippy --workspace -- -D warnings` (aceite 12).
-- [ ] **Step 2: [AUTORIZAÇÃO] Regra de firewall do produto:** porta 443, só na interface do Tailscale, só para o `remdesk.exe`. O dono define a senha dele com `remdesk set-password`, no terminal dele, sem o agente olhar. Lembrá-lo de não salvar essa senha no navegador (seção 10).
-- [ ] **Step 3: O agente confere** os aceites 3 (as duas primeiras frases), 4, 5, 7, 9 e 10 da seção 13, no modo de desenvolvimento e, o que precisa de outro aparelho, guiando o dono.
+- [x] **Step 1:** `cargo test --workspace` e `cargo clippy --workspace -- -D warnings` (aceite 12). **2026-12-11:** testes 90, 5, 13, 69 e 61, todos verdes. O clippy dos dois pacotes da fase 2 está limpo; o do projeto inteiro falha só no aviso antigo de `wol.rs:32` (fase 1), que ficou sem corrigir até o aceite de sete dias do S22.
+- [x] **Step 2 (regra de firewall): não feito, pelo ajuste 6 do G9.3** (o dono confirmou; as `Tailscale-In` bastaram em todos os testes). A senha do dono continua para ele definir (roteiro do Step 4).
+- [ ] ~~**Step 2: [AUTORIZAÇÃO] Regra de firewall do produto:**~~ porta 443, só na interface do Tailscale, só para o `remdesk.exe`. O dono define a senha dele com `remdesk set-password`, no terminal dele, sem o agente olhar. Lembrá-lo de não salvar essa senha no navegador (seção 10).
+- [x] **Step 3: O agente confere** os aceites 3 (as duas primeiras frases), 4, 5, 7, 9 e 10 da seção 13, no modo de desenvolvimento e, o que precisa de outro aparelho, guiando o dono. **2026-12-11:**
+  - **3:** com o programa no modo de verdade, `192.168.31.200:443` e `127.0.0.1:443` recusam a conexão (o `curl` sai com código 7); aberta deste desktop pelo nome, a conexão é recusada antes do HTTPS (`OwnMachine` no registro).
+  - **4:** pelo teste `quinta_errada_bloqueia_e_a_senha_certa_nao_passa_no_bloqueio`, que passa pelo roteador de verdade: a 5ª errada bloqueia 60 s, a senha certa do mesmo aparelho é recusada no bloqueio e outro aparelho entra.
+  - **5 e 10:** conferidos no navegador embutido na Tarefa 12.
+  - **7 e 9:** conferidos pelo dono no notebook na Tarefa 12 (clique no lugar nos dois monitores; o Ctrl não fica preso).
+  - **Feitos pelo dono na Tarefa 12, antes do roteiro:** 1 (notebook no Wi-Fi: 9 ms), 8 (acentos no Bloco de Notas e no Claude), 11 (S25 pelo 5G: 46 ms).
 - [ ] **Step 4: Entregar ao dono o roteiro** dos aceites 1, 2, 3 (aparelho com o Tailscale desligado), 6, 8 e 11, e do **R11** (notebook no 4G/5G; ler o painel; `tailscale ping desktop-air` diz se o caminho é direto). **Se o R11 falhar:** ajustar qualidade e resolução; se for retransmissão, investigar a rede.
 - [ ] **Step 5: Registrar no `AGENTS.md`** e commitar. O dono confirma o começo da etapa 2.
 
