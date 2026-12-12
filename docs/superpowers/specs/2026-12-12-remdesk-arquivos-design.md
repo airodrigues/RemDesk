@@ -169,3 +169,7 @@ Pelos testes automáticos: limpeza de nomes, nome repetido, limite de 100 MB, au
 **Sem limite de tamanho** (pedido do dono): os arquivos passam em pedaços direto para o disco nas duas direções, então o limite de 100 MB sai, junto com os avisos dele. Continua só o limite de 20 MB para uma imagem PNG ir também como imagem (acima disso, só como arquivo).
 
 **Primeira prova na próxima instalação:** o leitor aberto pelo serviço enxerga a área de transferência do dono.
+
+## 13. Decisão de 2026-12-12: arquivo com o desktop bloqueado (dono: "Pode passar")
+
+No aceite, logo depois do "Bloquear", o Windows mostra a "cortina" do relógio na área de trabalho comum, e um arquivo mandado nessa hora chegou em `Downloads\RemDesk` e ficou copiado. O dono decidiu que isso pode continuar: o arquivo é dele, é gravado com a conta dele e fica pronto para colar ao desbloquear. Continua valendo que, com o campo do PIN, a tela de login ou a janela de permissão à vista, nada passa (o RemDesk só sabe que está "bloqueado" por essas telas).
