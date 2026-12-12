@@ -126,6 +126,7 @@
     <hr>
     <button role="menuitemcheckbox" id="m-diag">Diagnóstico</button>
     <button role="menuitem" id="m-prtsc">Print Screen no desktop</button>
+    <button role="menuitem" id="m-mover" hidden>Mover janela para o outro monitor</button>
     <button role="menuitem" id="m-teclado">Abrir o teclado</button>
     <hr>
     <button role="menuitem" id="m-colar">Colar no desktop</button>
@@ -377,6 +378,7 @@ function listaMonitores() {
   }));
   s.value = monitor;
   s.hidden = monitores.length < 2;
+  $("m-mover").hidden = monitores.length < 2;
 }
 $("monitor").addEventListener("change", (e) => { enviar({ t: "monitor", id: Number(e.target.value) }); devolveFoco(); });
 
@@ -807,6 +809,22 @@ $("m-teclado").addEventListener("click", () => {
   zeraCampo();
 });
 $("m-teclado").hidden = !tocavel;
+// Win+Shift+→ do Windows leva a janela ativa ao monitor seguinte; a página vai junto.
+$("m-mover").addEventListener("click", () => {
+  fechaMenu();
+  if (!$("seguro").hidden || monitores.length < 2) return;
+  const k = (code, key, down, meta) => enviar({ t: "key", code, key, down, ctrl: false, alt: false, meta, altgr: false });
+  k("MetaLeft", "Meta", true, true);
+  k("ShiftLeft", "Shift", true, true);
+  k("ArrowRight", "ArrowRight", true, true);
+  k("ArrowRight", "ArrowRight", false, true);
+  k("ShiftLeft", "Shift", false, true);
+  k("MetaLeft", "Meta", false, false);
+  const i = monitores.findIndex((x) => x.id === monitor);
+  const proximo = monitores[(i + 1) % monitores.length].id;
+  $("monitor").value = proximo;
+  enviar({ t: "monitor", id: proximo });
+});
 $("m-colar").addEventListener("click", async () => {
   fechaMenu();
   const t = $("seguro").hidden ? await leClip() : null;

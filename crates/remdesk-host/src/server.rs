@@ -1176,6 +1176,7 @@ mod tests {
             "Abrir o teclado",
             "Colar no desktop",
             "Copiar do desktop",
+            "Mover janela para o outro monitor",
             "Texto grande demais para passar: ",
             " (o limite é 1 MB).",
             "O navegador não deixou ler a área de transferência: libere em Permissões do site → Área de transferência.",
