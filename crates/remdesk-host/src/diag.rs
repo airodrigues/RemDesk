@@ -484,6 +484,18 @@ pub mod input {
 /// tinha copiado: guarda, grava textos de teste, lê de volta e devolve o original.
 pub fn clip(mode: &str) -> Result<(), String> {
     let modes: Vec<&str> = mode.split(',').filter(|m| !m.is_empty()).collect();
+    if modes.contains(&"ler") {
+        // só lê: quantos arquivos ou se há texto, sem nomes nem conteúdo
+        let f = crate::clipboard::read_files();
+        let t = crate::clipboard::read_text();
+        log(&format!(
+            "arquivos: {}; texto: {}; sequência: {}",
+            f.map_or("nenhum".into(), |v| v.len().to_string()),
+            if t.is_some() { "sim" } else { "não" },
+            crate::clipboard::sequence()
+        ));
+        return Ok(());
+    }
     if modes.contains(&"arquivos") {
         let keep = if modes.contains(&"imagem") {
             Keep::Image

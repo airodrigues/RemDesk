@@ -105,8 +105,9 @@ pub struct Video<S: ScreenSource, E: VideoEncoder> {
 pub trait ClipSource: Send {
     /// Muda a cada gravação na área de transferência.
     fn sequence(&mut self) -> u32;
-    /// O que está lá (arquivos têm a frente); `None` sem texto nem arquivos.
-    fn read(&mut self) -> Option<ClipContent>;
+    /// O que está lá (arquivos têm a frente); `Ok(None)` sem texto nem arquivos; `Err` se havia
+    /// algo e não deu para ler (vale tentar de novo).
+    fn read(&mut self) -> Result<Option<ClipContent>, String>;
     /// `true` se este texto deve ir à página (não é o último que passou).
     fn changed(&mut self, text: &str) -> bool;
     /// `true` se estes arquivos devem ir à página (não são os que acabaram de vir dela).
@@ -116,11 +117,15 @@ pub trait ClipSource: Send {
 /// De quanto em quanto tempo a área de transferência é olhada (o mesmo ritmo do ambiente à
 /// vista).
 const CLIP_POLL: Duration = Duration::from_millis(250);
+/// Quantas vezes uma leitura que falhou é tentada de novo (2 s) antes de desistir da mudança.
+const CLIP_RETRIES: u8 = 8;
 
 struct ClipWatch {
     src: Box<dyn ClipSource>,
     seq: u32,
     next: Option<Instant>,
+    /// Tentativas que faltam para a mudança atual, depois de uma leitura que falhou.
+    retries: u8,
 }
 
 /// A área de transferência de verdade, com a memória do processo contra eco.
@@ -130,10 +135,11 @@ impl ClipSource for RealClip {
     fn sequence(&mut self) -> u32 {
         crate::clipboard::sequence()
     }
-    fn read(&mut self) -> Option<ClipContent> {
-        match crate::clipboard::read_files() {
-            Some(f) => Some(ClipContent::Files(f)),
-            None => crate::clipboard::read_text().map(ClipContent::Text),
+    fn read(&mut self) -> Result<Option<ClipContent>, String> {
+        match crate::clipboard::read_files_checked() {
+            Ok(Some(f)) => Ok(Some(ClipContent::Files(f))),
+            Ok(None) => Ok(crate::clipboard::read_text().map(ClipContent::Text)),
+            Err(e) => Err(format!("lista de arquivos: {e}")),
         }
     }
     fn changed(&mut self, text: &str) -> bool {
@@ -207,6 +213,7 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
             src: c,
             seq,
             next: None,
+            retries: CLIP_RETRIES,
         });
         self
     }
@@ -225,10 +232,40 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
         if seq == w.seq {
             return None;
         }
+        let content = match w.src.read() {
+            Ok(c) => c,
+            Err(e) => {
+                // a mudança não se perde: tenta de novo na próxima volta, por até 2 s
+                if w.retries == 0 {
+                    crate::log(&format!(
+                        "área de transferência: desisti de ler a mudança: {e}"
+                    ));
+                    w.seq = seq;
+                    w.retries = CLIP_RETRIES;
+                } else {
+                    if w.retries == CLIP_RETRIES {
+                        crate::log(&format!(
+                            "área de transferência: não consegui ler (vou tentar de novo): {e}"
+                        ));
+                    }
+                    w.retries -= 1;
+                }
+                return None;
+            }
+        };
         w.seq = seq;
-        let t = match w.src.read()? {
-            ClipContent::Files(f) => {
+        w.retries = CLIP_RETRIES;
+        let t = match content {
+            None => {
+                crate::log("área de transferência: mudou, mas sem texto nem arquivos");
+                return None;
+            }
+            Some(ClipContent::Files(f)) => {
                 if !w.src.files_changed(&f) {
+                    crate::log(&format!(
+                        "área de transferência: {} arquivo(s) vindos da página, não voltam",
+                        f.len()
+                    ));
                     return None;
                 }
                 crate::log(&format!(
@@ -237,7 +274,7 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
                 ));
                 return Some(Out::Files(f));
             }
-            ClipContent::Text(t) => t,
+            Some(ClipContent::Text(t)) => t,
         };
         if t.len() > proto::MAX_CLIP {
             crate::log(&format!(
@@ -658,6 +695,7 @@ pub mod fake {
         seq: u32,
         text: Option<String>,
         files: Option<Vec<std::path::PathBuf>>,
+        fails: usize,
         reads: usize,
         memory: remdesk_host_core::clip::ClipMemory,
     }
@@ -668,6 +706,7 @@ pub mod fake {
                 seq,
                 text: text.map(str::to_string),
                 files: None,
+                fails: 0,
                 reads: 0,
                 memory: remdesk_host_core::clip::ClipMemory::new(),
             })))
@@ -680,6 +719,10 @@ pub mod fake {
         }
         pub fn reads(&self) -> usize {
             self.0.lock().unwrap().reads
+        }
+        /// As próximas `n` leituras falham (área de transferência ocupada, por exemplo).
+        pub fn fail_next(&self, n: usize) {
+            self.0.lock().unwrap().fails = n;
         }
         pub fn set_files(&self, seq: u32, paths: &[&str]) {
             let mut s = self.0.lock().unwrap();
@@ -697,13 +740,17 @@ pub mod fake {
         fn sequence(&mut self) -> u32 {
             self.0.lock().unwrap().seq
         }
-        fn read(&mut self) -> Option<ClipContent> {
+        fn read(&mut self) -> Result<Option<ClipContent>, String> {
             let mut s = self.0.lock().unwrap();
             s.reads += 1;
-            match &s.files {
+            if s.fails > 0 {
+                s.fails -= 1;
+                return Err("ocupada".into());
+            }
+            Ok(match &s.files {
                 Some(f) => Some(ClipContent::Files(f.clone())),
                 None => s.text.clone().map(ClipContent::Text),
-            }
+            })
         }
         fn changed(&mut self, text: &str) -> bool {
             self.0.lock().unwrap().memory.desktop_changed(text)
@@ -1079,6 +1126,25 @@ mod tests {
             vec![vec![pb("C:/a.csv"), pb("C:/b")]]
         );
         assert!(clips_until(&mut t, 1000).is_empty(), "nada de texto");
+    }
+
+    #[test]
+    fn leitura_que_falha_uma_vez_e_repetida() {
+        let (mut t, c) = with_clip(5, None);
+        c.set_files(6, &["C:/a.csv"]);
+        c.fail_next(1);
+        assert_eq!(files_until(&mut t, 0, 1000), vec![vec![pb("C:/a.csv")]]);
+    }
+
+    #[test]
+    fn leitura_que_sempre_falha_desiste() {
+        let (mut t, c) = with_clip(5, None);
+        c.set_files(6, &["C:/a.csv"]);
+        c.fail_next(1000);
+        assert!(files_until(&mut t, 0, 5000).is_empty());
+        let reads = c.reads();
+        assert!(files_until(&mut t, 5050, 7000).is_empty());
+        assert_eq!(c.reads(), reads, "desistiu: não fica lendo para sempre");
     }
 
     #[test]

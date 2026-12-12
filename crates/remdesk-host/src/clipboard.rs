@@ -9,8 +9,8 @@ use remdesk_host_core::clip::{to_windows_newlines, ClipMemory};
 use windows::core::w;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -191,10 +191,20 @@ fn dropfiles_bytes(paths: &[PathBuf]) -> Vec<u8> {
 
 /// Os arquivos copiados no Explorer (`CF_HDROP`); `None` se não há arquivos.
 pub fn read_files() -> Option<Vec<PathBuf>> {
-    let _open = Open::new(None).ok()?;
+    read_files_checked().ok().flatten()
+}
+
+/// Como `read_files`, mas diz por que não leu quando há arquivos e o Windows não os entregou.
+pub fn read_files_checked() -> Result<Option<Vec<PathBuf>>, String> {
+    // SAFETY: só pergunta se o formato existe.
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_err() {
+        return Ok(None);
+    }
+    let _open = Open::new(None)?;
     // SAFETY: a área de transferência está aberta; o `HDROP` é dela e só é lido.
     unsafe {
-        let h = GetClipboardData(CF_HDROP.0 as u32).ok()?;
+        let h =
+            GetClipboardData(CF_HDROP.0 as u32).map_err(|e| format!("GetClipboardData: {e}"))?;
         let drop = HDROP(h.0);
         let n = DragQueryFileW(drop, u32::MAX, None);
         let mut out = Vec::new();
@@ -204,7 +214,10 @@ pub fn read_files() -> Option<Vec<PathBuf>> {
             let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
             out.push(PathBuf::from(String::from_utf16_lossy(&buf[..got])));
         }
-        (!out.is_empty()).then_some(out)
+        if out.is_empty() {
+            return Err(format!("lista vazia (DragQueryFileW deu {n})"));
+        }
+        Ok(Some(out))
     }
 }
 
