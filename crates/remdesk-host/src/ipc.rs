@@ -257,6 +257,9 @@ struct HubState {
     downs: Downs,
     awake: u32,
     epochs: u32,
+    /// A fila de som da conexão que pediu o som (e um número para o pedido).
+    audio: Option<(u64, Arc<crate::pipeline::AudioQueue>)>,
+    audio_ids: u64,
 }
 
 /// O ajudante ligado agora, visto pelo serviço.
@@ -277,6 +280,8 @@ impl Hub {
                 downs: Downs::default(),
                 awake: 0,
                 epochs: 0,
+                audio: None,
+                audio_ids: 0,
             }),
             links: watch::channel(0).0,
         })
@@ -304,6 +309,10 @@ impl Hub {
             if st.awake > 0 {
                 let _ = tx.send(ToHelper::Awake(true).encode());
             }
+            // um ajudante novo (troca de sessão, ou o anterior morreu) volta a captar o som
+            if st.audio.is_some() {
+                let _ = tx.send(ToHelper::Audio(true).encode());
+            }
             st.link = gen;
             st.to_helper = Some(tx);
             gen
@@ -316,6 +325,13 @@ impl Hub {
                     let st = lock(&hub.state);
                     if st.link != gen {
                         return false;
+                    }
+                    // o som vai direto para a fila da conexão, fora dos lotes do vídeo
+                    if let FromHelper::Audio(f) = m {
+                        if let Some((_, q)) = &st.audio {
+                            q.push(f);
+                        }
+                        return true;
                     }
                     if let Some((_, s)) = &st.session {
                         let _ = s.send((gen, m));
@@ -377,6 +393,28 @@ impl Hub {
         }
     }
 
+    fn audio_on(&self, q: Arc<crate::pipeline::AudioQueue>) -> u64 {
+        let mut st = lock(&self.state);
+        st.audio_ids += 1;
+        let id = st.audio_ids;
+        st.audio = Some((id, q));
+        if let Some(tx) = &st.to_helper {
+            let _ = tx.send(ToHelper::Audio(true).encode());
+        }
+        id
+    }
+
+    fn audio_off(&self, id: u64) {
+        let mut st = lock(&self.state);
+        if st.audio.as_ref().map(|a| a.0) != Some(id) {
+            return; // já é o pedido de outra conexão
+        }
+        st.audio = None;
+        if let Some(tx) = &st.to_helper {
+            let _ = tx.send(ToHelper::Audio(false).encode());
+        }
+    }
+
     fn set_awake(&self, on: bool) {
         let mut st = lock(&self.state);
         if on {
@@ -425,6 +463,14 @@ impl Injector for RemoteInjector {
     }
 }
 
+struct AudioGuard(Arc<Hub>, u64);
+
+impl Drop for AudioGuard {
+    fn drop(&mut self) {
+        self.0.audio_off(self.1);
+    }
+}
+
 struct AwakeGuard(Arc<Hub>);
 
 impl Drop for AwakeGuard {
@@ -434,6 +480,11 @@ impl Drop for AwakeGuard {
 }
 
 impl Desk for RemoteDesk {
+    fn audio(&self, q: Arc<crate::pipeline::AudioQueue>) -> Option<Box<dyn Send>> {
+        let id = self.hub.audio_on(q);
+        Some(Box::new(AudioGuard(self.hub.clone(), id)))
+    }
+
     fn start(&self) -> Session {
         let (ctl, ctl_rx) = std::sync::mpsc::channel::<Ctl>();
         let (batches_tx, batches) = mpsc::channel(1);
@@ -549,6 +600,7 @@ async fn pump(
                     FromHelper::Text(t) => items.push(Out::Text(t)),
                     FromHelper::Binary(b) => items.push(Out::Binary(b)),
                     FromHelper::ClipProbe => items.push(Out::ClipProbe),
+                    FromHelper::Audio(_) => {} // vai direto para a fila de som
                     FromHelper::Files(v) => {
                         items.push(Out::Files(v.into_iter().map(std::path::PathBuf::from).collect()))
                     }
@@ -1004,6 +1056,63 @@ mod tests {
             }
             fr.push(&buf[..n]);
         }
+    }
+
+    /// Lê do lado do ajudante até achar um `ToHelper::Audio`.
+    async fn raw_audio<R: tokio::io::AsyncRead + Unpin>(
+        r: &mut R,
+        fr: &mut remdesk_host_core::ipc::FrameReader,
+    ) -> bool {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            while let Ok(Some((k, p))) = fr.next() {
+                if let Ok(ToHelper::Audio(on)) = ToHelper::decode(k, &p) {
+                    return on;
+                }
+            }
+            let n = tokio::time::timeout(Duration::from_secs(3), r.read(&mut buf))
+                .await
+                .expect("o pedido de som chegou")
+                .unwrap();
+            assert!(n > 0, "o canal fechou");
+            fr.push(&buf[..n]);
+        }
+    }
+
+    #[tokio::test]
+    async fn som_do_ajudante_vai_para_a_fila_da_conexao() {
+        use tokio::io::AsyncWriteExt;
+        let hub = Hub::new();
+        let (a, mut b) = tokio::io::duplex(1 << 20);
+        hub.attach(a);
+        let desk = RemoteDesk::new(hub.clone());
+        let q = Arc::new(crate::pipeline::AudioQueue::default());
+        let guard = desk.audio(q.clone()).expect("o serviço liga o som");
+        let mut fr = remdesk_host_core::ipc::FrameReader::default();
+        assert!(
+            raw_audio(&mut b, &mut fr).await,
+            "pediu ao ajudante para ligar"
+        );
+        let quadro = remdesk_host_core::proto::audio_frame(5, &[3u8; 1920]);
+        b.write_all(&FromHelper::Audio(quadro.clone()).encode())
+            .await
+            .unwrap();
+        until(|| !q.is_empty()).await;
+        assert_eq!(q.take(), vec![quadro]);
+        // um ajudante novo, com o som ligado, volta a captar
+        let (a2, mut b2) = tokio::io::duplex(1 << 20);
+        hub.attach(a2);
+        let mut fr2 = remdesk_host_core::ipc::FrameReader::default();
+        assert!(
+            raw_audio(&mut b2, &mut fr2).await,
+            "o ajudante novo liga o som"
+        );
+        drop(guard);
+        assert!(
+            !raw_audio(&mut b2, &mut fr2).await,
+            "desligar chega ao ajudante"
+        );
     }
 
     #[tokio::test]

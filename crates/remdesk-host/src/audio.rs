@@ -190,6 +190,69 @@ impl Capture {
     }
 }
 
+struct StopOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Liga a captura numa thread própria; cada bloco vai para `sink` já como quadro tipo 5.
+/// Se o dispositivo de saída mudar (fone conectado), a captura é aberta de novo. Para quando
+/// o valor devolvido é largado.
+pub fn spawn(sink: Box<dyn Fn(Vec<u8>) + Send>) -> Box<dyn Send> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let s2 = stop.clone();
+    let _ = std::thread::Builder::new()
+        .name("som".into())
+        .spawn(move || {
+            crate::log("som: ligado");
+            let mut falhou = false;
+            while !s2.load(Ordering::Relaxed) {
+                let mut cap = match Capture::start() {
+                    Ok(c) => {
+                        if falhou {
+                            crate::log("som: captura de volta");
+                        }
+                        falhou = false;
+                        c
+                    }
+                    Err(e) => {
+                        if !falhou {
+                            crate::log(&e);
+                        }
+                        falhou = true;
+                        for _ in 0..10 {
+                            if s2.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
+                        continue;
+                    }
+                };
+                while !s2.load(Ordering::Relaxed) {
+                    match cap.next_block(50) {
+                        Ok(Some((us, pcm))) => {
+                            sink(remdesk_host_core::proto::audio_frame(us, &pcm))
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            // o dispositivo mudou ou sumiu: abre de novo
+                            crate::log(&e);
+                            falhou = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            crate::log("som: desligado");
+        });
+    Box::new(StopOnDrop(stop))
+}
+
 impl Drop for Capture {
     fn drop(&mut self) {
         // SAFETY: interface válida.

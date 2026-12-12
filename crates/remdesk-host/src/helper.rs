@@ -86,6 +86,8 @@ struct Helper {
     inj: Box<dyn crate::pipeline::Injector>,
     downs: Downs,
     awake: Option<Box<dyn Send>>,
+    /// A captura do som, enquanto o serviço pedir.
+    audio: Option<Box<dyn Send>>,
     video: Option<Running>,
     /// Confirmações que ainda vão chegar para lotes de um vídeo trocado pelo próprio ajudante
     /// (troca de ambiente): elas não valem para o vídeo novo.
@@ -149,6 +151,17 @@ impl Helper {
             }
             ToHelper::Awake(on) => {
                 self.awake = if on { self.desk.awake() } else { None };
+            }
+            ToHelper::Audio(on) => {
+                if !on {
+                    self.audio = None;
+                } else if self.audio.is_none() {
+                    // o som vai fora dos lotes do vídeo: o serviço põe na fila da conexão
+                    let out = self.out.clone();
+                    self.audio = Some(crate::audio::spawn(Box::new(move |f| {
+                        let _ = out.send(FromHelper::Audio(f).encode());
+                    })));
+                }
             }
             ToHelper::Clip(t) => {
                 // nas telas de senha não há onde colar: descarta
@@ -217,6 +230,7 @@ pub async fn serve_helper<IO: AsyncRead + AsyncWrite + Send + 'static>(
         desk,
         downs: Downs::default(),
         awake: None,
+        audio: None,
         video: None,
         owed: 0,
         out: out.clone(),

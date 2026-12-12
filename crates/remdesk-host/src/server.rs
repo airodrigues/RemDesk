@@ -896,6 +896,8 @@ struct Conn {
     inj: Box<dyn Injector>,
     ctl: std::sync::mpsc::Sender<Ctl>,
     _awake: Option<Box<dyn Send>>,
+    /// A captura do som, enquanto a página quiser.
+    audio: Option<Box<dyn Send>>,
 }
 
 impl Conn {
@@ -946,7 +948,7 @@ impl Conn {
                 let _ = self.ctl.send(Ctl::Select(id));
             }
             // atendidos na conexão (precisam do estado)
-            ClientMsg::FileGet { .. } | ClientMsg::FilesCopy { .. } => {}
+            ClientMsg::FileGet { .. } | ClientMsg::FilesCopy { .. } | ClientMsg::Audio { .. } => {}
             ClientMsg::Keyframe => {
                 let _ = self.ctl.send(Ctl::Keyframe);
             }
@@ -988,6 +990,7 @@ async fn write_loop(
     ctl: std::sync::mpsc::Sender<Ctl>,
     stats: Arc<Stats>,
     files: mpsc::Sender<FileEvent>,
+    audio: Arc<crate::pipeline::AudioQueue>,
 ) {
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     let mut video_on = true;
@@ -999,6 +1002,14 @@ async fn write_loop(
                 let close = matches!(m, Message::Close(_));
                 if !put(&mut sink, m).await || close {
                     return;
+                }
+            }
+            // o som vai antes do vídeo: um quadro grande não pode cortar o som
+            _ = audio.wait() => {
+                for f in audio.take() {
+                    if !put(&mut sink, Message::Binary(f.into())).await {
+                        return;
+                    }
                 }
             }
             b = batches.recv(), if video_on => match b {
@@ -1055,6 +1066,7 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
     let session = desk.start();
     let (small_tx, small_rx) = mpsc::channel::<Message>(8);
     let (files_tx, mut files_rx) = mpsc::channel::<FileEvent>(4);
+    let audio_q = Arc::new(crate::pipeline::AudioQueue::default());
     let (sink, mut stream) = socket.split();
     let mut writer = tokio::spawn(write_loop(
         sink,
@@ -1063,12 +1075,14 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
         session.ctl.clone(),
         session.stats.clone(),
         files_tx,
+        audio_q.clone(),
     ));
     let mut c = Conn {
         pressed: Pressed::new(),
         inj: desk.injector(),
         ctl: session.ctl,
         _awake: desk.awake(),
+        audio: None,
     };
     let view = session.view;
     *lock(&st.0.view) = Some(view.clone());
@@ -1164,6 +1178,13 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
                             c.inj.set_clipboard_files(paths, png);
                         }
                         let _ = small_tx.try_send(server_text(&ServerMsg::FilesCopied { copied }));
+                    }
+                    Ok(ClientMsg::Audio { on }) => {
+                        if !on {
+                            c.audio = None;
+                        } else if c.audio.is_none() {
+                            c.audio = desk.audio(audio_q.clone());
+                        }
                     }
                     Ok(m) => c.handle(m, &view, &small_tx),
                     Err(ProtoError::Malformed) => {}
@@ -2746,6 +2767,153 @@ mod tests {
             .unwrap();
         wait_text(&mut ws, "pong").await;
         assert!(desk.clips.lock().unwrap().is_empty());
+    }
+
+    /// Espera o desktop falso estar (ou não) captando o som.
+    async fn audio_ativo(desk: &FakeDesk, quer: u64) {
+        for _ in 0..50 {
+            if desk.audio_on.load(std::sync::atomic::Ordering::SeqCst) == quer {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!(
+            "som ativo: {} (esperado {quer})",
+            desk.audio_on.load(std::sync::atomic::Ordering::SeqCst)
+        );
+    }
+
+    fn fila_de_som(desk: &FakeDesk) -> Arc<crate::pipeline::AudioQueue> {
+        desk.audio.lock().unwrap().clone().expect("captura ligada")
+    }
+
+    #[tokio::test]
+    async fn som_so_vai_depois_de_ligar() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("som-liga", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(
+            desk.audio_on.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "desligado ao conectar"
+        );
+        ws.send(Message::text(r#"{"t":"audio","on":true}"#))
+            .await
+            .unwrap();
+        audio_ativo(&desk, 1).await;
+        let q = fila_de_som(&desk);
+        q.push(remdesk_host_core::proto::audio_frame(77, &[9u8; 1920]));
+        loop {
+            let m = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+                .await
+                .expect("o som chegou a tempo")
+                .unwrap()
+                .unwrap();
+            if let Message::Binary(b) = m {
+                if b[0] == 5 {
+                    assert_eq!(u64::from_le_bytes(b[2..10].try_into().unwrap()), 77);
+                    assert_eq!(b.len(), 10 + 1920);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn som_para_ao_desligar_e_quando_a_conexao_cai() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("som-para", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        ws.send(Message::text(r#"{"t":"audio","on":true}"#))
+            .await
+            .unwrap();
+        audio_ativo(&desk, 1).await;
+        ws.send(Message::text(r#"{"t":"audio","on":false}"#))
+            .await
+            .unwrap();
+        audio_ativo(&desk, 0).await;
+        // ligar duas vezes não abre duas capturas
+        ws.send(Message::text(r#"{"t":"audio","on":true}"#))
+            .await
+            .unwrap();
+        ws.send(Message::text(r#"{"t":"audio","on":true}"#))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        audio_ativo(&desk, 1).await;
+        drop(ws);
+        audio_ativo(&desk, 0).await;
+    }
+
+    #[tokio::test]
+    async fn som_para_quando_outro_aparelho_assume() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("som-assume", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        ws.send(Message::text(r#"{"t":"audio","on":true}"#))
+            .await
+            .unwrap();
+        audio_ativo(&desk, 1).await;
+        let token2 = login_dev(&st, &host, &origin).await;
+        let mut ws2 = open_ws(&host, &origin, &token2).await;
+        wait_text(&mut ws2, "hello").await;
+        audio_ativo(&desk, 0).await;
+        drop(ws);
+    }
+
+    #[tokio::test]
+    async fn som_nao_atrasa_teclas() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("som-teclas", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        ws.send(Message::text(r#"{"t":"audio","on":true}"#))
+            .await
+            .unwrap();
+        audio_ativo(&desk, 1).await;
+        let q = fila_de_som(&desk);
+        // a página não lê: o som se acumularia na rede se não fosse descartado
+        for i in 0..2000u64 {
+            q.push(remdesk_host_core::proto::audio_frame(i, &[1u8; 1920]));
+        }
+        assert!(
+            q.len() <= crate::pipeline::AudioQueue::MAX,
+            "fila {}",
+            q.len()
+        );
+        let key = r#"{"t":"key","code":"ControlLeft","key":"Control","down":true,"ctrl":true,"alt":false,"meta":false,"altgr":false}"#;
+        let t = std::time::Instant::now();
+        ws.send(Message::text(key)).await.unwrap();
+        loop {
+            if !desk.events.lock().unwrap().is_empty() {
+                break;
+            }
+            assert!(
+                t.elapsed() < std::time::Duration::from_millis(500),
+                "a tecla atrasou"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     #[tokio::test]

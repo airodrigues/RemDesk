@@ -586,6 +586,53 @@ pub struct Session {
     pub stats: Arc<Stats>,
 }
 
+/// Fila de som de uma conexão: guarda só os mais novos, para o som nunca acumular atraso
+/// quando a rede não dá conta.
+#[derive(Default)]
+pub struct AudioQueue {
+    q: Mutex<std::collections::VecDeque<Vec<u8>>>,
+    n: tokio::sync::Notify,
+}
+
+impl AudioQueue {
+    /// No máximo ~100 ms de som esperando (blocos de 10 ms).
+    pub const MAX: usize = 10;
+
+    pub fn push(&self, f: Vec<u8>) {
+        {
+            let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+            q.push_back(f);
+            while q.len() > Self::MAX {
+                q.pop_front();
+            }
+        }
+        self.n.notify_one();
+    }
+
+    pub fn take(&self) -> Vec<Vec<u8>> {
+        self.q
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.q.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.q.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// Espera um bloco novo (não perde aviso: o `Notify` guarda um).
+    pub async fn wait(&self) {
+        self.n.notified().await
+    }
+}
+
 pub trait Desk: Send + Sync {
     /// Começa a thread de vídeo desta conexão.
     fn start(&self) -> Session;
@@ -594,6 +641,11 @@ pub trait Desk: Send + Sync {
     fn awake(&self) -> Option<Box<dyn Send>>;
     /// O nome do ambiente à vista (`Default`, `Winlogon`); `None` se não dá para saber.
     fn input_desktop(&self) -> Option<String> {
+        None
+    }
+    /// Liga a captura do som para esta fila; para quando o valor é largado.
+    fn audio(&self, q: Arc<AudioQueue>) -> Option<Box<dyn Send>> {
+        let _ = q;
         None
     }
 }
@@ -695,6 +747,10 @@ impl Desk for RealDesk {
             crate::power::wake_display();
         });
         a.map(|a| Box::new(a) as Box<dyn Send>)
+    }
+
+    fn audio(&self, q: Arc<AudioQueue>) -> Option<Box<dyn Send>> {
+        Some(crate::audio::spawn(Box::new(move |f| q.push(f))))
     }
 }
 
@@ -914,6 +970,18 @@ pub mod fake {
         pub files: Arc<Mutex<FilesSet>>,
         /// Uma área de transferência falsa para o vídeo vigiar (nenhuma por padrão).
         pub clip: Arc<Mutex<Option<FakeClip>>>,
+        /// A fila de som da captura ligada agora, e quantas capturas estão ligadas.
+        pub audio: Arc<Mutex<Option<Arc<AudioQueue>>>>,
+        pub audio_on: Arc<AtomicU64>,
+    }
+
+    struct FakeAudio(Arc<Mutex<Option<Arc<AudioQueue>>>>, Arc<AtomicU64>);
+
+    impl Drop for FakeAudio {
+        fn drop(&mut self) {
+            *self.0.lock().unwrap() = None;
+            self.1.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     impl FakeDesk {
@@ -927,6 +995,8 @@ pub mod fake {
                 clips: Arc::default(),
                 files: Arc::default(),
                 clip: Arc::default(),
+                audio: Arc::default(),
+                audio_on: Arc::default(),
             }
         }
     }
@@ -989,6 +1059,14 @@ pub mod fake {
         fn awake(&self) -> Option<Box<dyn Send>> {
             None
         }
+        fn audio(&self, q: Arc<AudioQueue>) -> Option<Box<dyn Send>> {
+            *self.audio.lock().unwrap() = Some(q);
+            self.audio_on.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(FakeAudio(
+                self.audio.clone(),
+                self.audio_on.clone(),
+            )))
+        }
     }
 
     pub fn maker(
@@ -1014,6 +1092,19 @@ pub mod fake {
 mod tests {
     use super::fake::*;
     use super::*;
+
+    #[test]
+    fn fila_de_som_guarda_so_os_mais_novos() {
+        let q = AudioQueue::default();
+        for i in 0..50u8 {
+            q.push(vec![i]);
+        }
+        let v = q.take();
+        assert_eq!(v.len(), AudioQueue::MAX);
+        assert_eq!(v.first(), Some(&vec![50 - AudioQueue::MAX as u8]));
+        assert_eq!(v.last(), Some(&vec![49]));
+        assert!(q.take().is_empty());
+    }
 
     struct T {
         v: Video<FakeSource, FakeEncoder>,
