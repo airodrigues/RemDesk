@@ -144,7 +144,7 @@
     </div>
   </div>
 </div>
-<textarea id="digitar" autocapitalize="off" autocomplete="off" spellcheck="false" aria-label="Texto para o desktop"></textarea>
+<textarea id="digitar" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Texto para o desktop"></textarea>
 
 <script>
 "use strict";
@@ -649,9 +649,10 @@ document.addEventListener("keyup", (ev) => {
   if (ev.code === "PrintScreen") tecla(ev, true);
   tecla(ev, false);
 });
-// O campo escondido guarda sempre dois espaços: assim o Apagar do teclado do celular
-// tem o que apagar (sem isso ele não avisa nada), e o texto novo é o que veio depois deles.
-const BASE = "  ";
+// O campo escondido guarda sempre "x ": assim o Apagar do teclado do celular tem o que
+// apagar (sem isso ele não avisa nada), o texto novo é o que veio depois, e o teclado vê o
+// meio de uma frase (com o campo "vazio" ele punha maiúscula em toda palavra).
+const BASE = "x ";
 function zeraCampo() {
   campo.value = BASE;
   campo.setSelectionRange(BASE.length, BASE.length);
@@ -671,8 +672,11 @@ campo.addEventListener("input", (ev) => {
   else if (v.startsWith(BASE) && v.length > BASE.length) enviar({ t: "text", s: v.slice(BASE.length) });
   zeraCampo();
 });
-campo.addEventListener("compositionend", (ev) => {
-  if (ev.data) enviar({ t: "text", s: ev.data });
+// O teclado do celular pode avisar a palavra pronta duas vezes (input e compositionend, em
+// qualquer ordem): vale o que ainda está no campo, e o primeiro que mandar zera o campo.
+campo.addEventListener("compositionend", () => {
+  const v = campo.value;
+  if (v.startsWith(BASE) && v.length > BASE.length) enviar({ t: "text", s: v.slice(BASE.length) });
   zeraCampo();
 });
 campo.addEventListener("focus", zeraCampo);
