@@ -16,6 +16,7 @@ pub mod pacing;
 pub mod password;
 pub mod pressed;
 pub mod proto;
+pub mod scale;
 pub mod session;
 
 /// Identificador estável de um aparelho no Tailscale (o `StableID` do whois).
