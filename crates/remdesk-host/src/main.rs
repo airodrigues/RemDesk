@@ -3,6 +3,7 @@
 //! - `remdesk run --config <arquivo.json> [--data-dir <pasta>]`
 //! - `remdesk set-password [--data-dir <pasta>]`
 
+mod audio;
 mod capture;
 mod clipboard;
 mod clipreader;
@@ -51,6 +52,7 @@ const USAGE: &str = "Uso:
   remdesk service          (só o Windows chama: o serviço instalado)
   remdesk helper --pipe <nome> --server-pid <n> [--log <arquivo>]   (só o serviço chama)
   remdesk diag-video [--monitor <n>] [--seconds <s>]
+  remdesk diag-audio [--seconds <s>]
   remdesk diag-input --cantos | --texto | --altgr | --soltar | --roda | --acordar";
 
 static LOG_FILE: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
@@ -207,6 +209,7 @@ fn main() -> ExitCode {
         "diag-video" => diag::run(a.monitor, a.seconds),
         "diag-input" => diag::input::run(a.mode.as_deref().unwrap_or("")),
         "diag-clip" => diag::clip(a.mode.as_deref().unwrap_or("")),
+        "diag-audio" => diag::audio(a.seconds),
         "clip-reader" => clipreader::reader_main(),
         _ => Err(USAGE.to_string()),
     });

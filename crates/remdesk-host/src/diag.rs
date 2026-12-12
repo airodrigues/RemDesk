@@ -619,3 +619,42 @@ fn clip_files(keep: Keep) -> Result<(), String> {
     log("devolvido como estava");
     Ok(())
 }
+
+/// `remdesk diag-audio --seconds S`: capta o som do desktop por S segundos e
+/// mostra só contagens e volume (nada é gravado nem mostrado do conteúdo).
+pub fn audio(seconds: u64) -> Result<(), String> {
+    let mut cap = crate::audio::Capture::start()?;
+    let f = cap.format();
+    println!(
+        "Formato do Windows: {} Hz, {} canais, {} bits{}.",
+        f.rate,
+        f.channels,
+        f.bits,
+        if f.float { " (ponto flutuante)" } else { "" }
+    );
+    let fim = std::time::Instant::now() + std::time::Duration::from_secs(seconds.max(1));
+    let (mut blocos, mut bytes, mut pico, mut vazios) = (0u64, 0u64, 0i32, 0u64);
+    let mut atraso_max = 0u64;
+    while std::time::Instant::now() < fim {
+        match cap.next_block(100)? {
+            Some((us, pcm)) => {
+                blocos += 1;
+                bytes += pcm.len() as u64;
+                atraso_max = atraso_max.max(crate::server::now_us().saturating_sub(us));
+                for c in pcm.as_chunks::<2>().0 {
+                    pico = pico.max((i16::from_le_bytes(*c) as i32).abs());
+                }
+            }
+            None => vazios += 1,
+        }
+    }
+    println!(
+        "{blocos} blocos, {:.1} s de som (48 kHz estéreo), pico {:.0}% do máximo, {vazios} esperas sem som, atraso da captura até aqui: até {:.1} ms.",
+        bytes as f64 / (OUT_BPS as f64),
+        pico as f64 * 100.0 / 32767.0,
+        atraso_max as f64 / 1000.0
+    );
+    Ok(())
+}
+
+const OUT_BPS: u64 = 48_000 * 4;
