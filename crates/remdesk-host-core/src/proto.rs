@@ -49,7 +49,18 @@ pub enum ClientMsg {
     Ping {
         t0: f64,
     },
+    /// Pede a autorização para baixar o arquivo `id` da última oferta.
+    FileGet {
+        id: u32,
+    },
+    /// Põe na área de transferência do desktop os arquivos que a página acabou de mandar.
+    FilesCopy {
+        ids: Vec<u32>,
+    },
 }
+
+/// O máximo de arquivos num `files_copy`.
+pub const MAX_FILES_COPY: usize = 100;
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +118,25 @@ pub enum ServerMsg {
     ClipTooBig {
         bytes: u64,
     },
+    /// Arquivos copiados no desktop: os que podem ser baixados, quantas pastas e os grandes
+    /// demais.
+    FileOffer {
+        files: Vec<crate::files::OfferItem>,
+        dirs: u32,
+        too_big: Vec<crate::files::TooBig>,
+    },
+    FileTicket {
+        id: u32,
+        ticket: String,
+    },
+    /// O arquivo `id` não está mais na oferta.
+    FileGone {
+        id: u32,
+    },
+    /// `copied: false`: a tela de senha está à vista e os arquivos não foram copiados.
+    FilesCopied {
+        copied: bool,
+    },
 }
 
 /// Maior mensagem de texto aceita da página, em bytes.
@@ -127,6 +157,11 @@ pub fn parse_client(text: &str) -> Result<ClientMsg, ProtoError> {
     let msg: ClientMsg = serde_json::from_str(text).map_err(|_| ProtoError::Malformed)?;
     if let ClientMsg::Text { s } = &msg {
         if s.chars().count() > MAX_TEXT_CHARS {
+            return Err(ProtoError::Malformed);
+        }
+    }
+    if let ClientMsg::FilesCopy { ids } = &msg {
+        if ids.len() > MAX_FILES_COPY {
             return Err(ProtoError::Malformed);
         }
     }
@@ -225,6 +260,46 @@ mod tests {
         let mut f = clip_frame("x");
         f.push(0xff);
         assert_eq!(parse_client_binary(&f), Err(ProtoError::Malformed));
+    }
+
+    #[test]
+    fn file_get_e_files_copy_sao_lidos() {
+        assert_eq!(
+            parse_client(r#"{"t":"file_get","id":3}"#),
+            Ok(ClientMsg::FileGet { id: 3 })
+        );
+        assert_eq!(
+            parse_client(r#"{"t":"files_copy","ids":[1,2]}"#),
+            Ok(ClientMsg::FilesCopy { ids: vec![1, 2] })
+        );
+    }
+
+    #[test]
+    fn files_copy_com_mais_de_100_ids_e_recusado() {
+        let ids: Vec<String> = (0..101).map(|i| i.to_string()).collect();
+        let m = format!(r#"{{"t":"files_copy","ids":[{}]}}"#, ids.join(","));
+        assert_eq!(parse_client(&m), Err(ProtoError::Malformed));
+    }
+
+    #[test]
+    fn oferta_vira_json_com_t_file_offer() {
+        let m = ServerMsg::FileOffer {
+            files: vec![crate::files::OfferItem {
+                id: 1,
+                name: "a.csv".into(),
+                size: 10,
+            }],
+            dirs: 1,
+            too_big: vec![],
+        };
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            r#"{"t":"file_offer","files":[{"id":1,"name":"a.csv","size":10}],"dirs":1,"too_big":[]}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ServerMsg::FilesCopied { copied: false }).unwrap(),
+            r#"{"t":"files_copied","copied":false}"#
+        );
     }
 
     #[test]

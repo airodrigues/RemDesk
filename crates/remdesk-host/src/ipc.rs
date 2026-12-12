@@ -541,6 +541,8 @@ async fn pump(
                     FromHelper::Ready { .. } => {}
                     FromHelper::Text(t) => items.push(Out::Text(t)),
                     FromHelper::Binary(b) => items.push(Out::Binary(b)),
+                    // ligado na Tarefa 5 do plano de arquivos
+                    FromHelper::Files(_) => {}
                     FromHelper::View(p) => {
                         if let Ok((layout, m, secure)) = decode_view(&p) {
                             pending_view = Some(View {

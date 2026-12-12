@@ -564,6 +564,8 @@ impl Conn {
             ClientMsg::Monitor { id } => {
                 let _ = self.ctl.send(Ctl::Select(id));
             }
+            // ligados nas Tarefas 4 e 5 do plano de arquivos
+            ClientMsg::FileGet { .. } | ClientMsg::FilesCopy { .. } => {}
             ClientMsg::Keyframe => {
                 let _ = self.ctl.send(Ctl::Keyframe);
             }

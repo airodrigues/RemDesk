@@ -132,6 +132,8 @@ impl Helper {
                 }
             },
             ToHelper::Lock => self.inj.lock(),
+            // ligado na Tarefa 4 do plano de arquivos
+            ToHelper::ClipFiles(_) => {}
             ToHelper::Awake(on) => {
                 self.awake = if on { self.desk.awake() } else { None };
             }

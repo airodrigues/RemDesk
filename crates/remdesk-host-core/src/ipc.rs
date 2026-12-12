@@ -42,6 +42,8 @@ pub enum ToHelper {
     Awake(bool),
     /// Texto da área de transferência que veio da página, para pôr no desktop.
     Clip(String),
+    /// Arquivos que a página mandou (caminhos no desktop), para pôr na área de transferência.
+    ClipFiles(Vec<String>),
 }
 
 /// Do ajudante para o serviço.
@@ -59,6 +61,22 @@ pub enum FromHelper {
     },
     /// Monitores e o mostrado agora (`encode_view`).
     View(Vec<u8>),
+    /// Arquivos que o dono copiou no desktop (caminhos), parte de um lote.
+    Files(Vec<String>),
+}
+
+/// Caminhos separados por `\0` (um caminho do Windows nunca tem `\0`).
+fn encode_paths(paths: &[String]) -> Vec<u8> {
+    paths.join("\0").into_bytes()
+}
+
+fn decode_paths(p: &[u8]) -> Result<Vec<String>, IpcError> {
+    let s = std::str::from_utf8(p).map_err(|_| IpcError::Malformed)?;
+    let v: Vec<String> = s.split('\0').map(String::from).collect();
+    if v.iter().any(|x| x.is_empty()) {
+        return Err(IpcError::Malformed);
+    }
+    Ok(v)
 }
 
 fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
@@ -98,6 +116,7 @@ impl ToHelper {
             ToHelper::Lock => frame(0x07, &[]),
             ToHelper::Awake(on) => frame(0x08, &[*on as u8]),
             ToHelper::Clip(t) => frame(0x09, t.as_bytes()),
+            ToHelper::ClipFiles(v) => frame(0x0A, &encode_paths(v)),
         }
     }
 
@@ -120,6 +139,7 @@ impl ToHelper {
                 _ => return Err(IpcError::Malformed),
             },
             0x09 => ToHelper::Clip(String::from_utf8(p.to_vec()).map_err(|_| IpcError::Malformed)?),
+            0x0A => ToHelper::ClipFiles(decode_paths(p)?),
             k => return Err(IpcError::UnknownKind(k)),
         })
     }
@@ -133,6 +153,7 @@ impl FromHelper {
             FromHelper::Binary(b) => frame(0x82, b),
             FromHelper::BatchEnd { epoch } => frame(0x83, &epoch.to_le_bytes()),
             FromHelper::View(b) => frame(0x84, b),
+            FromHelper::Files(v) => frame(0x85, &encode_paths(v)),
         }
     }
 
@@ -145,6 +166,7 @@ impl FromHelper {
             0x82 => FromHelper::Binary(p.to_vec()),
             0x83 => FromHelper::BatchEnd { epoch: u32_of(p)? },
             0x84 => FromHelper::View(p.to_vec()),
+            0x85 => FromHelper::Files(decode_paths(p)?),
             k => return Err(IpcError::UnknownKind(k)),
         })
     }
@@ -285,6 +307,7 @@ mod tests {
             FromHelper::Binary(vec![9; 100]),
             FromHelper::BatchEnd { epoch: 3 },
             FromHelper::View(vec![7, 7]),
+            FromHelper::Files(vec!["C:\\a ção.txt".into(), "D:\\b".into()]),
         ]
     }
 
@@ -306,6 +329,26 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert_eq!(ToHelper::decode(f[0].0, &f[0].1), Ok(m));
         assert_eq!(ToHelper::decode(0x09, &[0xff]), Err(IpcError::Malformed));
+    }
+
+    #[test]
+    fn clip_files_e_files_vao_e_voltam() {
+        let m = ToHelper::ClipFiles(vec!["C:\\x\\a.png".into(), "C:\\b ç.txt".into()]);
+        let f = read_all(&m.encode());
+        assert_eq!(f[0].0, 0x0A);
+        assert_eq!(ToHelper::decode(f[0].0, &f[0].1), Ok(m));
+        let m = FromHelper::Files(vec!["C:\\a".into()]);
+        let f = read_all(&m.encode());
+        assert_eq!(f[0].0, 0x85);
+        assert_eq!(FromHelper::decode(f[0].0, &f[0].1), Ok(m));
+    }
+
+    #[test]
+    fn caminho_vazio_ou_utf8_invalido_e_recusado() {
+        assert_eq!(ToHelper::decode(0x0A, &[]), Err(IpcError::Malformed));
+        assert_eq!(ToHelper::decode(0x0A, b"a\0\0b"), Err(IpcError::Malformed));
+        assert_eq!(ToHelper::decode(0x0A, &[0xff]), Err(IpcError::Malformed));
+        assert_eq!(FromHelper::decode(0x85, &[]), Err(IpcError::Malformed));
     }
 
     #[test]

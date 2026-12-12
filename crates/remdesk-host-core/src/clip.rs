@@ -10,11 +10,31 @@ pub fn to_windows_newlines(s: &str) -> String {
 #[derive(Default)]
 pub struct ClipMemory {
     last: Option<String>,
+    /// Os arquivos que a página mandou por último; valem uma vez só (o dono pode copiar os
+    /// mesmos arquivos de novo de propósito).
+    page_files: Option<Vec<String>>,
 }
 
 impl ClipMemory {
     pub const fn new() -> Self {
-        ClipMemory { last: None }
+        ClipMemory {
+            last: None,
+            page_files: None,
+        }
+    }
+
+    /// Os arquivos que a página mandou e que foram postos no desktop.
+    pub fn from_page_files(&mut self, paths: &[String]) {
+        self.page_files = Some(paths.to_vec());
+    }
+
+    /// O desktop tem estes arquivos copiados: `true` se eles devem ir à página (não são os que
+    /// acabaram de vir dela).
+    pub fn desktop_files_changed(&mut self, paths: &[String]) -> bool {
+        match self.page_files.take() {
+            Some(p) if p == paths => false,
+            _ => true,
+        }
     }
 
     /// O texto que a página mandou e que foi posto no desktop.
@@ -35,6 +55,23 @@ impl ClipMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arquivos_da_pagina_nao_voltam_uma_vez() {
+        let mut m = ClipMemory::new();
+        m.from_page_files(&["C:/a".into()]);
+        assert!(!m.desktop_files_changed(&["C:/a".into()]));
+        assert!(m.desktop_files_changed(&["C:/a".into()]));
+    }
+
+    #[test]
+    fn mesma_copia_do_dono_vale_de_novo() {
+        let mut m = ClipMemory::new();
+        assert!(m.desktop_files_changed(&["C:/b".into()]));
+        assert!(m.desktop_files_changed(&["C:/b".into()]));
+        m.from_page_files(&["C:/a".into()]);
+        assert!(m.desktop_files_changed(&["C:/c".into()]));
+    }
 
     #[test]
     fn quebras_de_linha_viram_as_do_windows() {
