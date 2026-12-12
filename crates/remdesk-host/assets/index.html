@@ -673,7 +673,18 @@ function sincronizaCampo() {
   let p = 0;
   while (p < v.length && p < enviadoCampo.length && v[p] === enviadoCampo[p]) p++;
   if (enviadoCampo.length > p) apagar(enviadoCampo.length - p);
-  if (v.length > p) enviar({ t: "text", s: v.slice(p) });
+  if (v.length > p) {
+    // a quebra de linha do teclado do celular é o Enter: vai como a tecla, não como texto
+    const partes = v.slice(p).split("\n");
+    partes.forEach((t, i) => {
+      if (i > 0) {
+        const k = { code: "Enter", key: "Enter", ctrl: false, alt: false, meta: false, altgr: false };
+        enviar({ t: "key", ...k, down: true });
+        enviar({ t: "key", ...k, down: false });
+      }
+      if (t) enviar({ t: "text", s: t });
+    });
+  }
   enviadoCampo = v;
   // o campo não cresce sem limite, e volta ao começo se o Apagar comeu o "x "
   if (v.length < BASE.length || v.length > 200) zeraCampo();
