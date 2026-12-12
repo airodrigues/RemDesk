@@ -484,6 +484,9 @@ pub trait Injector: Send {
     fn send(&mut self, evs: &[crate::inject::Ev]);
     /// Bloqueia a sessão do Windows (botão "Bloquear").
     fn lock(&mut self) {}
+    /// Põe na área de transferência do desktop o texto que veio da página, na mesma fila das
+    /// teclas (chega antes do Ctrl+V que vem depois).
+    fn set_clipboard(&mut self, _text: String) {}
 }
 
 pub struct Session {
@@ -551,6 +554,10 @@ impl Injector for RealInjector {
             // SAFETY: sem argumentos; o Windows bloqueia a sessão.
             let _ = unsafe { windows::Win32::System::Shutdown::LockWorkStation() };
         });
+    }
+
+    fn set_clipboard(&mut self, text: String) {
+        self.0.run(move || crate::clipboard::set_from_page(&text));
     }
 }
 
@@ -773,6 +780,8 @@ pub mod fake {
         pub locks: Arc<AtomicU64>,
         /// O ambiente "à vista" deste desktop falso.
         pub desktop: Arc<Mutex<Option<String>>>,
+        /// Textos postos na área de transferência, com quantos eventos já tinham chegado.
+        pub clips: Arc<Mutex<Vec<(usize, String)>>>,
     }
 
     impl FakeDesk {
@@ -783,11 +792,16 @@ pub mod fake {
                 stats: Arc::default(),
                 locks: Arc::default(),
                 desktop: Arc::new(Mutex::new(Some("Default".into()))),
+                clips: Arc::default(),
             }
         }
     }
 
-    struct FakeInjector(Arc<Mutex<Vec<crate::inject::Ev>>>, Arc<AtomicU64>);
+    struct FakeInjector(
+        Arc<Mutex<Vec<crate::inject::Ev>>>,
+        Arc<AtomicU64>,
+        Arc<Mutex<Vec<(usize, String)>>>,
+    );
 
     impl Injector for FakeInjector {
         fn send(&mut self, evs: &[crate::inject::Ev]) {
@@ -795,6 +809,10 @@ pub mod fake {
         }
         fn lock(&mut self) {
             self.1.fetch_add(1, Ordering::SeqCst);
+        }
+        fn set_clipboard(&mut self, text: String) {
+            let n = self.0.lock().unwrap().len();
+            self.2.lock().unwrap().push((n, text));
         }
     }
 
@@ -811,7 +829,11 @@ pub mod fake {
             })
         }
         fn injector(&self) -> Box<dyn Injector> {
-            Box::new(FakeInjector(self.events.clone(), self.locks.clone()))
+            Box::new(FakeInjector(
+                self.events.clone(),
+                self.locks.clone(),
+                self.clips.clone(),
+            ))
         }
         fn input_desktop(&self) -> Option<String> {
             self.desktop.lock().unwrap().clone()

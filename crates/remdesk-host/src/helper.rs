@@ -135,8 +135,17 @@ impl Helper {
             ToHelper::Awake(on) => {
                 self.awake = if on { self.desk.awake() } else { None };
             }
-            // a Tarefa 4 põe o texto no desktop
-            ToHelper::Clip(_) => {}
+            ToHelper::Clip(t) => {
+                // nas telas de senha não há onde colar: descarta
+                if crate::desktop::is_secure(self.desk.input_desktop().as_deref()) {
+                    crate::log(&format!(
+                        "área de transferência: texto de {} bytes descartado (tela segura)",
+                        t.len()
+                    ));
+                } else {
+                    self.inj.set_clipboard(t);
+                }
+            }
         }
         true
     }

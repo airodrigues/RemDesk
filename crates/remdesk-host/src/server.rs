@@ -701,6 +701,13 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
                     Err(ProtoError::Malformed) => {}
                     Err(ProtoError::TooBig) => break,
                 },
+                // a área de transferência do aparelho; grande demais ou fora do formato é
+                // ignorado (o dono pode ter copiado algo enorme por engano)
+                Ok(Some(Ok(Message::Binary(b)))) => {
+                    if let Ok(proto::ClientBin::Clip(t)) = proto::parse_client_binary(&b) {
+                        c.inj.set_clipboard(t);
+                    }
+                }
                 Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) | Ok(None) => break,
                 // a resposta ao Ping e outras: só contam como "a página está viva"
                 Ok(Some(Ok(_))) => {}
@@ -1419,6 +1426,56 @@ mod tests {
         .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(desk.events.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn texto_colado_chega_antes_do_ctrl_v() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("colar", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        ws.send(Message::Binary(proto::clip_frame("ação\nlinha 2").into()))
+            .await
+            .unwrap();
+        for k in [
+            r#"{"t":"key","code":"ControlLeft","key":"Control","down":true,"ctrl":true,"alt":false,"meta":false,"altgr":false}"#,
+            r#"{"t":"key","code":"KeyV","key":"v","down":true,"ctrl":true,"alt":false,"meta":false,"altgr":false}"#,
+        ] {
+            ws.send(Message::text(k)).await.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let clips = desk.clips.lock().unwrap().clone();
+        assert_eq!(clips, vec![(0, "ação\nlinha 2".to_string())]);
+        assert_eq!(
+            desk.events.lock().unwrap().len(),
+            2,
+            "Ctrl e V chegaram depois"
+        );
+    }
+
+    #[tokio::test]
+    async fn texto_grande_demais_da_pagina_e_ignorado() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("colar-grande", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        let big = "a".repeat(proto::MAX_CLIP + 1);
+        ws.send(Message::Binary(proto::clip_frame(&big).into()))
+            .await
+            .unwrap();
+        ws.send(Message::text(r#"{"t":"ping","t0":1}"#))
+            .await
+            .unwrap();
+        wait_text(&mut ws, "pong").await;
+        assert!(desk.clips.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -413,6 +413,9 @@ impl Injector for RemoteInjector {
     fn lock(&mut self) {
         self.0.send(&ToHelper::Lock);
     }
+    fn set_clipboard(&mut self, text: String) {
+        self.0.send(&ToHelper::Clip(text));
+    }
 }
 
 struct AwakeGuard(Arc<Hub>);
@@ -699,6 +702,30 @@ mod tests {
         inj.lock();
         until(|| fake.events.lock().unwrap().contains(&CTRL)).await;
         until(|| fake.locks.load(std::sync::atomic::Ordering::SeqCst) == 1).await;
+    }
+
+    #[tokio::test]
+    async fn texto_da_pagina_chega_ao_ajudante_antes_das_teclas_e_nao_nas_telas_seguras() {
+        let hub = Hub::new();
+        let fake = Arc::new(FakeDesk::new(50));
+        let _h = helper(&hub, fake.clone());
+        let desk = RemoteDesk::new(hub.clone());
+        let mut s = desk.start();
+        next_batch(&mut s).await;
+        let mut inj = desk.injector();
+        inj.set_clipboard("oi".into());
+        inj.send(&[CTRL]);
+        until(|| fake.events.lock().unwrap().contains(&CTRL)).await;
+        assert_eq!(
+            fake.clips.lock().unwrap().clone(),
+            vec![(0, "oi".to_string())]
+        );
+        // na tela de senha o texto é descartado
+        *fake.desktop.lock().unwrap() = Some("Winlogon".into());
+        inj.set_clipboard("senha".into());
+        inj.send(&[CTRL]);
+        until(|| fake.events.lock().unwrap().len() == 2).await;
+        assert_eq!(fake.clips.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
