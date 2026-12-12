@@ -1533,7 +1533,11 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
   - **5 e 10:** conferidos no navegador embutido na Tarefa 12.
   - **7 e 9:** conferidos pelo dono no notebook na Tarefa 12 (clique no lugar nos dois monitores; o Ctrl não fica preso).
   - **Feitos pelo dono na Tarefa 12, antes do roteiro:** 1 (notebook no Wi-Fi: 9 ms), 8 (acentos no Bloco de Notas e no Claude), 11 (S25 pelo 5G: 46 ms).
-- [ ] **Step 4: Entregar ao dono o roteiro** dos aceites 1, 2, 3 (aparelho com o Tailscale desligado), 6, 8 e 11, e do **R11** (notebook no 4G/5G; ler o painel; `tailscale ping desktop-air` diz se o caminho é direto). **Se o R11 falhar:** ajustar qualidade e resolução; se for retransmissão, investigar a rede.
+- [x] **Step 4 (feito com o dono em 2026-12-11, das 22:06 às 22:20, com a senha definitiva dele, definida por ele no terminal):**
+  - **3, última frase:** com o Tailscale desligado no aparelho, a página não abre; ligado, abre.
+  - **6:** cronômetro do Windows rodando, aba fechada por uns 2 minutos, senha de novo: o cronômetro continuou e a tela estava como ficou.
+  - **2 e R11:** notebook no roteador do S25, pelo 5G (fraco dentro de casa). `tailscale ping desktop-air`: caminho **direto** (pelo IP da internet de casa), 29 ms. Diagnóstico: **atraso de 55 ms (comando 27 + imagem 28)**, dentro do limite de 80 ms mais os 29 ms da rede; 10,4 Mbit/s; 2 quadros por segundo com a tela quase parada (só digitação; o vídeo só manda o que muda). **O dono:** "está bem rápido de navegar… nem dá pra sentir diferença do wifi… praticamente instantâneo". O R11 passou.
+- [ ] ~~**Step 4: Entregar ao dono o roteiro**~~ dos aceites 1, 2, 3 (aparelho com o Tailscale desligado), 6, 8 e 11, e do **R11** (notebook no 4G/5G; ler o painel; `tailscale ping desktop-air` diz se o caminho é direto). **Se o R11 falhar:** ajustar qualidade e resolução; se for retransmissão, investigar a rede.
 - [ ] **Step 5: Registrar no `AGENTS.md`** e commitar. O dono confirma o começo da etapa 2.
 
 ---
