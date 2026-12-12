@@ -2,6 +2,7 @@
 //! tudo compila e testa em qualquer sistema.
 
 pub mod accesslog;
+pub mod clip;
 pub mod config;
 pub mod geometry;
 pub mod identity;

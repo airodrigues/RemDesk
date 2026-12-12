@@ -40,6 +40,8 @@ pub enum ToHelper {
     Lock,
     /// Pede (ou devolve) a tela acordada.
     Awake(bool),
+    /// Texto da área de transferência que veio da página, para pôr no desktop.
+    Clip(String),
 }
 
 /// Do ajudante para o serviço.
@@ -95,6 +97,7 @@ impl ToHelper {
             ToHelper::Inject(b) => frame(0x06, b),
             ToHelper::Lock => frame(0x07, &[]),
             ToHelper::Awake(on) => frame(0x08, &[*on as u8]),
+            ToHelper::Clip(t) => frame(0x09, t.as_bytes()),
         }
     }
 
@@ -116,6 +119,7 @@ impl ToHelper {
                 [1] => ToHelper::Awake(true),
                 _ => return Err(IpcError::Malformed),
             },
+            0x09 => ToHelper::Clip(String::from_utf8(p.to_vec()).map_err(|_| IpcError::Malformed)?),
             k => return Err(IpcError::UnknownKind(k)),
         })
     }
@@ -293,6 +297,15 @@ mod tests {
         }
         r.finish().unwrap();
         out
+    }
+
+    #[test]
+    fn texto_da_area_de_transferencia_vai_ao_ajudante() {
+        let m = ToHelper::Clip("ação 😀".into());
+        let f = read_all(&m.encode());
+        assert_eq!(f.len(), 1);
+        assert_eq!(ToHelper::decode(f[0].0, &f[0].1), Ok(m));
+        assert_eq!(ToHelper::decode(0x09, &[0xff]), Err(IpcError::Malformed));
     }
 
     #[test]

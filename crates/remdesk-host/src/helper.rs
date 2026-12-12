@@ -135,6 +135,8 @@ impl Helper {
             ToHelper::Awake(on) => {
                 self.awake = if on { self.desk.awake() } else { None };
             }
+            // a Tarefa 4 põe o texto no desktop
+            ToHelper::Clip(_) => {}
         }
         true
     }

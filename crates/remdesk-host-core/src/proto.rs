@@ -103,6 +103,10 @@ pub enum ServerMsg {
         ts_us: u64,
     },
     TakenOver,
+    /// O texto copiado no desktop passa do limite e não foi mandado.
+    ClipTooBig {
+        bytes: u64,
+    },
 }
 
 /// Maior mensagem de texto aceita da página, em bytes.
@@ -132,6 +136,29 @@ pub fn parse_client(text: &str) -> Result<ClientMsg, ProtoError> {
 const KIND_VIDEO: u8 = 1;
 const KIND_REFINE: u8 = 2;
 const KIND_CURSOR: u8 = 3;
+const KIND_CLIP: u8 = 4;
+/// Maior texto da área de transferência, em bytes de UTF-8, nas duas direções.
+pub const MAX_CLIP: usize = 1 << 20;
+const HEADER: usize = 10;
+
+/// Mensagens binárias que a página manda.
+#[derive(Debug, PartialEq)]
+pub enum ClientBin {
+    /// Texto da área de transferência do aparelho, para pôr no desktop.
+    Clip(String),
+}
+
+pub fn parse_client_binary(b: &[u8]) -> Result<ClientBin, ProtoError> {
+    if b.len() < HEADER || b[0] != KIND_CLIP {
+        return Err(ProtoError::Malformed);
+    }
+    let data = &b[HEADER..];
+    if data.len() > MAX_CLIP {
+        return Err(ProtoError::TooBig);
+    }
+    let text = std::str::from_utf8(data).map_err(|_| ProtoError::Malformed)?;
+    Ok(ClientBin::Clip(text.to_string()))
+}
 
 fn with_header(kind: u8, flag: u8, capture_us: u64, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(10 + data.len());
@@ -151,6 +178,11 @@ pub fn refine_frame(capture_us: u64, png: &[u8]) -> Vec<u8> {
     with_header(KIND_REFINE, 0, capture_us, png)
 }
 
+/// `[4, 0, zeros (8 bytes), texto em UTF-8]`: a área de transferência, nas duas direções.
+pub fn clip_frame(text: &str) -> Vec<u8> {
+    with_header(KIND_CLIP, 0, 0, text.as_bytes())
+}
+
 /// `[3, 0, ponto quente x, y, largura, altura (2 bytes LE cada), RGBA]`
 pub fn cursor_shape(hot_x: u16, hot_y: u16, w: u16, h: u16, rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(10 + rgba.len());
@@ -165,6 +197,43 @@ pub fn cursor_shape(hot_x: u16, hot_y: u16, w: u16, h: u16, rgba: &[u8]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texto_da_area_de_transferencia_vai_e_volta_em_binario() {
+        let f = clip_frame("ação 😀\r\nlinha 2");
+        assert_eq!(
+            parse_client_binary(&f),
+            Ok(ClientBin::Clip("ação 😀\r\nlinha 2".into()))
+        );
+    }
+
+    #[test]
+    fn area_de_transferencia_aceita_1_mb_e_recusa_um_byte_a_mais() {
+        assert!(parse_client_binary(&clip_frame(&"a".repeat(MAX_CLIP))).is_ok());
+        assert_eq!(
+            parse_client_binary(&clip_frame(&"a".repeat(MAX_CLIP + 1))),
+            Err(ProtoError::TooBig)
+        );
+    }
+
+    #[test]
+    fn binario_fora_do_formato_e_recusado() {
+        assert_eq!(parse_client_binary(&[4, 0, 0]), Err(ProtoError::Malformed));
+        let mut f = clip_frame("x");
+        f[0] = 1;
+        assert_eq!(parse_client_binary(&f), Err(ProtoError::Malformed));
+        let mut f = clip_frame("x");
+        f.push(0xff);
+        assert_eq!(parse_client_binary(&f), Err(ProtoError::Malformed));
+    }
+
+    #[test]
+    fn aviso_de_texto_grande_demais() {
+        assert_eq!(
+            serde_json::to_string(&ServerMsg::ClipTooBig { bytes: 5 }).unwrap(),
+            r#"{"t":"clip_too_big","bytes":5}"#
+        );
+    }
 
     #[test]
     fn le_as_mensagens_da_pagina() {
