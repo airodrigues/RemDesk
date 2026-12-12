@@ -73,6 +73,36 @@ pub(crate) fn current_user_sid() -> Result<String, String> {
     }
 }
 
+/// Quantos poderes especiais (privilégios) o token deste processo tem: o ajudante anota no
+/// registro, para conferir que ele roda sem os que não usa.
+pub fn own_privileges() -> String {
+    use windows::Win32::Security::{TokenPrivileges, TOKEN_PRIVILEGES};
+    // SAFETY: lê o token do próprio processo num buffer do tamanho que o Windows pediu.
+    unsafe {
+        let mut tok = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
+            return "?".into();
+        }
+        let mut len = 0u32;
+        let _ = GetTokenInformation(tok, TokenPrivileges, None, 0, &mut len);
+        let mut buf = vec![0u8; len as usize];
+        let r = GetTokenInformation(
+            tok,
+            TokenPrivileges,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            len,
+            &mut len,
+        );
+        let _ = CloseHandle(tok);
+        if r.is_err() {
+            return "?".into();
+        }
+        (*(buf.as_ptr() as *const TOKEN_PRIVILEGES))
+            .PrivilegeCount
+            .to_string()
+    }
+}
+
 /// Atributos de segurança montados de um texto SDDL; liberados ao sair de cena.
 pub(crate) struct Security {
     sd: PSECURITY_DESCRIPTOR,
@@ -382,9 +412,9 @@ impl Launcher for SessionLauncher {
 
     fn launch(&self, session: u32, args: &[String]) -> Result<Box<dyn Child>, String> {
         use windows::Win32::Security::{
-            DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenPrimary,
-            TokenSessionId, TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
-            TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+            CreateRestrictedToken, DuplicateTokenEx, SecurityImpersonation, SetTokenInformation,
+            TokenPrimary, TokenSessionId, DISABLE_MAX_PRIVILEGE, TOKEN_ACCESS_MASK,
+            TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
         };
         use windows::Win32::System::Threading::{
             CreateProcessAsUserW, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
@@ -430,6 +460,30 @@ impl Launcher for SessionLauncher {
                 let _ = CloseHandle(copy);
                 return Err(e.to_string());
             }
+            // O ajudante continua sendo a conta do sistema (é o que abre a tela de login, a
+            // tela bloqueada e a janela de permissão), mas sem os poderes especiais que ela traz
+            // e que ele não usa (depurar processos, agir como parte do sistema, trocar dono de
+            // arquivos, carregar drivers…): fica só o de atravessar pastas.
+            let mut lean = HANDLE::default();
+            let copy = match CreateRestrictedToken(
+                copy,
+                DISABLE_MAX_PRIVILEGE,
+                None,
+                None,
+                None,
+                &mut lean,
+            ) {
+                Ok(()) => {
+                    let _ = CloseHandle(copy);
+                    lean
+                }
+                Err(e) => {
+                    crate::log(&format!(
+                        "não consegui tirar os poderes especiais do ajudante ({e}); ele vai com todos"
+                    ));
+                    copy
+                }
+            };
             let si = STARTUPINFOW {
                 cb: std::mem::size_of::<STARTUPINFOW>() as u32,
                 lpDesktop: PWSTR(desk.as_mut_ptr()),

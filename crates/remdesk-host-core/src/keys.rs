@@ -130,8 +130,10 @@ const TABLE: &[(&str, Scan)] = &[
     ("F8", n(0x42)),
     ("F9", n(0x43)),
     ("F10", n(0x44)),
-    ("Pause", n(0x45)),
-    ("NumLock", e(0x45)),
+    // ao contrário do que a convenção das mensagens do Windows sugere: pelo SendInput, o 0x45
+    // sem prefixo é o NumLock, e com o prefixo estendido é a Pause (conferido no desktop)
+    ("Pause", e(0x45)),
+    ("NumLock", n(0x45)),
     ("ScrollLock", n(0x46)),
     ("Numpad7", n(0x47)),
     ("Home", e(0x47)),
@@ -376,6 +378,26 @@ mod tests {
             assert!(s.is_some(), "{c}");
             assert!(vistos.insert(s), "código repetido: {c}");
         }
+    }
+
+    #[test]
+    fn numlock_e_pause_como_o_windows_recebe_por_codigo_de_varredura() {
+        // conferido no desktop com `remdesk diag-input --numlock`: o 0x45 sem o prefixo
+        // estendido liga e desliga o NumLock; com o prefixo, não
+        assert_eq!(
+            scan_of("NumLock"),
+            Some(Scan {
+                code: 0x45,
+                extended: false
+            })
+        );
+        assert_eq!(
+            scan_of("Pause"),
+            Some(Scan {
+                code: 0x45,
+                extended: true
+            })
+        );
     }
 
     #[test]

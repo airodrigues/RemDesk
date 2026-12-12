@@ -127,6 +127,25 @@ mod win {
 
     pub fn input(e: Ev) -> INPUT {
         match e {
+            // A Pause é, no teclado, uma sequência especial (E1 1D 45) que o SendInput não
+            // manda por código de varredura: vai pelo código virtual. Conferido no desktop com
+            // `remdesk diag-input --numlock`.
+            Ev::Key {
+                code: 0x45,
+                extended: true,
+                up,
+            } => {
+                let mut i = key(
+                    0x45,
+                    if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        KEYBD_EVENT_FLAGS(0)
+                    },
+                );
+                i.Anonymous.ki.wVk = VK_PAUSE;
+                i
+            }
             Ev::Key { code, extended, up } => {
                 let mut f = KEYEVENTF_SCANCODE;
                 if extended {
@@ -184,6 +203,21 @@ pub use win::send;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pause_vai_pelo_codigo_virtual() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_SCANCODE, VK_PAUSE};
+        let scan = remdesk_host_core::keys::scan_of("Pause").unwrap();
+        let i = super::win::input(super::Ev::Key {
+            code: scan.code,
+            extended: scan.extended,
+            up: false,
+        });
+        // SAFETY: montado como teclado.
+        let ki = unsafe { i.Anonymous.ki };
+        assert_eq!(ki.wVk, VK_PAUSE);
+        assert_eq!(ki.dwFlags.0 & KEYEVENTF_SCANCODE.0, 0);
+    }
+
     use super::*;
     use remdesk_host_core::geometry::Monitor;
     use remdesk_host_core::keys::Scan;

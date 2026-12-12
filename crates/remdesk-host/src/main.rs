@@ -324,8 +324,9 @@ fn helper(a: Args) -> Result<(), String> {
     rt.block_on(async {
         let c = service::connect_to_service(&pipe, server_pid).await?;
         log(&format!(
-            "ajudante ligado ao serviço (processo {})",
-            std::process::id()
+            "ajudante ligado ao serviço (processo {}; poderes especiais: {})",
+            std::process::id(),
+            service::own_privileges()
         ));
         helper::serve_helper(c, Arc::new(pipeline::RealDesk), std::process::id()).await;
         log("canal com o serviço fechado; ajudante encerrando");

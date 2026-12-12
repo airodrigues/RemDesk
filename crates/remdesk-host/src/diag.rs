@@ -379,6 +379,45 @@ pub mod input {
                 ));
                 Ok(())
             }
+            "numlock" => {
+                // M10: confere os códigos de Pause e NumLock da tabela. Com a tecla apertada,
+                // o Windows diz qual tecla ele acha que é; o estado do NumLock volta como estava.
+                use windows::Win32::UI::Input::KeyboardAndMouse::{
+                    GetKeyState, VK_NUMLOCK, VK_PAUSE,
+                };
+                // SAFETY: só lê o estado da tecla.
+                let on = || unsafe { GetKeyState(VK_NUMLOCK.0 as i32) } & 1 != 0;
+                let th = crate::desktop::DesktopThread::new();
+                let start = on();
+                let mut seen = Vec::new();
+                for (code, k) in [("NumLock", "NumLock"), ("Pause", "Pause")] {
+                    let mut p = Pressed::new();
+                    let d = key(code, k, true, false, false, false);
+                    let u = key(code, k, false, false, false, false);
+                    via_desktop(&th, events(&p.key(classify(&d, KeyMode::PositionOnly))));
+                    std::thread::sleep(Duration::from_millis(50));
+                    let (n, pz) = (held(VK_NUMLOCK.0), held(VK_PAUSE.0));
+                    via_desktop(&th, events(&p.key(classify(&u, KeyMode::PositionOnly))));
+                    std::thread::sleep(Duration::from_millis(100));
+                    seen.push(format!("{code}: o Windows viu NumLock={n}, Pause={pz}"));
+                }
+                // volta o NumLock como estava antes
+                if on() != start {
+                    let mut p = Pressed::new();
+                    let d = key("NumLock", "NumLock", true, false, false, false);
+                    let u = key("NumLock", "NumLock", false, false, false, false);
+                    let mut evs = events(&p.key(classify(&d, KeyMode::PositionOnly)));
+                    evs.extend(events(&p.key(classify(&u, KeyMode::PositionOnly))));
+                    via_desktop(&th, evs);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                log(&format!(
+                    "{}; esperado: NumLock só no NumLock e Pause só na Pause. NumLock no fim igual ao começo: {}",
+                    seen.join("; "),
+                    on() == start
+                ));
+                Ok(())
+            }
             "roda" => {
                 countdown();
                 // três dentes para baixo, espera, três para cima
