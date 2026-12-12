@@ -253,6 +253,7 @@ function iniciar(token) {
   sessionStorage.setItem(GUARDA, token);
   assumida = false;
   caiuEm = 0;
+  faixa(""); // o aviso da conexão anterior ("Outro aparelho assumiu…") não fica
   mostraTrabalho(true);
   aplicaTamanho();
   abrir();
