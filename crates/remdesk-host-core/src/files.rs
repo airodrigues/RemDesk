@@ -153,11 +153,6 @@ impl Offers {
         for e in entries {
             if e.is_dir {
                 out.dirs += 1;
-            } else if e.size > MAX_FILE {
-                out.too_big.push(TooBig {
-                    name: e.name,
-                    size: e.size,
-                });
             } else {
                 self.next_id = self.next_id.wrapping_add(1);
                 let id = self.next_id;
