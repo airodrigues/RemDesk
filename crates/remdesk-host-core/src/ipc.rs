@@ -49,6 +49,8 @@ pub enum ToHelper {
         paths: Vec<String>,
         png: Option<Vec<u8>>,
     },
+    /// Liga ou desliga a captura do som.
+    Audio(bool),
 }
 
 /// Do ajudante para o serviço.
@@ -71,6 +73,8 @@ pub enum FromHelper {
     /// A área de transferência mudou e o ajudante não leu nada: o serviço olha com a conta do
     /// dono (o ajudante não enxerga listas de arquivos).
     ClipProbe,
+    /// Um quadro de som já pronto para a página (`proto::audio_frame`), fora dos lotes do vídeo.
+    Audio(Vec<u8>),
 }
 
 /// Caminhos separados por `\0` (um caminho do Windows nunca tem `\0`).
@@ -132,6 +136,7 @@ impl ToHelper {
                 p.extend(encode_paths(paths));
                 frame(0x0A, &p)
             }
+            ToHelper::Audio(on) => frame(0x0B, &[*on as u8]),
         }
     }
 
@@ -162,6 +167,11 @@ impl ToHelper {
                     png: (n > 0).then(|| img.to_vec()),
                 }
             }
+            0x0B => match p {
+                [0] => ToHelper::Audio(false),
+                [1] => ToHelper::Audio(true),
+                _ => return Err(IpcError::Malformed),
+            },
             k => return Err(IpcError::UnknownKind(k)),
         })
     }
@@ -177,6 +187,7 @@ impl FromHelper {
             FromHelper::View(b) => frame(0x84, b),
             FromHelper::Files(v) => frame(0x85, &encode_paths(v)),
             FromHelper::ClipProbe => frame(0x86, &[]),
+            FromHelper::Audio(b) => frame(0x87, b),
         }
     }
 
@@ -191,6 +202,7 @@ impl FromHelper {
             0x84 => FromHelper::View(p.to_vec()),
             0x85 => FromHelper::Files(decode_paths(p)?),
             0x86 => empty(p).map(|_| FromHelper::ClipProbe)?,
+            0x87 => FromHelper::Audio(p.to_vec()),
             k => return Err(IpcError::UnknownKind(k)),
         })
     }
@@ -321,6 +333,8 @@ mod tests {
             ToHelper::Lock,
             ToHelper::Awake(true),
             ToHelper::Awake(false),
+            ToHelper::Audio(true),
+            ToHelper::Audio(false),
         ]
     }
 
@@ -333,6 +347,7 @@ mod tests {
             FromHelper::View(vec![7, 7]),
             FromHelper::Files(vec!["C:\\a ção.txt".into(), "D:\\b".into()]),
             FromHelper::ClipProbe,
+            FromHelper::Audio(vec![5, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9]),
         ]
     }
 
@@ -345,6 +360,19 @@ mod tests {
         }
         r.finish().unwrap();
         out
+    }
+
+    #[test]
+    fn audio_vai_e_volta_pelo_canal() {
+        for m in [ToHelper::Audio(true), ToHelper::Audio(false)] {
+            let f = read_all(&m.encode());
+            assert_eq!(ToHelper::decode(f[0].0, &f[0].1), Ok(m));
+        }
+        assert_eq!(ToHelper::decode(0x0B, &[2]), Err(IpcError::Malformed));
+        let a = FromHelper::Audio(vec![5; 30]);
+        let f = read_all(&a.encode());
+        assert_eq!(f[0].0, 0x87);
+        assert_eq!(FromHelper::decode(f[0].0, &f[0].1), Ok(a));
     }
 
     #[test]

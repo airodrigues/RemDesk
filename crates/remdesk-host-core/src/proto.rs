@@ -57,6 +57,10 @@ pub enum ClientMsg {
     FilesCopy {
         ids: Vec<u32>,
     },
+    /// Liga ou desliga o som do desktop para esta conexão.
+    Audio {
+        on: bool,
+    },
 }
 
 /// O máximo de arquivos num `files_copy`.
@@ -173,6 +177,7 @@ const KIND_VIDEO: u8 = 1;
 const KIND_REFINE: u8 = 2;
 const KIND_CURSOR: u8 = 3;
 const KIND_CLIP: u8 = 4;
+const KIND_AUDIO: u8 = 5;
 /// Maior texto da área de transferência, em bytes de UTF-8, nas duas direções.
 pub const MAX_CLIP: usize = 1 << 20;
 const HEADER: usize = 10;
@@ -219,6 +224,11 @@ pub fn clip_frame(text: &str) -> Vec<u8> {
     with_header(KIND_CLIP, 0, 0, text.as_bytes())
 }
 
+/// `[5, 0, instante da captura em µs (8 bytes, LE), PCM 48 kHz estéreo 16 bits LE]`
+pub fn audio_frame(capture_us: u64, pcm: &[u8]) -> Vec<u8> {
+    with_header(KIND_AUDIO, 0, capture_us, pcm)
+}
+
 /// `[3, 0, ponto quente x, y, largura, altura (2 bytes LE cada), RGBA]`
 pub fn cursor_shape(hot_x: u16, hot_y: u16, w: u16, h: u16, rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(10 + rgba.len());
@@ -233,6 +243,33 @@ pub fn cursor_shape(hot_x: u16, hot_y: u16, w: u16, h: u16, rgba: &[u8]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quadro_de_som_tem_cabecalho_tipo_5() {
+        let pcm = [1u8, 2, 3, 4];
+        let f = audio_frame(0x0102_0304_0506_0708, &pcm);
+        assert_eq!(f.len(), 10 + 4);
+        assert_eq!(f[0], 5);
+        assert_eq!(f[1], 0);
+        assert_eq!(
+            u64::from_le_bytes(f[2..10].try_into().unwrap()),
+            0x0102_0304_0506_0708
+        );
+        assert_eq!(&f[10..], &pcm);
+    }
+
+    #[test]
+    fn audio_on_off_e_lido() {
+        assert_eq!(
+            parse_client(r#"{"t":"audio","on":true}"#),
+            Ok(ClientMsg::Audio { on: true })
+        );
+        assert_eq!(
+            parse_client(r#"{"t":"audio","on":false}"#),
+            Ok(ClientMsg::Audio { on: false })
+        );
+        assert!(parse_client(r#"{"t":"audio"}"#).is_err());
+    }
 
     #[test]
     fn texto_da_area_de_transferencia_vai_e_volta_em_binario() {
