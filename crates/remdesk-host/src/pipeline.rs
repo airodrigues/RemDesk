@@ -89,6 +89,42 @@ pub struct Video<S: ScreenSource, E: VideoEncoder> {
     shape: Option<PointerShape>,
     view: Arc<Mutex<View>>,
     stats: Arc<Stats>,
+    clip: Option<ClipWatch>,
+}
+
+/// A área de transferência do desktop, vista pela thread de vídeo.
+pub trait ClipSource: Send {
+    /// Muda a cada gravação na área de transferência.
+    fn sequence(&mut self) -> u32;
+    /// O texto que está lá; `None` sem texto.
+    fn read(&mut self) -> Option<String>;
+    /// `true` se este texto deve ir à página (não é o último que passou).
+    fn changed(&mut self, text: &str) -> bool;
+}
+
+/// De quanto em quanto tempo a área de transferência é olhada (o mesmo ritmo do ambiente à
+/// vista).
+const CLIP_POLL: Duration = Duration::from_millis(250);
+
+struct ClipWatch {
+    src: Box<dyn ClipSource>,
+    seq: u32,
+    next: Option<Instant>,
+}
+
+/// A área de transferência de verdade, com a memória do processo contra eco.
+pub struct RealClip;
+
+impl ClipSource for RealClip {
+    fn sequence(&mut self) -> u32 {
+        crate::clipboard::sequence()
+    }
+    fn read(&mut self) -> Option<String> {
+        crate::clipboard::read_text()
+    }
+    fn changed(&mut self, text: &str) -> bool {
+        crate::clipboard::memory().desktop_changed(text)
+    }
 }
 
 fn text(m: &ServerMsg) -> Out {
@@ -138,7 +174,55 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
             shape: None,
             view,
             stats,
+            clip: None,
         })
+    }
+
+    /// Passa a vigiar a área de transferência. O que já está lá não vai: só as mudanças
+    /// daqui em diante.
+    pub fn with_clip(mut self, mut c: Box<dyn ClipSource>) -> Self {
+        let seq = c.sequence();
+        self.clip = Some(ClipWatch {
+            src: c,
+            seq,
+            next: None,
+        });
+        self
+    }
+
+    /// O texto novo da área de transferência do desktop, se é hora de olhar e ele mudou.
+    fn clip_item(&mut self, secure: bool, now: Instant) -> Option<Out> {
+        let w = self.clip.as_mut()?;
+        if w.next.is_some_and(|n| now < n) {
+            return None;
+        }
+        w.next = Some(now + CLIP_POLL);
+        if secure {
+            return None;
+        }
+        let seq = w.src.sequence();
+        if seq == w.seq {
+            return None;
+        }
+        w.seq = seq;
+        let t = w.src.read()?;
+        if t.len() > proto::MAX_CLIP {
+            crate::log(&format!(
+                "área de transferência: texto de {} bytes, grande demais para ir à página",
+                t.len()
+            ));
+            return Some(text(&ServerMsg::ClipTooBig {
+                bytes: t.len() as u64,
+            }));
+        }
+        if !w.src.changed(&t) {
+            return None;
+        }
+        crate::log(&format!(
+            "área de transferência: texto de {} bytes foi à página",
+            t.len()
+        ));
+        Some(Out::Binary(proto::clip_frame(&t)))
     }
 
     pub fn control(&mut self, c: Ctl, _now: Instant) {
@@ -257,6 +341,9 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
                 y: tip.y.clamp(0, h - 1) as u16,
                 visible: tip.visible,
             }));
+        }
+        if let Some(c) = self.clip_item(view.secure, now) {
+            items.push(c);
         }
         if let Some(s) = self.shape.take() {
             let small = |v: u32| v.min(u32::from(u16::MAX)) as u16;
@@ -488,7 +575,7 @@ impl Desk for RealDesk {
                 let gpu = s.gpu().ok_or("sem captura")?;
                 MfEncoder::new(&gpu, FPS, kbps).map_err(|e| e.to_string())
             });
-            Video::new(src, make, view, stats, Instant::now())
+            Ok(Video::new(src, make, view, stats, Instant::now())?.with_clip(Box::new(RealClip)))
         })
     }
 
@@ -514,6 +601,50 @@ pub mod fake {
     //! Tela e compressor falsos: os testes nunca tocam no desktop.
 
     use super::*;
+
+    /// Área de transferência falsa: o teste muda a sequência e o texto.
+    #[derive(Clone)]
+    pub struct FakeClip(Arc<Mutex<FakeClipState>>);
+
+    pub struct FakeClipState {
+        seq: u32,
+        text: Option<String>,
+        reads: usize,
+        memory: remdesk_host_core::clip::ClipMemory,
+    }
+
+    impl FakeClip {
+        pub fn new(seq: u32, text: Option<&str>) -> FakeClip {
+            FakeClip(Arc::new(Mutex::new(FakeClipState {
+                seq,
+                text: text.map(str::to_string),
+                reads: 0,
+                memory: remdesk_host_core::clip::ClipMemory::new(),
+            })))
+        }
+        pub fn set(&self, seq: u32, text: Option<&str>) {
+            let mut s = self.0.lock().unwrap();
+            s.seq = seq;
+            s.text = text.map(str::to_string);
+        }
+        pub fn reads(&self) -> usize {
+            self.0.lock().unwrap().reads
+        }
+    }
+
+    impl ClipSource for FakeClip {
+        fn sequence(&mut self) -> u32 {
+            self.0.lock().unwrap().seq
+        }
+        fn read(&mut self) -> Option<String> {
+            let mut s = self.0.lock().unwrap();
+            s.reads += 1;
+            s.text.clone()
+        }
+        fn changed(&mut self, text: &str) -> bool {
+            self.0.lock().unwrap().memory.desktop_changed(text)
+        }
+    }
     use crate::capture::CaptureError;
     use crate::encode::Encoded;
     use remdesk_host_core::geometry::Monitor;
@@ -770,6 +901,108 @@ mod tests {
                 Out::Refine { .. } => "refine".into(),
             })
             .collect()
+    }
+
+    /// Abre o portão (o lote anterior saiu) e pede um lote neste instante.
+    fn batch_at(t: &mut T, at: u64) -> Option<Batch> {
+        t.v.mark_handed(ms(t, at));
+        t.v.control(Ctl::Drained { at: ms(t, at) }, ms(t, at));
+        t.v.ready(ms(t, at))
+    }
+
+    /// Os textos de área de transferência que saíram em lotes de 0 a `until` ms (um a cada 50).
+    fn clips_until(t: &mut T, until: u64) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at <= until {
+            if let Some(b) = batch_at(t, at) {
+                for i in b.items {
+                    match i {
+                        Out::Binary(v) if v[0] == 4 => out.push(v),
+                        Out::Text(s) if s.contains("clip_too_big") => out.push(s.into_bytes()),
+                        _ => {}
+                    }
+                }
+            }
+            at += 50;
+        }
+        out
+    }
+
+    fn with_clip(seq: u32, text: Option<&str>) -> (T, FakeClip) {
+        let t = setup();
+        let c = FakeClip::new(seq, text);
+        let v = t.v.with_clip(Box::new(c.clone()));
+        (T { v, ..t }, c)
+    }
+
+    #[test]
+    fn area_de_transferencia_nao_vai_ao_conectar() {
+        let (mut t, _c) = with_clip(5, Some("já estava lá"));
+        assert!(clips_until(&mut t, 2000).is_empty());
+    }
+
+    #[test]
+    fn texto_novo_do_desktop_vai_no_lote() {
+        let (mut t, c) = with_clip(5, Some("antes"));
+        c.set(6, Some("oi"));
+        assert_eq!(clips_until(&mut t, 1000), vec![proto::clip_frame("oi")]);
+    }
+
+    #[test]
+    fn mesmo_texto_regravado_vai_uma_vez() {
+        let (mut t, c) = with_clip(5, None);
+        c.set(6, Some("oi"));
+        let mut got = clips_until(&mut t, 500);
+        c.set(7, Some("oi"));
+        got.extend(clips_until_from(&mut t, 600, 1500));
+        assert_eq!(got, vec![proto::clip_frame("oi")]);
+    }
+
+    #[test]
+    fn sem_texto_nao_manda_nada() {
+        let (mut t, c) = with_clip(5, None);
+        c.set(6, None);
+        assert!(clips_until(&mut t, 1000).is_empty());
+    }
+
+    #[test]
+    fn tela_segura_nao_le() {
+        let (mut t, c) = with_clip(5, None);
+        lock(&t.v.view).secure = true;
+        c.set(6, Some("senha"));
+        assert!(clips_until(&mut t, 1000).is_empty());
+        assert_eq!(c.reads(), 0);
+    }
+
+    #[test]
+    fn texto_grande_demais_vira_aviso() {
+        let (mut t, c) = with_clip(5, None);
+        c.set(6, Some(&"a".repeat(proto::MAX_CLIP + 1)));
+        let got = clips_until(&mut t, 1000);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            String::from_utf8(got[0].clone()).unwrap(),
+            r#"{"t":"clip_too_big","bytes":1048577}"#
+        );
+    }
+
+    fn clips_until_from(t: &mut T, from: u64, until: u64) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut at = from;
+        while at <= until {
+            if let Some(b) = batch_at(t, at) {
+                for i in b.items {
+                    if let Out::Binary(v) = i {
+                        if v[0] == 4 {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+            at += 50;
+        }
+        out
     }
 
     #[test]
