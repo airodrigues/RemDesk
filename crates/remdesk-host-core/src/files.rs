@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-/// O maior arquivo que passa, nas duas direções.
-pub const MAX_FILE: u64 = 100 * 1024 * 1024;
+/// O maior arquivo que passa, nas duas direções: sem limite (pedido do dono). Os arquivos vão
+/// em pedaços direto para o disco, sem ficar na memória.
+pub const MAX_FILE: u64 = u64::MAX;
 
 /// Quanto tempo uma autorização de download vale.
 pub const TICKET_TTL: Duration = Duration::from_secs(60);
@@ -275,17 +276,17 @@ mod tests {
     }
 
     #[test]
-    fn oferta_separa_pastas_e_grandes() {
+    fn oferta_separa_pastas_e_nao_limita_o_tamanho() {
         let mut o = Offers::new();
         let r = o.offer(vec![
             entry("a.csv", 10, false),
             entry("p", 0, true),
-            entry("g.zip", MAX_FILE + 1, false),
+            entry("g.zip", 5 << 30, false),
         ]);
-        assert_eq!(r.files.len(), 1);
-        assert_eq!(r.files[0].name, "a.csv");
+        assert_eq!(r.files.len(), 2);
+        assert_eq!(r.files[1].name, "g.zip");
         assert_eq!(r.dirs, 1);
-        assert_eq!(r.too_big[0].name, "g.zip");
+        assert!(r.too_big.is_empty());
     }
 
     #[test]

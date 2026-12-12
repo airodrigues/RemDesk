@@ -806,13 +806,12 @@ function ctrlV() {
 }
 
 // ---------- arquivos ----------
-const MAX_ARQ = 100 * 1048576;
 function tamanhoArq(n) {
   if (n < 1048576) return Math.max(1, Math.round(n / 1024)) + " KB";
   const mb = n / 1048576;
   return (mb < 10 ? String(Math.round(mb * 10) / 10).replace(".", ",") : Math.round(mb)) + " MB";
 }
-function grandeDemais(nome, n) { return nome + " tem " + Math.ceil(n / 1048576) + " MB; o limite é 100 MB."; }
+function grandeDemais(nome, n) { return nome + " é grande demais para passar (" + Math.ceil(n / 1048576) + " MB)."; }
 function telaDeSenha() { return !$("seguro").hidden; }
 let envio = null;      // o envio em curso (para "Cancelar")
 let arquivosNaFrente = false; // chegaram arquivos: o texto do aparelho não vai até mudar
@@ -847,7 +846,6 @@ async function enviaArquivos(lista) {
   const ids = [];
   let nome = null, recusado = null;
   for (const f of lista) {
-    if (f.size > MAX_ARQ) { recusado = grandeDemais(f.name, f.size); continue; }
     const r = await mandaArquivo(f);
     if (r.cancelado) return faixa("");
     if (r.erro) return avisoClip(r.erro, "erro");

@@ -147,7 +147,6 @@ const PNG_AS_IMAGE_MAX: u64 = 20 * 1024 * 1024;
 
 const GONE: &str = "O arquivo não existe mais no desktop.";
 const CHANGED: &str = "O arquivo mudou no desktop; copie de novo.";
-const GREW: &str = "O arquivo passou de 100 MB no desktop.";
 const LOCKED: &str = "Desbloqueie o desktop para passar arquivos.";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -600,7 +599,7 @@ async fn upload(
     let too_big = |n: u64| {
         error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            &format!("{name} tem {} MB; o limite é 100 MB.", mb(n)),
+            &format!("{name} é grande demais para passar ({} MB).", mb(n)),
         )
     };
     if let Some(len) = text("content-length").and_then(|v| v.parse::<u64>().ok()) {
@@ -708,7 +707,6 @@ async fn file_get(st: &AppState, id: u32, token: &str, secure: bool) -> ServerMs
     match now.first() {
         None => return gone(GONE),
         Some(e) if e.is_dir => return gone(GONE),
-        Some(e) if e.size > remdesk_host_core::files::MAX_FILE => return gone(GREW),
         Some(e) if e.size != size => return gone(CHANGED),
         Some(_) => {}
     }
@@ -786,9 +784,6 @@ async fn download(
         Ok(Err(e)) => return file_error(&e),
         Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Erro interno."),
     };
-    if len > remdesk_host_core::files::MAX_FILE {
-        return error(StatusCode::GONE, GREW);
-    }
     crate::log(&format!("arquivos: download de {len} bytes começou"));
     // só o tamanho anunciado: um arquivo ainda crescendo não estraga o fim do download
     let file = std::io::Read::take(file, len);
@@ -2090,18 +2085,14 @@ mod tests {
     async fn envio_acima_do_limite_e_413_e_nao_sobra_parte() {
         let st = setup("envio-413", Some(PW));
         let token = login_owner(&st).await;
+        // o produto não tem limite; o teste põe um pequeno para provar o corte
+        st.set_max_file(5);
         // o tamanho declarado já passa: recusa sem ler
         let mut r = upload_req(NAME, Some(ORIGIN), ip(7), &token, "g.zip", Body::empty());
-        r.headers_mut().insert(
-            "content-length",
-            (remdesk_host_core::files::MAX_FILE + 1)
-                .to_string()
-                .parse()
-                .unwrap(),
-        );
+        r.headers_mut()
+            .insert("content-length", "6".parse().unwrap());
         assert_eq!(send(&st, r).await.0, StatusCode::PAYLOAD_TOO_LARGE);
         // sem tamanho declarado, o corpo passa do limite no meio
-        st.set_max_file(5);
         let (tx, body) = chunked();
         tx.send(Ok(b"1234".to_vec())).await.unwrap();
         tx.send(Ok(b"5678".to_vec())).await.unwrap();
@@ -2694,7 +2685,7 @@ mod tests {
         std::fs::write(dir.join("a.csv"), b"12345").unwrap();
         std::fs::File::create(dir.join("g.zip"))
             .unwrap()
-            .set_len(remdesk_host_core::files::MAX_FILE + 1)
+            .set_len(150 * 1024 * 1024)
             .unwrap();
         let token = login_dev(&st, &host, &origin).await;
         let mut ws = open_ws(&host, &origin, &token).await;
@@ -2709,7 +2700,9 @@ mod tests {
         assert_eq!(offer["files"][0]["name"], "a.csv");
         assert_eq!(offer["files"][0]["size"], 5);
         assert_eq!(offer["dirs"], 1);
-        assert_eq!(offer["too_big"][0]["name"], "g.zip");
+        // sem limite de tamanho: o de 150 MB também vai
+        assert_eq!(offer["files"][1]["name"], "g.zip");
+        assert_eq!(offer["too_big"].as_array().unwrap().len(), 0);
         let id = offer["files"][0]["id"].as_u64().unwrap();
         ws.send(Message::text(format!(r#"{{"t":"file_get","id":{id}}}"#)))
             .await
