@@ -54,6 +54,7 @@
   #seguro { color: var(--aviso); font-size: .85rem; margin-left: .5rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #barra button, #barra select { background: transparent; border: 1px solid transparent; border-radius: 5px; padding: .25rem .6rem; cursor: pointer; white-space: nowrap; }
   #barra button:hover, #barra select:hover { background: #2d333b; }
+  #barra #som[aria-pressed="true"] { border-color: var(--ok); color: var(--ok); }
   #barra select { appearance: none; padding-right: .6rem; }
   #barra select option { background: var(--barra); }
   body.cheia #barra { position: absolute; left: 0; right: 0; top: 0; transform: translateY(-100%); transition: transform .15s; }
@@ -115,6 +116,7 @@
     <select id="monitor" aria-label="Monitor mostrado"></select>
     <span id="seguro" hidden>Tela de senha: o teclado é o do desktop.</span>
     <button id="cad" hidden>Ctrl+Alt+Del</button>
+    <button id="som" aria-pressed="false" title="Ouvir o som do desktop">Som</button>
     <button id="bloquear">Bloquear</button>
     <button id="cheia">Tela cheia</button>
     <button id="mais" aria-haspopup="menu" aria-expanded="false" aria-label="Mais opções">⋯</button>
@@ -147,6 +149,7 @@
       <div id="d-qps">Quadros por segundo: —</div>
       <div id="d-net">Internet: —</div>
       <div id="d-env">Enviado: —</div>
+      <div id="d-som">Som: desligado</div>
     </div>
   </div>
 </div>
@@ -259,6 +262,7 @@ function iniciar(token) {
   abrir();
 }
 function voltarParaSenha(texto) {
+  desligaSom(false);
   codigo = null;
   sessionStorage.removeItem(GUARDA);
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
@@ -273,7 +277,11 @@ function abrir() {
   ws = new WebSocket(esquema + "//" + location.host + "/api/session", ["remdesk", "t." + codigo]);
   ws.binaryType = "arraybuffer";
   let abriu = false;
-  ws.onopen = () => { abriu = true; ultimaNoticia = performance.now(); caiuEm = 0; pingar(); };
+  ws.onopen = () => {
+    abriu = true; ultimaNoticia = performance.now(); caiuEm = 0; pingar();
+    // cada conexão começa sem som: quem tinha ligado pede de novo
+    if (somLigado) enviar({ t: "audio", on: true });
+  };
   ws.onmessage = (ev) => {
     ultimaNoticia = performance.now();
     bytes += typeof ev.data === "string" ? ev.data.length : ev.data.byteLength;
@@ -284,6 +292,7 @@ function abrir() {
     ws = null;
     if (!codigo) return;
     if (assumida) {
+      desligaSom(false);
       sessionStorage.removeItem(GUARDA);
       luz("");
       faixa("Outro aparelho assumiu a conexão.", "erro", { texto: "Conectar de novo", acao: () => voltarParaSenha("") });
@@ -416,7 +425,9 @@ function novoDecodificador() {
       ctx.drawImage(q, 0, 0);
       ultimoDesenhado = q.timestamp;
       if (diferenca !== null) {
-        atrasos.push(performance.now() - (q.timestamp / 1000 - diferenca));
+        const x = performance.now() - (q.timestamp / 1000 - diferenca);
+        atrasos.push(x);
+        ultimaVolta = ultimaVolta === null ? x : ultimaVolta * 0.9 + x * 0.1;
         if (atrasos.length > 120) atrasos.shift();
       }
       quadros++;
@@ -442,6 +453,12 @@ function binario(d) {
       if (us >= ultimoDesenhado && img.width === tela.width && img.height === tela.height) ctx.drawImage(img, 0, 0);
       img.close();
     }, () => {});
+  } else if (tipo === 5) {
+    if (!somLigado || !somNo) return;
+    const us = Number(d.getBigUint64(2, true));
+    if (diferenca !== null) somRede = performance.now() - (us / 1000 - diferenca);
+    const pcm = d.buffer.slice(10);
+    somNo.port.postMessage(pcm, [pcm]);
   } else if (tipo === 4) {
     recebeClip(new TextDecoder().decode(new Uint8Array(d.buffer, 10)));
   } else if (tipo === 3) {
@@ -450,6 +467,98 @@ function binario(d) {
     atualizaPonteiro();
   }
 }
+
+// ---------- som ----------
+// O desktop manda blocos de 10 ms (48 kHz, estéreo, 16 bits). O tocador guarda uma pequena
+// reserva para cobrir a variação da internet e joga fora o excesso: o som nunca vai ficando
+// para trás.
+const SOM_PROC = `
+class Som extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.cap = 48000; this.buf = new Float32Array(this.cap * 2);
+    this.ini = 0; this.n = 0;
+    this.alvo = 48 * 40; this.maximo = 48 * 150;
+    this.esperando = true; this.conta = 0; this.faltas = 0;
+    this.port.onmessage = (e) => {
+      if (e.data && e.data.alvo) { this.alvo = e.data.alvo; return; }
+      const s = new Int16Array(e.data), q = s.length >> 1;
+      for (let i = 0; i < q; i++) {
+        if (this.n >= this.cap) { this.ini = (this.ini + 1) % this.cap; this.n--; }
+        const j = ((this.ini + this.n) % this.cap) * 2;
+        this.buf[j] = s[2 * i] / 32768; this.buf[j + 1] = s[2 * i + 1] / 32768;
+        this.n++;
+      }
+      if (this.n > this.maximo) {
+        const tira = this.n - this.alvo;
+        this.ini = (this.ini + tira) % this.cap; this.n -= tira;
+      }
+    };
+  }
+  process(_entrada, saida) {
+    const l = saida[0][0], r = saida[0][1] || l, len = l.length;
+    if (this.esperando && this.n >= this.alvo) this.esperando = false;
+    if (this.esperando || this.n < len) {
+      l.fill(0); r.fill(0);
+      if (!this.esperando) { this.esperando = true; this.faltas++; }
+    } else {
+      for (let i = 0; i < len; i++) {
+        const j = ((this.ini + i) % this.cap) * 2;
+        l[i] = this.buf[j]; r[i] = this.buf[j + 1];
+      }
+      this.ini = (this.ini + len) % this.cap; this.n -= len;
+    }
+    if (++this.conta % 94 === 0) this.port.postMessage({ reserva: this.n / 48, faltas: this.faltas, alvo: this.alvo / 48 });
+    return true;
+  }
+}
+registerProcessor("remdesk-som", Som);`;
+let somCtx = null, somNo = null, somLigado = false, somRede = null, somEstado = null, ultimaVolta = null;
+async function ligaSom() {
+  try {
+    if (!somCtx) {
+      somCtx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+      await somCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([SOM_PROC], { type: "application/javascript" })));
+      somNo = new AudioWorkletNode(somCtx, "remdesk-som", { numberOfInputs: 0, outputChannelCount: [2] });
+      somNo.port.onmessage = (e) => { somEstado = e.data; };
+      somNo.connect(somCtx.destination);
+    }
+    await somCtx.resume();
+    somLigado = true;
+    enviar({ t: "audio", on: true });
+  } catch (e) {
+    somLigado = false;
+    faixa("O navegador não tocou o som: " + ((e && e.message) || e), "erro");
+  }
+  $("som").setAttribute("aria-pressed", String(somLigado));
+}
+function desligaSom(avisaDesktop) {
+  if (avisaDesktop && somLigado) enviar({ t: "audio", on: false });
+  somLigado = false;
+  somRede = null;
+  if (somCtx) somCtx.suspend();
+  $("som").setAttribute("aria-pressed", "false");
+}
+$("som").addEventListener("click", () => {
+  if (somLigado) desligaSom(true);
+  else ligaSom();
+  devolveFoco();
+});
+// quanto tempo o som leva do desktop até o alto-falante
+function atrasoSom() {
+  if (!somLigado || somRede === null || !somEstado || !somCtx) return null;
+  return somRede + somEstado.reserva + ((somCtx.outputLatency || 0) + (somCtx.baseLatency || 0)) * 1000;
+}
+// sincronia: se o som chegar adiantado em relação à imagem, a reserva cresce até igualar
+// (nunca passa de 150 ms); se sobrar, volta aos 40 ms
+setInterval(() => {
+  const a = atrasoSom();
+  if (a === null || ultimaVolta === null || !somEstado) return;
+  let alvo = somEstado.alvo;
+  if (a < ultimaVolta - 40) alvo = Math.min(140, alvo + (ultimaVolta - a));
+  else if (a > ultimaVolta + 40 && alvo > 40) alvo = Math.max(40, alvo - (a - ultimaVolta));
+  if (Math.abs(alvo - somEstado.alvo) >= 5) somNo.port.postMessage({ alvo: Math.round(alvo * 48) });
+}, 1000);
 
 // ---------- tamanho ----------
 let tamanho = localStorage.getItem("remdesk.tamanho") || "ajustado";
@@ -1026,6 +1135,9 @@ setInterval(() => {
   const ordenados = [...atrasos].sort((a, b) => a - b);
   const volta = ordenados.length ? ordenados[ordenados.length >> 1] : null;
   const ida = idaEVolta === null ? null : idaEVolta / 2;
+  const a = atrasoSom();
+  $("d-som").textContent = !somLigado ? "Som: desligado" : a === null ? "Som: esperando o desktop" :
+    "Som: " + Math.round(a) + " ms (reserva " + Math.round(somEstado.reserva) + " ms, " + somEstado.faltas + " falhas)";
   $("d-atraso").textContent = "Atraso: " + (volta === null || ida === null ? "—" : Math.round(ida + volta) + " ms (comando " + Math.round(ida) + " + imagem " + Math.round(volta) + ")");
   $("d-qps").textContent = "Quadros por segundo: " + quadros;
   $("d-net").textContent = "Internet: " + (bytes * 8 / 1e6).toFixed(1) + " Mbit/s";

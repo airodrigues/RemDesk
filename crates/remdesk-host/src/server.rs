@@ -1700,6 +1700,9 @@ mod tests {
             " (o limite é 1 MB).",
             "O navegador não deixou ler a área de transferência: libere em Permissões do site → Área de transferência.",
             "Nada copiado no desktop desde que a conexão abriu.",
+            ">Som</button>",
+            "Som: ",
+            "O navegador não tocou o som:",
         ] {
             assert!(page.contains(t), "falta na página: {t}");
         }
