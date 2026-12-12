@@ -1,6 +1,6 @@
 # RemDesk: copiar e colar texto (área de transferência) — design
 
-Data: 2026-12-12. Situação: **rascunho, esperando a aprovação do dono.**
+Data: 2026-12-12. Situação: **aprovado pelo dono em 2026-12-12** ("Aprovo"), inclusive as chamadas do agente listadas abaixo.
 Tamanho: mudança pequena (design curto, sem verificação por leitor independente).
 
 ## Para que serve
