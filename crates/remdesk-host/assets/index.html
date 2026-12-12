@@ -329,10 +329,12 @@ function texto(m) {
     case "hello":
       monitores = m.monitors; monitor = m.monitor;
       $("cad").hidden = !m.ctrl_alt_del;
+      saiuDaTelaDeSenha(m.position_only);
       $("seguro").hidden = !m.position_only;
       listaMonitores();
       break;
     case "screen":
+      saiuDaTelaDeSenha(m.position_only);
       $("seguro").hidden = !m.position_only;
       break;
     case "monitors":
@@ -743,6 +745,11 @@ async function sincronizaDoAparelho() {
 }
 addEventListener("focus", () => { if (!tocavel) sincronizaDoAparelho(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !tocavel) sincronizaDoAparelho(); });
+// Depois de uma tela de senha (bloqueio, login, UAC) o desktop pode ter descartado o texto:
+// a página esquece o último que passou, e o próximo Ctrl+V manda de novo o do aparelho.
+function saiuDaTelaDeSenha(segura) {
+  if (!segura && !$("seguro").hidden) ultimoClip = null;
+}
 function ctrlV() {
   const c = { key: "Control", code: "ControlLeft", alt: false, meta: false, altgr: false };
   enviar({ t: "key", ...c, ctrl: true, down: true });
