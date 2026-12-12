@@ -54,6 +54,9 @@ pub enum Out {
     /// Arquivos que o dono copiou no desktop: não vão à página como estão; o servidor confere
     /// cada um com a conta do dono e manda a oferta.
     Files(Vec<std::path::PathBuf>),
+    /// A área de transferência mudou e não deu para ler nada aqui: o servidor olha com a conta
+    /// do dono.
+    ClipProbe,
 }
 
 /// O que está na área de transferência do desktop.
@@ -241,19 +244,16 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
         }
         let content = match w.src.read() {
             Ok(Some(c)) => c,
-            // mudou mas ainda parece vazia (gravação no meio, ou só imagem): olha de novo
+            // nada legível aqui (lista de arquivos do Explorer, só imagem): o servidor olha com
+            // a conta do dono, uma vez por mudança
             Ok(None) => {
-                if w.retries == 0 {
-                    crate::log(&format!(
-                        "área de transferência: mudou, mas sem texto nem arquivos ({})",
-                        w.src.describe()
-                    ));
-                    w.seq = seq;
-                    w.retries = CLIP_RETRIES;
-                } else {
-                    w.retries -= 1;
-                }
-                return None;
+                crate::log(&format!(
+                    "área de transferência: mudou sem texto nem arquivos legíveis aqui ({}); o serviço olha",
+                    w.src.describe()
+                ));
+                w.seq = seq;
+                w.retries = CLIP_RETRIES;
+                return Some(Out::ClipProbe);
             }
             Err(e) => {
                 // a mudança não se perde: tenta de novo na próxima volta, por até 2 s
@@ -1070,6 +1070,7 @@ mod tests {
                 Out::Binary(v) => format!("bin{}", v[0]),
                 Out::Refine { .. } => "refine".into(),
                 Out::Files(_) => "files".into(),
+                Out::ClipProbe => "probe".into(),
             })
             .collect()
     }
@@ -1154,13 +1155,37 @@ mod tests {
     }
 
     #[test]
-    fn conteudo_que_aparece_logo_depois_da_mudanca_e_lido() {
+    fn mudanca_que_nao_le_nada_avisa_o_servico() {
         let (mut t, c) = with_clip(5, None);
-        // a sequência mudou, mas na primeira olhada ainda não há nada (gravação no meio)
+        // o ajudante não enxerga (lista de arquivos do Explorer, só imagem): avisa uma vez
         c.set(6, None);
-        assert!(files_until(&mut t, 0, 300).is_empty());
-        c.set_files(6, &["C:/a.csv"]);
-        assert_eq!(files_until(&mut t, 350, 1500), vec![vec![pb("C:/a.csv")]]);
+        let mut probes = 0;
+        let mut at = 0;
+        while at <= 2000 {
+            if let Some(b) = batch_at(&mut t, at) {
+                probes += b
+                    .items
+                    .iter()
+                    .filter(|i| matches!(i, Out::ClipProbe))
+                    .count();
+            }
+            at += 50;
+        }
+        assert_eq!(probes, 1);
+    }
+
+    #[test]
+    fn tela_segura_nao_avisa() {
+        let (mut t, c) = with_clip(5, None);
+        lock(&t.v.view).secure = true;
+        c.set(6, None);
+        let mut at = 0;
+        while at <= 1000 {
+            if let Some(b) = batch_at(&mut t, at) {
+                assert!(!b.items.iter().any(|i| matches!(i, Out::ClipProbe)));
+            }
+            at += 50;
+        }
     }
 
     #[test]

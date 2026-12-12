@@ -123,6 +123,11 @@ struct Inner {
     view: Mutex<Option<Arc<Mutex<View>>>>,
     /// Os arquivos copiados no desktop que a página pode baixar; esvazia a cada login.
     offers: Mutex<remdesk_host_core::files::Offers>,
+    /// Os arquivos que a página mandou por último: a lista que o leitor achar igual não volta
+    /// (o ajudante, que não enxerga listas de arquivos, não pode fazer essa conta).
+    clip_echo: Mutex<remdesk_host_core::clip::ClipMemory>,
+    /// Um leitor por vez, na ordem das mudanças.
+    probe_turn: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -186,6 +191,8 @@ impl AppState {
             upload_idle_ms: std::sync::atomic::AtomicU64::new(UPLOAD_IDLE.as_millis() as u64),
             view: Mutex::new(None),
             offers: Mutex::new(remdesk_host_core::files::Offers::new()),
+            clip_echo: Mutex::new(remdesk_host_core::clip::ClipMemory::new()),
+            probe_turn: tokio::sync::Mutex::new(()),
         }))
     }
 
@@ -733,6 +740,12 @@ async fn png_of(st: &AppState, paths: &[PathBuf]) -> Option<Vec<u8>> {
     .flatten()
 }
 
+/// Do vídeo para a conexão: arquivos copiados já lidos, ou "olhe com a conta do dono".
+enum FileEvent {
+    Copied(Vec<PathBuf>),
+    Probe,
+}
+
 /// O nome em `percent-encoding` para o `filename*` do `Content-Disposition`.
 fn pct_encode(s: &str) -> String {
     s.bytes()
@@ -979,7 +992,7 @@ async fn write_loop(
     mut small: mpsc::Receiver<Message>,
     ctl: std::sync::mpsc::Sender<Ctl>,
     stats: Arc<Stats>,
-    files: mpsc::Sender<Vec<PathBuf>>,
+    files: mpsc::Sender<FileEvent>,
 ) {
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     let mut video_on = true;
@@ -1003,7 +1016,11 @@ async fn write_loop(
                             Out::Binary(v) => Message::Binary(v.into()),
                             // a conexão confere os arquivos com a conta do dono e manda a oferta
                             Out::Files(p) => {
-                                let _ = files.try_send(p);
+                                let _ = files.try_send(FileEvent::Copied(p));
+                                continue;
+                            }
+                            Out::ClipProbe => {
+                                let _ = files.try_send(FileEvent::Probe);
                                 continue;
                             }
                             Out::Refine { seq, capture_us, rgba } => {
@@ -1042,7 +1059,7 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
     let desk = st.0.desk.clone();
     let session = desk.start();
     let (small_tx, small_rx) = mpsc::channel::<Message>(8);
-    let (files_tx, mut files_rx) = mpsc::channel::<Vec<PathBuf>>(4);
+    let (files_tx, mut files_rx) = mpsc::channel::<FileEvent>(4);
     let (sink, mut stream) = socket.split();
     let mut writer = tokio::spawn(write_loop(
         sink,
@@ -1078,10 +1095,37 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
                 }
             }
             _ = &mut writer => break,
-            Some(paths) = files_rx.recv() => {
+            Some(ev) = files_rx.recv() => {
                 // fora do laço: um disco lento (pasta de rede) não trava o mouse e o teclado
-                let (st2, small2) = (st.clone(), small_tx.clone());
+                let (st2, small2, view2) = (st.clone(), small_tx.clone(), view.clone());
                 tokio::spawn(async move {
+                    let _turn = st2.0.probe_turn.lock().await;
+                    let paths = match ev {
+                        FileEvent::Copied(p) => p,
+                        FileEvent::Probe => {
+                            if lock(&view2).secure {
+                                return;
+                            }
+                            let files = st2.0.files.clone();
+                            let got = tokio::task::spawn_blocking(move || files.copied_files())
+                                .await;
+                            let p = match got {
+                                Ok(Ok(Some(p))) => p,
+                                Ok(Ok(None)) => return,
+                                Ok(Err(e)) => {
+                                    crate::log(&format!("arquivos: o leitor não leu: {e:?}"));
+                                    return;
+                                }
+                                Err(_) => return,
+                            };
+                            let names: Vec<String> =
+                                p.iter().map(|x| x.to_string_lossy().into_owned()).collect();
+                            if !lock(&st2.0.clip_echo).desktop_files_changed(&names) {
+                                return; // os que acabaram de vir da página
+                            }
+                            p
+                        }
+                    };
                     let files = st2.0.files.clone();
                     let entries = tokio::task::spawn_blocking(move || files.stat(&paths))
                         .await
@@ -1117,6 +1161,11 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
                             // a imagem é lida aqui, com a conta do dono: o ajudante (conta do
                             // sistema) nunca abre arquivo. É o arquivo local que acabou de chegar.
                             let png = png_of(&st, &paths).await;
+                            let names: Vec<String> = paths
+                                .iter()
+                                .map(|x| x.to_string_lossy().into_owned())
+                                .collect();
+                            lock(&st.0.clip_echo).from_page_files(&names);
                             c.inj.set_clipboard_files(paths, png);
                         }
                         let _ = small_tx.try_send(server_text(&ServerMsg::FilesCopied { copied }));
@@ -2274,6 +2323,9 @@ mod tests {
         ) -> Result<(std::fs::File, u64), crate::userfiles::FileError> {
             self.0.open_read(path)
         }
+        fn copied_files(&self) -> Result<Option<Vec<PathBuf>>, crate::userfiles::FileError> {
+            Ok(None)
+        }
     }
 
     #[tokio::test]
@@ -2285,7 +2337,9 @@ mod tests {
         let clip = crate::pipeline::fake::FakeClip::new(5, None);
         *desk.clip.lock().unwrap() = Some(clip.clone());
         let root = temp_dir("oferta-lenta-dl");
-        let slow = Arc::new(SlowFiles(crate::userfiles::DiskFiles::with_root(root.clone())));
+        let slow = Arc::new(SlowFiles(crate::userfiles::DiskFiles::with_root(
+            root.clone(),
+        )));
         let (st, host, origin) = serve_dev_files("oferta-lenta", desk.clone(), Some(slow)).await;
         let token = login_dev(&st, &host, &origin).await;
         let mut ws = open_ws(&host, &origin, &token).await;
@@ -2296,7 +2350,9 @@ mod tests {
         // espera o vídeo pegar a cópia e a conferência começar
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         let t0 = Instant::now();
-        ws.send(Message::text(r#"{"t":"ping","t0":7}"#)).await.unwrap();
+        ws.send(Message::text(r#"{"t":"ping","t0":7}"#))
+            .await
+            .unwrap();
         wait_text(&mut ws, "pong").await;
         assert!(
             t0.elapsed() < std::time::Duration::from_millis(1000),
@@ -2305,6 +2361,123 @@ mod tests {
         );
         wait_text(&mut ws, "file_offer").await;
         let _ = &st;
+    }
+
+    /// Arquivos com uma "área de transferência do dono" falsa, para o leitor.
+    struct CopiedFiles(crate::userfiles::DiskFiles, Mutex<Option<Vec<PathBuf>>>);
+
+    impl crate::userfiles::UserFiles for CopiedFiles {
+        fn create_upload(
+            &self,
+            name: &str,
+        ) -> Result<Box<dyn crate::userfiles::UploadSink>, crate::userfiles::FileError> {
+            self.0.create_upload(name)
+        }
+        fn stat(&self, paths: &[PathBuf]) -> Vec<remdesk_host_core::files::Entry> {
+            self.0.stat(paths)
+        }
+        fn open_read(
+            &self,
+            path: &Path,
+        ) -> Result<(std::fs::File, u64), crate::userfiles::FileError> {
+            self.0.open_read(path)
+        }
+        fn copied_files(&self) -> Result<Option<Vec<PathBuf>>, crate::userfiles::FileError> {
+            Ok(lock(&self.1).clone())
+        }
+    }
+
+    /// Os `t` das mensagens de texto até chegar uma com este `t` (incluída).
+    async fn texts_until(ws: &mut Ws, t: &str) -> Vec<String> {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let mut seen = Vec::new();
+        loop {
+            let m = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+                .await
+                .expect("a tempo")
+                .unwrap()
+                .unwrap();
+            if let Message::Text(s) = m {
+                let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+                let k = v["t"].as_str().unwrap_or("").to_string();
+                seen.push(k.clone());
+                if k == t {
+                    return seen;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn aviso_sem_leitura_usa_o_leitor_e_oferece() {
+        let desk = Arc::new(FakeDesk::new(10));
+        let clip = crate::pipeline::fake::FakeClip::new(5, None);
+        *desk.clip.lock().unwrap() = Some(clip.clone());
+        let root = temp_dir("leitor-dl");
+        let f = root.join("do-explorer.csv");
+        std::fs::write(&f, b"abc").unwrap();
+        let files = Arc::new(CopiedFiles(
+            crate::userfiles::DiskFiles::with_root(root.clone()),
+            Mutex::new(Some(vec![f.clone()])),
+        ));
+        let (st, host, origin) = serve_dev_files("leitor", desk.clone(), Some(files)).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        // o ajudante vê a mudança e não lê nada: o serviço pergunta ao leitor
+        clip.set(6, None);
+        let offer = wait_text(&mut ws, "file_offer").await;
+        assert_eq!(offer["files"][0]["name"], "do-explorer.csv");
+        assert_eq!(offer["files"][0]["size"], 3);
+    }
+
+    #[tokio::test]
+    async fn arquivos_que_vieram_da_pagina_nao_voltam_pelo_leitor() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let clip = crate::pipeline::fake::FakeClip::new(5, None);
+        *desk.clip.lock().unwrap() = Some(clip.clone());
+        let root = temp_dir("leitor-eco-dl");
+        let files = Arc::new(CopiedFiles(
+            crate::userfiles::DiskFiles::with_root(root.clone()),
+            Mutex::new(None),
+        ));
+        let f2 = files.clone();
+        let (st, host, origin) = serve_dev_files("leitor-eco", desk.clone(), Some(files)).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        let r = upload_req(
+            &host,
+            Some(&origin),
+            loopback(),
+            &token,
+            "e.txt",
+            Body::from("e"),
+        );
+        let id = send(&st, r).await.1["id"].as_u64().unwrap();
+        ws.send(Message::text(format!(
+            r#"{{"t":"files_copy","ids":[{id}]}}"#
+        )))
+        .await
+        .unwrap();
+        wait_text(&mut ws, "files_copied").await;
+        let up = root.join(crate::userfiles::FOLDER).join("e.txt");
+        *lock(&f2.1) = Some(vec![up]);
+        // o ajudante pôs os arquivos e não consegue ler: o leitor vê a mesma lista e não volta
+        clip.set(6, None);
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        ws.send(Message::text(r#"{"t":"ping","t0":1}"#))
+            .await
+            .unwrap();
+        let seen = texts_until(&mut ws, "pong").await;
+        assert!(!seen.contains(&"file_offer".to_string()), "{seen:?}");
+        // o dono copia os mesmos arquivos de novo: agora vale
+        clip.set(7, None);
+        wait_text(&mut ws, "file_offer").await;
     }
 
     #[tokio::test]

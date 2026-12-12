@@ -68,6 +68,9 @@ pub enum FromHelper {
     View(Vec<u8>),
     /// Arquivos que o dono copiou no desktop (caminhos), parte de um lote.
     Files(Vec<String>),
+    /// A área de transferência mudou e o ajudante não leu nada: o serviço olha com a conta do
+    /// dono (o ajudante não enxerga listas de arquivos).
+    ClipProbe,
 }
 
 /// Caminhos separados por `\0` (um caminho do Windows nunca tem `\0`).
@@ -173,6 +176,7 @@ impl FromHelper {
             FromHelper::BatchEnd { epoch } => frame(0x83, &epoch.to_le_bytes()),
             FromHelper::View(b) => frame(0x84, b),
             FromHelper::Files(v) => frame(0x85, &encode_paths(v)),
+            FromHelper::ClipProbe => frame(0x86, &[]),
         }
     }
 
@@ -186,6 +190,7 @@ impl FromHelper {
             0x83 => FromHelper::BatchEnd { epoch: u32_of(p)? },
             0x84 => FromHelper::View(p.to_vec()),
             0x85 => FromHelper::Files(decode_paths(p)?),
+            0x86 => empty(p).map(|_| FromHelper::ClipProbe)?,
             k => return Err(IpcError::UnknownKind(k)),
         })
     }
@@ -327,6 +332,7 @@ mod tests {
             FromHelper::BatchEnd { epoch: 3 },
             FromHelper::View(vec![7, 7]),
             FromHelper::Files(vec!["C:\\a ção.txt".into(), "D:\\b".into()]),
+            FromHelper::ClipProbe,
         ]
     }
 

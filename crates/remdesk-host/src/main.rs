@@ -5,6 +5,7 @@
 
 mod capture;
 mod clipboard;
+mod clipreader;
 mod console;
 mod desktop;
 mod diag;
@@ -206,6 +207,7 @@ fn main() -> ExitCode {
         "diag-video" => diag::run(a.monitor, a.seconds),
         "diag-input" => diag::input::run(a.mode.as_deref().unwrap_or("")),
         "diag-clip" => diag::clip(a.mode.as_deref().unwrap_or("")),
+        "clip-reader" => clipreader::reader_main(),
         _ => Err(USAGE.to_string()),
     });
     match result {

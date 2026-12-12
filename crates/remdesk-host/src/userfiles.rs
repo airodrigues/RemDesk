@@ -82,6 +82,8 @@ pub trait UserFiles: Send + Sync {
     fn stat(&self, paths: &[PathBuf]) -> Vec<Entry>;
     /// Abre para ler; devolve o arquivo e o tamanho.
     fn open_read(&self, path: &Path) -> Result<(File, u64), FileError>;
+    /// Os arquivos copiados agora na área de transferência do dono; `None` se não há lista.
+    fn copied_files(&self) -> Result<Option<Vec<PathBuf>>, FileError>;
 }
 
 pub trait UploadSink: Send {
@@ -267,6 +269,18 @@ impl UserFiles for DiskFiles {
                 .collect()
         })
         .unwrap_or_default()
+    }
+
+    fn copied_files(&self) -> Result<Option<Vec<PathBuf>>, FileError> {
+        if self.root.is_some() {
+            // nos testes, nunca a área de transferência de verdade
+            return Ok(None);
+        }
+        if self.session {
+            let tok = session_token()?;
+            return crate::clipreader::run_as_user(tok.0).map_err(io);
+        }
+        crate::clipboard::read_files_checked().map_err(io)
     }
 
     fn open_read(&self, path: &Path) -> Result<(File, u64), FileError> {

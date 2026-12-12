@@ -548,6 +548,7 @@ async fn pump(
                     FromHelper::Ready { .. } => {}
                     FromHelper::Text(t) => items.push(Out::Text(t)),
                     FromHelper::Binary(b) => items.push(Out::Binary(b)),
+                    FromHelper::ClipProbe => items.push(Out::ClipProbe),
                     FromHelper::Files(v) => {
                         items.push(Out::Files(v.into_iter().map(std::path::PathBuf::from).collect()))
                     }
@@ -607,6 +608,7 @@ mod tests {
                 Out::Binary(_) => "bin".into(),
                 Out::Refine { .. } => "refine".into(),
                 Out::Files(_) => "files".into(),
+                Out::ClipProbe => "probe".into(),
             })
             .collect()
     }

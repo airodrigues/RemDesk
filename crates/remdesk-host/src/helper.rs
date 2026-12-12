@@ -295,6 +295,7 @@ async fn forward(
             let m = match item {
                 Out::Text(t) => FromHelper::Text(t),
                 Out::Binary(b) => FromHelper::Binary(b),
+                Out::ClipProbe => FromHelper::ClipProbe,
                 Out::Files(v) => {
                     FromHelper::Files(v.iter().map(|p| p.to_string_lossy().into_owned()).collect())
                 }
