@@ -4,6 +4,7 @@
 //! - `remdesk set-password [--data-dir <pasta>]`
 
 mod capture;
+mod clipboard;
 mod console;
 mod desktop;
 mod diag;
@@ -199,6 +200,7 @@ fn main() -> ExitCode {
         "uninstall" => install::uninstall(),
         "diag-video" => diag::run(a.monitor, a.seconds),
         "diag-input" => diag::input::run(a.mode.as_deref().unwrap_or("")),
+        "diag-clip" => diag::clip(),
         _ => Err(USAGE.to_string()),
     });
     match result {

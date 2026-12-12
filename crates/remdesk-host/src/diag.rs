@@ -479,3 +479,42 @@ pub mod input {
         Ok(())
     }
 }
+
+/// `remdesk diag-clip`: confere a área de transferência do Windows sem mostrar o que o dono
+/// tinha copiado: guarda, grava textos de teste, lê de volta e devolve o original.
+pub fn clip() -> Result<(), String> {
+    use crate::clipboard::{read_text, sequence, write_text};
+    let original = read_text();
+    log(&format!(
+        "antes: {}",
+        original.as_ref().map_or("sem texto".into(), |t| format!(
+            "texto de {} bytes",
+            t.len()
+        ))
+    ));
+    let s0 = sequence();
+    let curto = "RemDesk ação 😀\r\nlinha 2";
+    write_text(curto)?;
+    let s1 = sequence();
+    log(&format!(
+        "curto: igual: {}; a sequência mudou: {}",
+        read_text().as_deref() == Some(curto),
+        s1 != s0
+    ));
+    let grande = "ação 😀 123\r\n".repeat(900 * 1024 / 17);
+    write_text(&grande)?;
+    log(&format!(
+        "grande ({} bytes): igual: {}",
+        grande.len(),
+        read_text().as_deref() == Some(grande.as_str())
+    ));
+    match &original {
+        Some(t) => write_text(t)?,
+        None => crate::clipboard::clear()?,
+    }
+    log(&format!(
+        "devolvido como estava: {}",
+        read_text() == original
+    ));
+    Ok(())
+}
