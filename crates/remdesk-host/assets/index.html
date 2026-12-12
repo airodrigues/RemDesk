@@ -281,8 +281,11 @@ function abrir() {
     if (!caiuEm) caiuEm = performance.now();
     if (performance.now() - caiuEm > RECONECTA_POR) return voltarParaSenha("A conexão ficou fora por mais de 5 minutos. Digite a senha de novo.");
     if (!abriu) {
-      // o desktop responde mas recusou a conexão: a sessão acabou (o programa reiniciou ou o código venceu)
-      fetch("/api/hello").then((r) => { if (r.ok && codigo && !ws) voltarParaSenha("A sessão terminou. Digite a senha de novo."); }, () => {});
+      // a conexão foi recusada: só volta para a senha se o desktop disser que o código não vale
+      // mais (o programa reiniciou ou o código venceu); uma recusa passageira só tenta de novo
+      const c = codigo;
+      fetch("/api/session/check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: c }) })
+        .then((r) => { if (r.status === 401 && codigo === c && !ws) voltarParaSenha("A sessão terminou. Digite a senha de novo."); }, () => {});
     }
     setTimeout(() => { if (codigo && !ws) abrir(); }, 2000);
   };
@@ -290,6 +293,8 @@ function abrir() {
 const enviados = {};
 function enviar(m) {
   if (!ws || ws.readyState !== 1) return;
+  // o desktop descarta o clique se ele mirar um monitor que não é o que está sendo mostrado
+  if (m.t === "mouse_move" || m.t === "mouse_button") m = { ...m, m: monitor };
   ws.send(JSON.stringify(m));
   enviados[m.t] = (enviados[m.t] || 0) + 1;
 }
@@ -587,11 +592,13 @@ tela.addEventListener("touchend", (ev) => {
 // ---------- teclado ----------
 const campo = $("digitar");
 let morta = false;
+// Fora da tela cheia o Windows do notebook fica com Win e Alt+Tab: o Win não vai, e o Alt
+// sozinho espera a tecla seguinte (no Alt+Tab ela nunca chega e nada vai ao desktop).
+let teclasPresas = false, altPendente = null;
 function devolveFoco() { if (!tocavel) campo.focus({ preventScroll: true }); }
 function tecla(ev, down) {
   enviar({ t: "key", code: ev.code, key: ev.key, down, ctrl: ev.ctrlKey, alt: ev.altKey, meta: ev.metaKey, altgr: ev.getModifierState("AltGraph") });
 }
-function teclaAtiva() { return codigo && !$("trabalho").hidden && $("menu").hidden; }
 document.addEventListener("keydown", (ev) => {
   if (!codigo || $("trabalho").hidden) return;
   if (!$("menu").hidden) { if (ev.key === "Escape") fechaMenu(); return; }
@@ -601,11 +608,19 @@ document.addEventListener("keydown", (ev) => {
   const atalho = (ev.ctrlKey || ev.altKey || ev.metaKey) && !ev.getModifierState("AltGraph");
   if (morta && caractere && !atalho) { morta = false; return; } // vai pelo evento input
   morta = false;
+  if (!teclasPresas) {
+    if (ev.key === "Meta" || ev.key === "OS") return;
+    if (ev.key === "Alt") { ev.preventDefault(); altPendente = ev; return; }
+    if (altPendente && ev.altKey) tecla(altPendente, true);
+    altPendente = null;
+  }
   ev.preventDefault();
   tecla(ev, true);
 });
 document.addEventListener("keyup", (ev) => {
-  if (!teclaAtiva() || ev.key === "Dead" || ev.key === "Unidentified") return;
+  // soltar vai mesmo com o menu aberto: uma tecla apertada antes de abri-lo não fica presa
+  if (!codigo || $("trabalho").hidden || ev.key === "Dead" || ev.key === "Unidentified") return;
+  if (ev.key === "Alt") altPendente = null;
   ev.preventDefault();
   // o Windows só avisa o navegador quando o Print Screen é solto: manda apertar e soltar
   if (ev.code === "PrintScreen") tecla(ev, true);
@@ -638,7 +653,7 @@ campo.addEventListener("compositionend", (ev) => {
   zeraCampo();
 });
 campo.addEventListener("focus", zeraCampo);
-function largou() { morta = false; enviar({ t: "blur" }); }
+function largou() { morta = false; altPendente = null; enviar({ t: "blur" }); }
 addEventListener("blur", largou);
 document.addEventListener("visibilitychange", () => { if (document.hidden) largou(); });
 
@@ -649,7 +664,7 @@ $("cheia").addEventListener("click", async () => {
   if (document.fullscreenElement) return document.exitFullscreen();
   try {
     await document.documentElement.requestFullscreen({ navigationUI: "hide" });
-    if (navigator.keyboard && navigator.keyboard.lock) await navigator.keyboard.lock();
+    if (navigator.keyboard && navigator.keyboard.lock) { await navigator.keyboard.lock(); teclasPresas = true; }
   } catch (e) {}
   devolveFoco();
 });
@@ -657,7 +672,7 @@ document.addEventListener("fullscreenchange", () => {
   const cheia = !!document.fullscreenElement;
   document.body.classList.toggle("cheia", cheia);
   $("cheia").textContent = cheia ? "Sair da tela cheia" : "Tela cheia";
-  if (!cheia && navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock();
+  if (!cheia) { teclasPresas = false; if (navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock(); }
   setTimeout(aplicaTamanho, 50);
 });
 $("borda").addEventListener("pointerenter", () => document.body.classList.add("barra-a-vista"));

@@ -234,6 +234,18 @@ fn run(a: Args) -> Result<(), String> {
     if !a.data_dir.join(PASSWORD_FILE).exists() {
         log("aviso: a senha do RemDesk ainda não foi definida; rode `remdesk set-password`");
     }
+    check_weak_host();
+    let rt = tokio::runtime::Runtime::new().map_err(|e| format!("não consegui iniciar: {e}"))?;
+    let kind = if a.split {
+        DeskKind::Split
+    } else {
+        DeskKind::Local
+    };
+    rt.block_on(serve(cfg, dev, a.data_dir, kind, Box::pin(ctrl_c())))
+}
+
+/// A barreira 1 (seção 6.5) depende de nenhuma placa aceitar pacotes endereçados a outra.
+fn check_weak_host() {
     match winnet::weak_host_interfaces() {
         Ok(v) if v.is_empty() => {}
         Ok(v) => log(&format!(
@@ -243,13 +255,6 @@ fn run(a: Args) -> Result<(), String> {
         )),
         Err(e) => log(&format!("aviso: não consegui conferir o WeakHostReceive: {e}")),
     }
-    let rt = tokio::runtime::Runtime::new().map_err(|e| format!("não consegui iniciar: {e}"))?;
-    let kind = if a.split {
-        DeskKind::Split
-    } else {
-        DeskKind::Local
-    };
-    rt.block_on(serve(cfg, dev, a.data_dir, kind, Box::pin(ctrl_c())))
 }
 
 /// O serviço instalado: configuração e dados em `dir` (`C:\ProgramData\RemDesk`), nunca o
@@ -260,6 +265,7 @@ pub fn run_as_service(dir: PathBuf, shutdown: Shutdown) -> Result<(), String> {
     if !dir.join(PASSWORD_FILE).exists() {
         log("aviso: a senha do RemDesk ainda não foi definida");
     }
+    check_weak_host();
     let rt = tokio::runtime::Runtime::new().map_err(|e| format!("não consegui iniciar: {e}"))?;
     rt.block_on(serve(cfg, dev, dir, DeskKind::Service, shutdown))
 }

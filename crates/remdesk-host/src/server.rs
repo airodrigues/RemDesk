@@ -21,7 +21,7 @@ use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use remdesk_host_core::accesslog::{self, AccessEvent};
 use remdesk_host_core::config::HostConfig;
-use remdesk_host_core::identity::{IdentityPolicy, Refusal};
+use remdesk_host_core::identity::{IdentityPolicy, Refusal, WhoIs};
 use remdesk_host_core::keys::{classify, KeyMode};
 use remdesk_host_core::limiter::{Gate, LoginLimiter};
 use remdesk_host_core::origin::{host_ok, origin_ok};
@@ -31,6 +31,7 @@ use remdesk_host_core::proto::{self, parse_client, ActionKind, ClientMsg, ProtoE
 use remdesk_host_core::session::{Attach, ConnId, SessionManager};
 use remdesk_host_core::DeviceId;
 use serde::Deserialize;
+use std::collections::HashMap;
 use tokio::sync::{mpsc, watch};
 
 use crate::inject::{events, mouse_to, wheel};
@@ -40,6 +41,11 @@ use crate::tailscale::Tailnet;
 
 pub const PASSWORD_FILE: &str = "senha.txt";
 pub const ACCESS_LOG: &str = "acessos.log";
+/// O registro anterior, quando o atual passa de `ACCESS_LOG_MAX`.
+const ACCESS_LOG_OLD: &str = "acessos.1.log";
+const ACCESS_LOG_MAX: u64 = 1 << 20;
+/// Do registro anterior, a tela de senha lê só o fim.
+const ACCESS_LOG_OLD_TAIL: u64 = 256 << 10;
 /// Subprotocolo que o servidor escolhe na abertura do WebSocket.
 pub const WS_PROTOCOL: &str = "remdesk";
 /// Prefixo do subprotocolo que leva o código da sessão.
@@ -101,7 +107,13 @@ struct Inner {
     /// Um login por vez: conferir o limite, a senha e anotar o erro é um passo só, senão
     /// tentativas simultâneas do mesmo aparelho passariam todas antes do primeiro erro contar.
     login_turn: tokio::sync::Mutex<()>,
+    /// A resposta do Tailscale sobre cada endereço, guardada por `WHOIS_TTL`: um `tailscale.exe`
+    /// por aparelho a cada poucos segundos, e não um por conexão e por pedido. O cadeado fica
+    /// preso durante a pergunta: perguntas ao mesmo tempo esperam a primeira.
+    whois_cache: tokio::sync::Mutex<HashMap<IpAddr, (Instant, Option<WhoIs>)>>,
 }
+
+const WHOIS_TTL: Duration = Duration::from_secs(5);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -135,6 +147,7 @@ impl AppState {
             quiet_ms: std::sync::atomic::AtomicU64::new(QUIET.as_millis() as u64),
             log_lock: Mutex::new(()),
             login_turn: tokio::sync::Mutex::new(()),
+            whois_cache: tokio::sync::Mutex::new(HashMap::new()),
         }))
     }
 
@@ -157,15 +170,31 @@ impl AppState {
         let whois = if local {
             None
         } else {
-            self.0.tailnet.whois(peer).await
+            self.whois(ip, peer).await
         };
         self.0.policy.admit(ip, whois.as_ref())
+    }
+
+    async fn whois(&self, ip: IpAddr, peer: SocketAddr) -> Option<WhoIs> {
+        let mut cache = self.0.whois_cache.lock().await;
+        let now = Instant::now();
+        cache.retain(|_, (at, _)| now.duration_since(*at) < WHOIS_TTL);
+        if let Some((_, w)) = cache.get(&ip) {
+            return w.clone();
+        }
+        let w = self.0.tailnet.whois(peer).await;
+        cache.insert(ip, (Instant::now(), w.clone()));
+        w
     }
 
     fn log(&self, ev: AccessEvent) {
         use std::io::Write;
         let _g = lock(&self.0.log_lock);
         let path = self.0.data_dir.join(ACCESS_LOG);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > ACCESS_LOG_MAX) {
+            // o registro não cresce sem limite: o atual vira o anterior (o mais antigo sai)
+            let _ = std::fs::rename(&path, self.0.data_dir.join(ACCESS_LOG_OLD));
+        }
         let line = accesslog::line(&ev) + "\n";
         let res = std::fs::OpenOptions::new()
             .create(true)
@@ -240,6 +269,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/hello", get(hello))
         .route("/api/login", post(login))
         .route("/api/session", get(session))
+        .route("/api/session/check", post(session_check))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "não encontrado") })
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -298,8 +328,29 @@ fn short_name(name: &str) -> String {
     name.split('.').next().unwrap_or(name).to_uppercase()
 }
 
+/// O fim de um arquivo (no máximo `max` bytes), como texto; a primeira linha pode vir cortada
+/// e é pulada pelo resumo.
+fn read_tail(path: &Path, max: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(max)));
+    let mut buf = Vec::new();
+    let _ = f.take(max).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 async fn hello(State(st): State<AppState>) -> Response {
-    let log = std::fs::read_to_string(st.0.data_dir.join(ACCESS_LOG)).unwrap_or_default();
+    let dir = st.0.data_dir.clone();
+    let log = tokio::task::spawn_blocking(move || {
+        read_tail(&dir.join(ACCESS_LOG_OLD), ACCESS_LOG_OLD_TAIL)
+            + "\n"
+            + &read_tail(&dir.join(ACCESS_LOG), 2 * ACCESS_LOG_MAX)
+    })
+    .await
+    .unwrap_or_default();
     let info = accesslog::summarize(&log);
     Json(serde_json::json!({
         "name": short_name(&st.0.config.name),
@@ -377,6 +428,28 @@ async fn login(
     }
 }
 
+#[derive(Deserialize)]
+struct CheckBody {
+    token: String,
+}
+
+/// A página pergunta, depois de uma conexão recusada, se o código ainda vale: só "não vale
+/// mais" (401) a manda de volta para a senha; uma recusa passageira não.
+async fn session_check(
+    State(st): State<AppState>,
+    Extension(dev): Extension<DeviceId>,
+    body: Result<Json<CheckBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return error(StatusCode::BAD_REQUEST, "Pedido inválido.");
+    };
+    if lock(&st.0.sessions).accepts(&body.token, &dev, Instant::now()) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        error(StatusCode::UNAUTHORIZED, "Sessão inválida.")
+    }
+}
+
 /// O código da sessão, que a página manda como subprotocolo `t.<código>`.
 fn token_from(headers: &HeaderMap) -> Option<String> {
     headers
@@ -416,7 +489,10 @@ async fn session(
         Attach::Refused => return unauthorized(),
     };
     st.0.current.send_replace(Some(conn));
+    let st2 = st.clone();
     ws.protocols([WS_PROTOCOL])
+        // se a abertura falhar, a sessão fica solta e volta a contar o prazo de 5 minutos
+        .on_failed_upgrade(move |_| lock(&st2.0.sessions).detach(conn, Instant::now()))
         .on_upgrade(move |socket| work(st, conn, socket, peer))
 }
 
@@ -450,16 +526,23 @@ impl Conn {
                     ts_us: now_us(),
                 }));
             }
-            ClientMsg::MouseMove { x, y } => {
+            ClientMsg::MouseMove { x, y, m } => {
                 let ev = {
                     let v = lock(view);
+                    if m.is_some_and(|m| m != v.monitor) {
+                        return; // a página mira um monitor que não é o mostrado
+                    }
                     mouse_to(&v.layout, v.monitor, x, y)
                 };
                 if let Some(ev) = ev {
                     self.inj.send(&[ev]);
                 }
             }
-            ClientMsg::MouseButton { b, down } => {
+            ClientMsg::MouseButton { b, down, m } => {
+                // soltar vale sempre (nunca deixa botão preso); apertar só no monitor mostrado
+                if down && m.is_some_and(|m| m != lock(view).monitor) {
+                    return;
+                }
                 let e = events(&self.pressed.button(b, down));
                 self.inj.send(&e);
             }
@@ -657,6 +740,7 @@ mod tests {
 
     struct FakeTailnet {
         peers: HashMap<IpAddr, WhoIs>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     #[async_trait::async_trait]
@@ -668,6 +752,9 @@ mod tests {
             vec![ip(1)]
         }
         async fn whois(&self, peer: SocketAddr) -> Option<WhoIs> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            // como o tailscale.exe de verdade, a resposta demora um pouco
+            tokio::time::sleep(Duration::from_millis(20)).await;
             self.peers.get(&peer.ip()).cloned()
         }
         async fn fetch_cert(&self, _: &str, _: &Path, _: &Path) -> Result<(), String> {
@@ -730,7 +817,10 @@ mod tests {
         let desk = desk.unwrap_or_else(|| Arc::new(FakeDesk::new(10)));
         AppState::new(
             cfg,
-            Arc::new(FakeTailnet { peers }),
+            Arc::new(FakeTailnet {
+                peers,
+                calls: Arc::default(),
+            }),
             dir,
             vec![ip(1)],
             dev,
@@ -909,6 +999,94 @@ mod tests {
             !msg.is_empty() && msg != "A senha do RemDesk ainda não foi definida neste desktop."
         );
         assert!(!access_log(&st).contains("wrong_password"));
+    }
+
+    #[tokio::test]
+    async fn varias_conexoes_do_mesmo_aparelho_perguntam_ao_tailscale_uma_vez() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut peers = HashMap::new();
+        peers.insert(ip(7), who("n7", OWNER, false));
+        let cfg = HostConfig::from_json(&format!(r#"{{"name":"{NAME}","owner_login":"{OWNER}"}}"#))
+            .unwrap();
+        let st = AppState::new(
+            cfg.clone(),
+            Arc::new(FakeTailnet {
+                peers,
+                calls: calls.clone(),
+            }),
+            temp_dir("whois-uma-vez"),
+            vec![ip(1)],
+            false,
+            Site::for_config(&cfg, false),
+            Arc::new(FakeDesk::new(10)),
+        );
+        let peer = SocketAddr::new(ip(7), 50000);
+        let tries: Vec<_> = (0..10)
+            .map(|_| {
+                let st = st.clone();
+                tokio::spawn(async move { st.admit(peer).await.is_ok() })
+            })
+            .collect();
+        for t in tries {
+            assert!(t.await.unwrap());
+        }
+        assert!(st.admit(peer).await.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "um tailscale.exe só");
+    }
+
+    #[tokio::test]
+    async fn registro_de_acessos_nao_cresce_sem_limite_e_lembra_o_ultimo_acesso() {
+        let st = setup("registro-grande", Some(PW));
+        let log = st.data_dir().join(ACCESS_LOG);
+        let connect = accesslog::line(&AccessEvent::Connect {
+            ts: 1234,
+            addr: "100.64.0.7".into(),
+        }) + "\n";
+        // um registro antigo de mais de 1 MB, com um acesso no fim
+        let filler = "x".repeat(200) + "\n";
+        std::fs::write(&log, filler.repeat(6000) + &connect).unwrap();
+        // uma senha errada é anotada num registro novo, e o antigo vira acessos.1.log
+        send(&st, login_req(ip(7), "errada-errada")).await;
+        let size = std::fs::metadata(&log).unwrap().len();
+        assert!(size < 10_000, "o registro tem {size} bytes");
+        assert!(st.data_dir().join("acessos.1.log").exists());
+        // a tela de senha continua sabendo do último acesso e do erro depois dele
+        let (_, h) = send(&st, get("/api/hello", ip(7))).await;
+        assert_eq!(h["last_access"], 1234);
+        assert_eq!(h["failed_since"], 1);
+    }
+
+    fn check_req(peer: IpAddr, token: &str) -> Request<Body> {
+        let body = serde_json::json!({ "token": token }).to_string();
+        req(
+            "POST",
+            "/api/session/check",
+            peer,
+            NAME,
+            Some(ORIGIN),
+            Some(body),
+        )
+    }
+
+    #[tokio::test]
+    async fn pagina_pergunta_se_o_codigo_ainda_vale() {
+        // só "não vale mais" manda a página de volta para a senha; uma recusa passageira não
+        let st = setup("confere", Some(PW));
+        let (_, body) = send(&st, login_req(ip(7), PW)).await;
+        let token = body["token"].as_str().unwrap().to_string();
+        assert_eq!(
+            send(&st, check_req(ip(7), &token)).await.0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            send(&st, check_req(ip(7), "00ff")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        // de outro aparelho, o código não vale
+        assert_eq!(
+            send(&st, check_req(ip(8), &token)).await.0,
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     #[tokio::test]
@@ -1175,6 +1353,72 @@ mod tests {
             }],
             "a letra foi como tecla (posição), não como texto"
         );
+    }
+
+    #[tokio::test]
+    async fn abertura_que_falha_nao_deixa_a_sessao_presa() {
+        use tokio::io::AsyncWriteExt;
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("abertura-falha", desk).await;
+        let token = login_dev(&st, &host, &origin).await;
+        for _ in 0..5 {
+            // a página manda o pedido de abertura e a conexão cai na hora
+            let mut tcp = tokio::net::TcpStream::connect(&host).await.unwrap();
+            let req = format!(
+                "GET /api/session HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n\
+                 Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                 Sec-WebSocket-Protocol: remdesk, t.{token}\r\n\r\n"
+            );
+            tcp.write_all(req.as_bytes()).await.unwrap();
+            drop(tcp);
+        }
+        // sem conexão aberta, a sessão fica solta e volta a contar o prazo de 5 minutos
+        let mut solta = false;
+        for _ in 0..40 {
+            if lock(&st.0.sessions).current().is_none() {
+                solta = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(solta, "a sessão ficou presa a uma conexão que não existe");
+    }
+
+    #[tokio::test]
+    async fn clique_para_outro_monitor_e_descartado() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("monitor-errado", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        // a página ainda mostra o monitor 7, que sumiu; o desktop já mostra o 1
+        for m in [
+            r#"{"t":"mouse_move","x":100,"y":100,"m":7}"#,
+            r#"{"t":"mouse_button","b":"left","down":true,"m":7}"#,
+            r#"{"t":"mouse_button","b":"left","down":false,"m":7}"#,
+        ] {
+            ws.send(Message::text(m)).await.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            desk.events.lock().unwrap().is_empty(),
+            "nada pode chegar ao desktop"
+        );
+        // no monitor certo, chega
+        ws.send(Message::text(r#"{"t":"mouse_move","x":100,"y":100,"m":1}"#))
+            .await
+            .unwrap();
+        ws.send(Message::text(
+            r#"{"t":"mouse_button","b":"left","down":true,"m":1}"#,
+        ))
+        .await
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(desk.events.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

@@ -13,13 +13,19 @@ use crate::pressed::Button;
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
+    /// `m`: o monitor que a página está mostrando; se não for o que o desktop mostra (o
+    /// monitor acabou de sumir e a página ainda não soube), a mensagem é descartada.
     MouseMove {
         x: u16,
         y: u16,
+        #[serde(default)]
+        m: Option<u32>,
     },
     MouseButton {
         b: Button,
         down: bool,
+        #[serde(default)]
+        m: Option<u32>,
     },
     /// Em unidades da roda do Windows (120 por dente), com o sentido do navegador:
     /// `dy` positivo = rolar para baixo, `dx` positivo = para a direita.
@@ -164,13 +170,27 @@ mod tests {
     fn le_as_mensagens_da_pagina() {
         assert_eq!(
             parse_client(r#"{"t":"mouse_move","x":65535,"y":0}"#),
-            Ok(ClientMsg::MouseMove { x: 65535, y: 0 })
+            Ok(ClientMsg::MouseMove {
+                x: 65535,
+                y: 0,
+                m: None
+            })
         );
         assert_eq!(
             parse_client(r#"{"t":"mouse_button","b":"right","down":true}"#),
             Ok(ClientMsg::MouseButton {
                 b: Button::Right,
-                down: true
+                down: true,
+                m: None
+            })
+        );
+        // o monitor que a página está mostrando
+        assert_eq!(
+            parse_client(r#"{"t":"mouse_move","x":1,"y":2,"m":2}"#),
+            Ok(ClientMsg::MouseMove {
+                x: 1,
+                y: 2,
+                m: Some(2)
             })
         );
         assert_eq!(
