@@ -543,7 +543,13 @@ enum Keep {
 /// `--imagem` só a imagem (lista e imagem), para o dono colar.
 fn clip_files(keep: Keep) -> Result<(), String> {
     use crate::clipboard::{read_files, read_text, write_files, write_text};
-    let dir = std::env::temp_dir().join("remdesk-diag-arquivos");
+    // uma pasta por rodada: o Explorer pode estar segurando a imagem da rodada anterior
+    let run = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let dir = std::env::temp_dir()
+        .join("remdesk-diag-arquivos")
+        .join(run.to_string());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let txt = dir.join("teste RemDesk ação.txt");
     std::fs::write(&txt, "RemDesk: arquivo de teste\r\n").map_err(|e| e.to_string())?;
