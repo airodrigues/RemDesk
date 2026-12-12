@@ -1,6 +1,6 @@
 # RemDesk: escala do desktop ajustada à tela do notebook — design
 
-Data: 2026-12-12. Situação: **rascunho, aguardando aprovação do dono.** A aprovação não autoriza instalar nada: reinstalar o serviço é pedido na hora.
+Data: 2026-12-12. Situação: **aprovado pelo dono em 2026-12-12** ("Aprovo"). A aprovação não autoriza instalar nada: reinstalar o serviço é pedido na hora.
 
 ## Por que
 
