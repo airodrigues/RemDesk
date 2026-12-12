@@ -127,6 +127,7 @@
     <button role="menuitemradio" data-tamanho="real">Tamanho real</button>
     <button role="menuitemradio" data-tamanho="125">Ampliar 125%</button>
     <button role="menuitemradio" data-tamanho="150">Ampliar 150%</button>
+    <button role="menuitemcheckbox" id="m-escala">Escala do notebook: ligada</button>
     <hr>
     <button role="menuitemcheckbox" id="m-diag">Diagnóstico</button>
     <button role="menuitem" id="m-prtsc">Print Screen no desktop</button>
@@ -137,6 +138,8 @@
     <button role="menuitem" id="m-copiar">Copiar do desktop</button>
     <hr>
     <button role="menuitem" id="m-enviar">Enviar arquivo ao desktop</button>
+    <hr>
+    <button role="menuitem" id="m-encerrar">Encerrar sessão</button>
   </div>
   <input type="file" id="arquivos" multiple hidden>
   <div id="soltar" hidden>Solte para enviar ao desktop</div>
@@ -279,6 +282,7 @@ function abrir() {
   let abriu = false;
   ws.onopen = () => {
     abriu = true; ultimaNoticia = performance.now(); caiuEm = 0; pingar();
+    escalaConexao = { real: false, avisou: false };
     // cada conexão começa sem som: quem tinha ligado pede de novo
     if (somLigado) enviar({ t: "audio", on: true });
   };
@@ -350,6 +354,7 @@ function texto(m) {
       saiuDaTelaDeSenha(m.position_only);
       $("seguro").hidden = !m.position_only;
       listaMonitores();
+      mandaEscala();
       break;
     case "screen":
       if (m.position_only) tiraOferta();
@@ -380,6 +385,21 @@ function texto(m) {
     }
     case "taken_over":
       assumida = true;
+      break;
+    case "scale_state":
+      escalaPct = m.pct;
+      rotuloEscala();
+      // a primeira vez nesta conexão: a tela do desktop passou a caber ponto a ponto
+      if (m.pct && !escalaConexao.real) {
+        escalaConexao.real = true;
+        tamanho = "real";
+        localStorage.setItem("remdesk.tamanho", tamanho);
+        aplicaTamanho();
+      }
+      if (m.failed && !escalaConexao.avisou) {
+        escalaConexao.avisou = true;
+        avisoClip("Não foi possível ajustar a escala do desktop.", "erro");
+      }
       break;
     case "clip_too_big":
       avisoClip(grande(m.bytes), "aviso");
@@ -586,6 +606,44 @@ for (const b of document.querySelectorAll("[data-tamanho]")) {
     fechaMenu();
   });
 }
+
+// ---------- escala do notebook ----------
+// O desktop põe a escala do Windows igual à desta tela (só fora do celular). O botão fica
+// lembrado neste aparelho.
+let escalaPct = null, escalaConexao = { real: false, avisou: false };
+function escalaLigada() { return localStorage.getItem("remdesk.escala") !== "off"; }
+function rotuloEscala() {
+  const b = $("m-escala"), on = escalaLigada();
+  b.setAttribute("aria-checked", on);
+  b.textContent = !on ? "Escala do notebook: desligada"
+    : escalaPct ? "Escala do notebook: ligada (" + escalaPct + "%)" : "Escala do notebook: ligada";
+}
+function mandaEscala() { enviar({ t: "scale", dpr: devicePixelRatio, touch: tocavel, on: escalaLigada() }); }
+// a escala desta tela mudou (zoom do navegador, a janela foi para outro monitor)
+function vigiaDpr() {
+  matchMedia("(resolution: " + devicePixelRatio + "dppx)")
+    .addEventListener("change", () => { mandaEscala(); vigiaDpr(); }, { once: true });
+}
+vigiaDpr();
+$("m-escala").hidden = tocavel;
+$("m-escala").addEventListener("click", () => {
+  if (escalaLigada()) localStorage.setItem("remdesk.escala", "off");
+  else localStorage.removeItem("remdesk.escala");
+  rotuloEscala();
+  mandaEscala();
+  fechaMenu();
+});
+rotuloEscala();
+// Encerrar de verdade: a próxima entrada pede a senha, e a escala do desktop volta na hora.
+$("m-encerrar").addEventListener("click", () => {
+  fechaMenu();
+  const c = codigo;
+  voltarParaSenha("");
+  if (c) {
+    fetch("/api/session/end", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: c }) })
+      .catch(() => {});
+  }
+});
 
 // ---------- ponteiro ----------
 let desenhoPonteiro = null, ponteiroPos = null;
