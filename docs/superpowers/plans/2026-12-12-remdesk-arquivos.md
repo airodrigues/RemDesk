@@ -237,3 +237,29 @@ assert!(m.desktop_files_changed(&["C:/a".into()]));
 - [ ] **Step 3:** Os 9 testes da seção 9 do spec, um por vez, uma instrução curta de cada vez, pelo notebook e pelo S25. O teste 2 é o risco 1 com o serviço (ajudante da conta do sistema). No teste 5, conferir também o risco 3: baixar em tela cheia não derruba a conexão de trabalho; anotar se sai da tela cheia.
 - [ ] **Step 4:** Revisão independente do ramo (uma só, no fim da funcionalidade grande); corrigir o que for grave com teste que falha antes; reinstalar de novo só com outro "pode reinstalar".
 - [ ] **Step 5:** Registrar no `AGENTS.md` (o que passou, o que não foi conferido) e commitar; perguntar ao dono antes de avançar o `main`.
+
+---
+
+## Emenda (spec seção 12)
+
+### Task 8: Leitor de arquivos copiados na conta do dono
+
+**Files:** `crates/remdesk-host/src/clipreader.rs` (novo), `pipeline.rs`, `helper.rs`, `ipc.rs`, `server.rs`, `userfiles.rs`, `main.rs`; `crates/remdesk-host-core/src/ipc.rs`.
+
+**Interfaces:**
+- `Out::ClipProbe` e `FromHelper::ClipProbe` (tipo `0x86`, sem corpo): "a área de transferência mudou e o ajudante não leu nada".
+- `UserFiles::copied_files(&self) -> Result<Vec<PathBuf>, FileError>`: no programa comum, `clipboard::read_files`; no serviço, o leitor.
+- `remdesk clip-reader`: escreve na saída padrão os caminhos copiados, um por linha, em UTF-8, e sai (0 com lista, 1 sem lista).
+- `clipreader::run_as_user(token) -> Result<Vec<PathBuf>, String>`: `CreateProcessAsUserW` com `lpDesktop = winsta0\default`, saída por cano anônimo herdado, 3 s e 1 MB no máximo; mata o leitor se passar do tempo.
+- No servidor: `ClipProbe` → tarefa à parte: `copied_files`, eco pela memória do servidor (`ClipMemory::desktop_files_changed`, que `files_copy` alimenta com `from_page_files`), `stat`, oferta.
+
+- [ ] Testes: `mudanca_que_nao_le_nada_avisa_o_servico` (pipeline), `clip_probe_vai_e_volta` (ipc), `aviso_sem_leitura_usa_o_leitor_e_oferece` e `arquivos_que_vieram_da_pagina_nao_voltam_pelo_leitor` (servidor, com `UserFiles` falso), `saida_do_leitor_vira_caminhos` (parser puro da saída).
+- [ ] Implementar; suíte da fase 2 e clippy limpos; commit.
+
+### Task 9: Sem limite de tamanho
+
+- [ ] `MAX_FILE` passa a `u64::MAX` (o teste ainda diminui por `set_max_file`); a página não recusa mais por tamanho; os textos "o limite é 100 MB" saem. Testes atualizados; commit.
+
+### Task 10: Reinstalar e terminar o aceite
+
+- [ ] Com o "pode reinstalar" do dono: primeiro o teste 5 (Ctrl+C no Explorer → faixa → Baixar), depois os testes 6 a 9 do spec, e um arquivo maior que 100 MB.

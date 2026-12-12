@@ -1,6 +1,6 @@
 # RemDesk: passar arquivos entre o aparelho que controla e o desktop — design
 
-Data: 2026-12-12. Situação: **aprovado pelo dono em 2026-12-12** ("Aprovo"), depois do leitor independente. A aprovação não autoriza instalar nada: reinstalar o serviço é pedido na hora.
+Data: 2026-12-12. Situação: **aprovado pelo dono em 2026-12-12** ("Aprovo"), com a emenda da seção 12 (também aprovada), depois do leitor independente. A aprovação não autoriza instalar nada: reinstalar o serviço é pedido na hora.
 
 Complementa o design da fase 2 (`2026-12-10-remdesk-fase2-controle-remoto-design.md`) e o do copiar e colar texto (`2026-12-12-remdesk-area-de-transferencia-design.md`), cujas regras de segurança continuam valendo aqui.
 
@@ -153,3 +153,19 @@ Pelos testes automáticos: limpeza de nomes, nome repetido, limite de 100 MB, au
 - Arquivos que chegam passam na frente do texto copiado no notebook (6.1, passo 7). Muda um pouco a regra "o notebook ganha" do copiar e colar texto, só nesse caso.
 - Uma imagem PNG sozinha vai também como imagem (6.1, passo 8).
 - O que acontece no meio de uma transferência quando a sessão muda, o desktop bloqueia ou a conexão cai (6.2.1).
+
+## 12. Emenda de 2026-12-12 (aprovada pelo dono: "Leitor na minha conta")
+
+**O que o aceite mostrou:** o ajudante, com a conta do sistema, não enxerga listas de arquivos na área de transferência (nem a do Explorer nem a de um programa comum): depois de um Ctrl+C no Explorer ele viu "1 formato(s); arquivos: não; texto: não", enquanto na conta do dono a mesma cópia mostra a lista. O texto continua passando, e pôr arquivos na área de transferência (envio) funciona. O passo 1 da seção 6.3 não vale como estava.
+
+**Como fica o desktop → notebook (serviço):**
+1. O vigia do ajudante continua olhando a sequência da área de transferência. Quando ela muda e ele não consegue ler nada (nem texto nem arquivos), ele avisa o serviço ("mudou e não li").
+2. O serviço abre por um instante um **leitor** (`remdesk clip-reader`, o mesmo programa de `C:\Program Files\RemDesk`), **com a conta do dono** (token da sessão à vista), na área de trabalho `winsta0\default`. O leitor lê a lista de arquivos copiados, escreve os caminhos para o serviço por um cano anônimo herdado e fecha. O serviço espera no máximo 3 s e aceita no máximo 1 MB de resposta.
+3. Os caminhos continuam sendo dados de fora: o serviço confere cada um com a conta do dono (como já fazia) antes de oferecer.
+4. **Sem eco:** a memória dos arquivos que vieram da página passa a ficar no serviço (o ajudante nunca vê as listas); a lista lida que for igual à última que veio da página não volta, uma vez.
+5. Continuam valendo: nada nas telas de senha; o que já estava copiado ao conectar não é oferecido.
+6. No programa comum (que já é o dono) não há leitor: a lista é lida direto.
+
+**Sem limite de tamanho** (pedido do dono): os arquivos passam em pedaços direto para o disco nas duas direções, então o limite de 100 MB sai, junto com os avisos dele. Continua só o limite de 20 MB para uma imagem PNG ir também como imagem (acima disso, só como arquivo).
+
+**Primeira prova na próxima instalação:** o leitor aberto pelo serviço enxerga a área de transferência do dono.
