@@ -257,7 +257,10 @@ Cada fase tem seu próprio documento de design e seu próprio plano.
       - a imagem apareceu "na hora";
       - toque, toque longo, pinça e teclado do celular funcionaram (estes dois depois de uma correção);
       - **atraso de 46 ms (comando 12 + imagem 35), 30 quadros por segundo e 8,2 Mbit/s.** O dono: "já dá pra jogar um fps".
-    - **Falta, no notebook** (lista na Tarefa 12 do plano): clique no lugar, desenho do ponteiro, Ctrl preso ao tirar o foco, teclas em tela cheia, diagnóstico contra um relógio, teclas mortas do G5.3 e Edge. No celular falta a roda com dois dedos.
+    - **Conferido pelo dono no notebook em 2026-12-11, à noite** (Chrome e Edge, mesmo Wi-Fi, pelo Tailscale, senha temporária apagada no fim): clique no lugar em 150%, roda pelo touchpad, desenho do ponteiro, Ctrl não fica preso, Alt+Tab em tela cheia, teclas mortas (á, 'f, ã, ç, ü), e o diagnóstico com 9 ms e 38 quadros por segundo. O dono: "tudo funcionando perfeitamente".
+    - **Corrigido nesse teste:** o Print Screen não chegava ao desktop (o Windows só avisa o navegador quando a tecla é solta); agora a página manda apertar e soltar, e o menu ⋯ tem "Print Screen no desktop".
+    - **Visto uma vez e não repetido:** mudar a escala do monitor 1 para 125% com a conexão aberta fez o dono "perder o controle" por um momento; na segunda vez funcionou, e o registro não mostra erro.
+    - **Falta:** a roda com dois dedos no celular.
     - **Não usar o "Bloquear" antes do serviço (etapa 2):** o programa comum não mostra a tela de bloqueio, e não daria para desbloquear de longe.
     - **Pedia a senha toda vez que o dono voltava ao navegador do celular** (relato do dono, 2026-12-11): o Chrome do Android recarrega a aba em segundo plano, e a página guardava o código da sessão só na memória. **Mudado com o "pode mudar" do dono:** o código fica também na memória da aba (`sessionStorage`); se a aba recarregar, ela volta sozinha. Continua pedindo a senha: aba nova, outro aparelho, mais de 5 minutos depois da queda, programa reiniciado e troca de aparelho. Conferido no navegador embutido: recarregar a página voltou direto para a tela, com imagem. Ainda não conferido no S25.
   - **Etapa 2, Tarefa 14 (serviço e ajudante): código adiantado em 2026-12-11, a pedido do dono ("pode adiantar"), antes do aceite da etapa 1. Nada foi instalado.**

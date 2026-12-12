@@ -1505,6 +1505,18 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
     - a imagem era pequena demais para acertar o toque; agora a pinça amplia e, com a imagem ampliada, um dedo arrasta a vista;
     - com a imagem maior que a janela, o lado esquerdo ficava fora da rolagem; agora não fica.
     Depois disso o dono ampliou, tocou na caixa de pesquisa do Windows e digitou `ação` pelo teclado do celular, e chegou.
+  - **Conferido pelo dono no notebook (`msi`), em 2026-12-11 das 21:26 às 22:00, no mesmo Wi-Fi e pelo Tailscale, com outra senha temporária (apagada no fim):**
+    - Chrome: a imagem apareceu "instantânea"; o dono digitou mensagens ao Claude do desktop pelo RemDesk;
+    - item 3: em "Ampliar 150%", clique no lugar em coisas pequenas; a roda pelo touchpad (dois dedos) rola a janela do desktop;
+    - item 4: o ponteiro vira a mão sobre links e o "I" sobre texto;
+    - item 5: Ctrl apertado, foco fora, solto lá fora: depois só saiu "a", sem atalho;
+    - item 9: em tela cheia, Alt+Tab trocou a janela do desktop;
+    - item 10: diagnóstico com 9 ms (comando 1 + imagem 8), 38 quadros por segundo; os relógios do desktop (na imagem) e do notebook mostravam o mesmo minuto;
+    - **teclas mortas (G5.3):** `'a` → á, `'f` → 'f, `~a` → ã, `'c` → ç, `"u` → ü (o apóstrofo não some mais);
+    - **Edge:** imagem, tela cheia com Alt+Tab e `ação` no Bloco de Notas, tudo certo.
+  - **Corrigido no teste do notebook: o Print Screen não chegava ao desktop.** O Windows só avisa o navegador quando a tecla é solta; agora a página manda apertar e soltar nessa hora, e o menu ⋯ ganhou "Print Screen no desktop" (com ele o Screenpresso do desktop abriu). O teclado virtual do Windows aberto pelo dono no desktop não pôde ser fechado pelo agente (o Windows recusou: "Acesso negado").
+  - **Visto pelo dono e não repetido:** ao mudar a escala do monitor 1 para 125% com a conexão aberta, ele "perdeu o controle" por um momento; na segunda tentativa funcionou. O registro do programa não mostra erro. Fica para observar.
+  - **Não conferido:** a roda com dois dedos no celular.
   - **Falta, no notebook:** itens 3 (clique no lugar, nos tamanhos e monitores), 4 (desenho do ponteiro), 5 (Ctrl preso ao tirar o foco), 9 (teclas em tela cheia), 10 (diagnóstico contra um relógio), a tabela de teclas mortas do G5.3 e o Edge. O item 12 está no teste automático (cabeçalhos). Dois dedos para rolar não foi testado no celular. **O botão "Bloquear" não deve ser usado antes do serviço (etapa 2):** o programa comum não mostra a tela de bloqueio, e não daria para desbloquear de longe.
 
 

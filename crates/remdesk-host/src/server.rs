@@ -976,6 +976,7 @@ mod tests {
             "Muitas tentativas. Tente de novo em ",
             "Sem contato com o desktop.",
             "Tela de senha: o teclado é o do desktop.",
+        "Print Screen no desktop",
             "Outro aparelho assumiu a conexão.",
             "Monitor ",
             "Ctrl+Alt+Del",

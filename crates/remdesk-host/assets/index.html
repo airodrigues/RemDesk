@@ -124,6 +124,7 @@
     <button role="menuitemradio" data-tamanho="150">Ampliar 150%</button>
     <hr>
     <button role="menuitemcheckbox" id="m-diag">Diagnóstico</button>
+    <button role="menuitem" id="m-prtsc">Print Screen no desktop</button>
     <button role="menuitem" id="m-teclado">Abrir o teclado</button>
   </div>
   <div id="tela">
@@ -606,6 +607,8 @@ document.addEventListener("keydown", (ev) => {
 document.addEventListener("keyup", (ev) => {
   if (!teclaAtiva() || ev.key === "Dead" || ev.key === "Unidentified") return;
   ev.preventDefault();
+  // o Windows só avisa o navegador quando o Print Screen é solto: manda apertar e soltar
+  if (ev.code === "PrintScreen") tecla(ev, true);
   tecla(ev, false);
 });
 // O campo escondido guarda sempre dois espaços: assim o Apagar do teclado do celular
@@ -674,6 +677,12 @@ $("mais").addEventListener("click", () => {
 });
 document.addEventListener("pointerdown", (ev) => {
   if (!$("menu").hidden && !$("menu").contains(ev.target) && ev.target !== $("mais")) fechaMenu();
+});
+$("m-prtsc").addEventListener("click", () => {
+  fechaMenu();
+  const k = { code: "PrintScreen", key: "PrintScreen", ctrl: false, alt: false, meta: false, altgr: false };
+  enviar({ t: "key", ...k, down: true });
+  enviar({ t: "key", ...k, down: false });
 });
 $("m-teclado").addEventListener("click", () => {
   $("menu").hidden = true;
