@@ -1233,8 +1233,9 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
                         }
                         let _ = small_tx.try_send(server_text(&ServerMsg::FilesCopied { copied }));
                     }
-                    Ok(ClientMsg::Scale { dpr, touch, on }) => {
-                        let t = remdesk_host_core::scale::target_pct(dpr, touch, on);
+                    Ok(ClientMsg::Scale { dpr, touch, on, w }) => {
+                        let t = remdesk_host_core::scale::target_pct(dpr, touch, on)
+                            .map(|pct| remdesk_host_core::scale::Ask { pct, min_w: w });
                         st.0.scale.with_want(|w| w.request(t, Instant::now()));
                     }
                     Ok(ClientMsg::Audio { on }) => {
@@ -3282,5 +3283,29 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(ops.rels(), vec![2, 0]);
         assert_eq!(ops.sets(), 1);
+    }
+
+    #[tokio::test]
+    async fn notebook_so_ajusta_o_monitor_tao_largo_quanto_a_tela_dele() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dir = temp_dir("escala-largura-ops");
+        let ops = FakeOps::new(&dir);
+        let (st, host, origin) = serve_dev_all(
+            "escala-largura",
+            Arc::new(FakeDesk::new(10)),
+            None,
+            Some(ops.clone()),
+        )
+        .await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        ws.send(Message::text(
+            r#"{"t":"scale","dpr":1.5,"touch":false,"on":true,"w":2561}"#,
+        ))
+        .await
+        .unwrap();
+        espera_escala(&ops, vec![2, -4]).await;
     }
 }

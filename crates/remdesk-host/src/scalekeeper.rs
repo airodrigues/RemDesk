@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use remdesk_host_core::scale::{plan_apply, plan_restore, Before, Desired, MonScale, SetRel, Want};
+use remdesk_host_core::scale::{
+    plan_apply, plan_restore, Ask, Before, Desired, MonScale, SetRel, Want,
+};
 use tokio::sync::watch;
 
 /// A troca de verdade, e quem está na tela.
@@ -88,7 +90,7 @@ pub struct ScaleKeeper {
     dir: PathBuf,
     want: Mutex<Want>,
     /// O degrau aplicado nesta vida do programa (não relista a cada volta do laço).
-    applied: Mutex<Option<u32>>,
+    applied: Mutex<Option<Ask>>,
     retry_at: Mutex<Option<Instant>>,
     status: watch::Sender<ScaleStatus>,
     wake: (Mutex<bool>, Condvar),
@@ -233,16 +235,20 @@ impl ScaleKeeper {
                 }
                 let mons = self.ops.list()?;
                 let (nb, sets) = plan_apply(&mons, before.as_ref(), &sid, p);
+                let p_pct = p.pct;
                 if let Some(nb) = &nb {
                     self.write_file(nb)?;
                 }
                 self.ops.set(&sets)?;
                 *lock(&self.applied) = Some(p);
                 if !sets.is_empty() {
-                    crate::log(&format!("escala: {p}% aplicada ({} monitores)", sets.len()));
+                    crate::log(&format!(
+                        "escala: {p_pct}% aplicada ({} monitores)",
+                        sets.len()
+                    ));
                 }
                 self.show(ScaleStatus {
-                    pct: Some(p),
+                    pct: Some(p_pct),
                     failed: false,
                 });
                 Ok(())
@@ -288,6 +294,7 @@ pub mod fake {
                         min_rel: 0,
                         cur_rel: 0,
                         max_rel: 5,
+                        width: 2560,
                     },
                     MonScale {
                         id: "m2".into(),
@@ -295,6 +302,7 @@ pub mod fake {
                         min_rel: -2,
                         cur_rel: -4,
                         max_rel: 2,
+                        width: 1920,
                     },
                 ]),
                 user: Mutex::new(Some("S-1".into())),
@@ -367,7 +375,7 @@ mod tests {
         k.with_want(|w| {
             w.login(now);
             w.attached();
-            w.request(t, now);
+            w.request(t.map(|pct| Ask { pct, min_w: 0 }), now);
         });
     }
 

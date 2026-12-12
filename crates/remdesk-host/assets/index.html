@@ -620,7 +620,11 @@ function rotuloEscala() {
   b.textContent = !on ? "Escala do notebook: desligada"
     : escalaPct ? "Escala do notebook: ligada (" + escalaPct + "%)" : "Escala do notebook: ligada";
 }
-function mandaEscala() { enviar({ t: "scale", dpr: devicePixelRatio, touch: tocavel, on: escalaLigada() }); }
+// w: a largura desta tela em pixels físicos; o desktop só ajusta os monitores tão largos quanto
+// ela (um monitor mais estreito já cabe inteiro)
+function mandaEscala() {
+  enviar({ t: "scale", dpr: devicePixelRatio, touch: tocavel, on: escalaLigada(), w: Math.round(screen.width * devicePixelRatio) });
+}
 // a escala desta tela mudou (zoom do navegador, a janela foi para outro monitor)
 function vigiaDpr() {
   matchMedia("(resolution: " + devicePixelRatio + "dppx)")

@@ -24,6 +24,18 @@ pub struct MonScale {
     pub min_rel: i32,
     pub cur_rel: i32,
     pub max_rel: i32,
+    /// A largura em pixels físicos (0 se o Windows não disse).
+    #[serde(default)]
+    pub width: u32,
+}
+
+/// O pedido de quem controla: o degrau e a largura da tela dele, em pixels físicos. Só os
+/// monitores pelo menos tão largos quanto ela são ajustados (os mais estreitos já cabem).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub pct: u32,
+    /// 0: sem largura (todos os monitores).
+    pub min_w: u32,
 }
 
 /// Um pedido de troca: o monitor `id` passa ao valor relativo `rel`.
@@ -84,13 +96,13 @@ pub fn rel_for(m: &MonScale, pct: u32) -> i32 {
     (m.min_rel + idx).clamp(m.min_rel, m.max_rel.max(m.min_rel))
 }
 
-/// O que trocar para chegar a `target` e o arquivo do "antes" atualizado (`None` quando nada
+/// O que trocar para chegar ao pedido e o arquivo do "antes" atualizado (`None` quando nada
 /// fica diferente do antes e não havia arquivo).
 pub fn plan_apply(
     mons: &[MonScale],
     before: Option<&Before>,
     sid: &str,
-    target: u32,
+    ask: Ask,
 ) -> (Option<Before>, Vec<SetRel>) {
     let mut out = before.cloned().unwrap_or_else(|| Before {
         sid: sid.to_string(),
@@ -101,8 +113,10 @@ pub fn plan_apply(
     for m in mons {
         let known = out.mons.iter().position(|b| b.id == m.id);
         let before_rel = known.map_or(m.cur_rel, |i| out.mons[i].before_rel);
-        let want = if target > pct_of(m, before_rel) {
-            rel_for(m, target)
+        // folga de 5%: a página mede a própria tela com arredondamento
+        let wide = u64::from(m.width) * 105 >= u64::from(ask.min_w) * 100;
+        let want = if wide && ask.pct > pct_of(m, before_rel) {
+            rel_for(m, ask.pct)
         } else {
             before_rel
         };
@@ -157,7 +171,7 @@ pub enum Desired {
     /// Não mexer (uma sessão nova acabou de entrar e ainda não disse o que quer).
     Keep,
     /// Ajustar para este degrau.
-    Target(u32),
+    Target(Ask),
     /// Voltar ao antes.
     Nothing,
 }
@@ -169,7 +183,7 @@ pub const PENDING: Duration = Duration::from_secs(15);
 #[derive(Debug, Default)]
 pub struct Want {
     /// O último degrau pedido (`None`: não ajustar).
-    target: Option<u32>,
+    target: Option<Ask>,
     /// A sessão atual já disse o que quer.
     requested: bool,
     /// Desde quando uma sessão nova espera o pedido da página.
@@ -191,7 +205,7 @@ impl Want {
     }
 
     /// O pedido da página (`None`: não ajustar).
-    pub fn request(&mut self, target: Option<u32>, _now: Instant) {
+    pub fn request(&mut self, target: Option<Ask>, _now: Instant) {
         self.target = target;
         self.requested = true;
         self.pending_since = None;
@@ -244,6 +258,7 @@ mod tests {
             min_rel: 0,
             cur_rel: 0,
             max_rel: 5,
+            width: 2560,
         }
     }
     fn m2() -> MonScale {
@@ -253,7 +268,11 @@ mod tests {
             min_rel: -2,
             cur_rel: -4,
             max_rel: 2,
+            width: 1920,
         }
+    }
+    fn ask(pct: u32) -> Ask {
+        Ask { pct, min_w: 0 }
     }
     fn set(id: &str, rel: i32) -> SetRel {
         SetRel { id: id.into(), rel }
@@ -294,7 +313,7 @@ mod tests {
 
     #[test]
     fn aplicar_guarda_o_cru_de_antes_e_o_aplicado() {
-        let (b, sets) = plan_apply(&[m1(), m2()], None, "S-1", 150);
+        let (b, sets) = plan_apply(&[m1(), m2()], None, "S-1", ask(150));
         assert_eq!(sets, vec![set("m1", 2), set("m2", 0)]);
         assert_eq!(
             b.unwrap(),
@@ -308,12 +327,12 @@ mod tests {
     #[test]
     fn outro_aparelho_vai_direto_e_o_antes_nao_muda() {
         // aplicado 150; o computador da empresa pede 125
-        let (b0, _) = plan_apply(&[m1(), m2()], None, "S-1", 150);
+        let (b0, _) = plan_apply(&[m1(), m2()], None, "S-1", ask(150));
         let agora = [
             MonScale { cur_rel: 2, ..m1() },
             MonScale { cur_rel: 0, ..m2() },
         ];
-        let (b, sets) = plan_apply(&agora, b0.as_ref(), "S-1", 125);
+        let (b, sets) = plan_apply(&agora, b0.as_ref(), "S-1", ask(125));
         assert_eq!(sets, vec![set("m1", 1), set("m2", -1)]);
         let b = b.unwrap();
         let prev = |mut x: BeforeMon, p| {
@@ -329,7 +348,7 @@ mod tests {
     #[test]
     fn nunca_abaixo_da_de_antes() {
         let alto = MonScale { cur_rel: 3, ..m1() }; // já 175%
-        let (b, sets) = plan_apply(&[alto], None, "S-1", 150);
+        let (b, sets) = plan_apply(&[alto], None, "S-1", ask(150));
         assert!(sets.is_empty());
         assert_eq!(b, None); // nada tocado, nada a guardar
     }
@@ -358,12 +377,12 @@ mod tests {
     fn depois_do_login_espera_15_s_pelo_pedido() {
         let t0 = Instant::now();
         let mut w = Want::new();
-        w.request(Some(150), t0);
+        w.request(Some(ask(150)), t0);
         w.attached();
         w.login(t0 + S(10)); // o notebook entra de novo com a senha
         assert_eq!(w.desired(t0 + S(24)), Desired::Keep);
-        w.request(Some(150), t0 + S(12));
-        assert_eq!(w.desired(t0 + S(13)), Desired::Target(150));
+        w.request(Some(ask(150)), t0 + S(12));
+        assert_eq!(w.desired(t0 + S(13)), Desired::Target(ask(150)));
         let mut v = Want::new();
         v.login(t0);
         assert_eq!(v.desired(t0 + S(14)), Desired::Keep);
@@ -376,12 +395,12 @@ mod tests {
         let mut w = Want::new();
         w.login(t0);
         w.attached();
-        w.request(Some(150), t0);
+        w.request(Some(ask(150)), t0);
         w.detached(t0 + S(1));
-        assert_eq!(w.desired(t0 + S(300)), Desired::Target(150));
+        assert_eq!(w.desired(t0 + S(300)), Desired::Target(ask(150)));
         w.attached();
         w.detached(t0 + S(400));
-        assert_eq!(w.desired(t0 + S(699)), Desired::Target(150));
+        assert_eq!(w.desired(t0 + S(699)), Desired::Target(ask(150)));
         assert_eq!(w.desired(t0 + S(700)), Desired::Nothing);
     }
 
@@ -391,7 +410,7 @@ mod tests {
         let mut w = Want::new();
         w.login(t0);
         w.attached();
-        w.request(Some(150), t0);
+        w.request(Some(ask(150)), t0);
         w.login(t0 + S(5));
         w.attached();
         w.request(None, t0 + S(6));
@@ -404,7 +423,7 @@ mod tests {
         let mut w = Want::new();
         w.login(t0);
         w.attached();
-        w.request(Some(150), t0);
+        w.request(Some(ask(150)), t0);
         w.end();
         assert_eq!(w.desired(t0), Desired::Nothing);
     }
@@ -415,11 +434,39 @@ mod tests {
         let mut w = Want::new();
         w.login(t0);
         w.attached();
-        w.request(Some(150), t0);
+        w.request(Some(ask(150)), t0);
         w.login(t0 + S(1));
         w.detached(t0 + S(2)); // a conexão antiga fecha atrasada
         w.attached();
-        w.request(Some(150), t0 + S(3));
-        assert_eq!(w.desired(t0 + S(400)), Desired::Target(150));
+        w.request(Some(ask(150)), t0 + S(3));
+        assert_eq!(w.desired(t0 + S(400)), Desired::Target(ask(150)));
+    }
+
+    #[test]
+    fn so_ajusta_monitor_tao_largo_quanto_a_tela_de_quem_controla() {
+        let notebook = Ask {
+            pct: 150,
+            min_w: 2560,
+        };
+        let (b, sets) = plan_apply(&[m1(), m2()], None, "S-1", notebook);
+        assert_eq!(sets, vec![set("m1", 2)]);
+        // o arredondamento da página (1707 × 1,5 = 2560,5) não tira o monitor de 2560
+        let quase = Ask {
+            pct: 150,
+            min_w: 2561,
+        };
+        assert_eq!(
+            plan_apply(&[m1(), m2()], None, "S-1", quase).1,
+            vec![set("m1", 2)]
+        );
+        assert_eq!(b.unwrap().mons, vec![bm("m1", 0, 2)]);
+        // vindo de um ajuste dos dois (outro aparelho), o monitor estreito volta ao antes
+        let (b0, _) = plan_apply(&[m1(), m2()], None, "S-1", ask(150));
+        let agora = [
+            MonScale { cur_rel: 2, ..m1() },
+            MonScale { cur_rel: 0, ..m2() },
+        ];
+        let (_, sets) = plan_apply(&agora, b0.as_ref(), "S-1", notebook);
+        assert_eq!(sets, vec![set("m2", -4)]);
     }
 }

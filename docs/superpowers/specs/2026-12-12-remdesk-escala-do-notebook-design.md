@@ -141,3 +141,9 @@ Só "escala: 150% aplicada (monitores 1 e 2)", "escala: devolvida", "escala: rec
 - A página passa sozinha ao "tamanho real" quando o ajuste é feito.
 - A volta grava o valor relativo cru, não a porcentagem.
 - O arquivo do "antes" nunca é regravado enquanto existe.
+
+## Emenda de 2026-12-12, no aceite: só os monitores tão largos quanto a tela de quem controla
+
+No primeiro uso pelo notebook, o monitor 1 (2560×1440) ficou bom em 150%, mas o monitor 2 (1920×1200) ficou estranho: em 150% ele passa a valer como uma tela de 1280×800, e antes já cabia inteiro no notebook. **Decisão do dono ("Só resolução ≥ notebook"):** a página manda também a largura da própria tela em pixels físicos (`w` = `screen.width × devicePixelRatio`), e o desktop só ajusta os monitores pelo menos tão largos quanto ela; os mais estreitos ficam (ou voltam) como estavam. Substitui a decisão "(a) ajustar os dois monitores ao conectar".
+
+Chamadas do agente: compara só a largura (pela altura, o monitor 1, com 1440, ficaria abaixo dos 1600 do notebook); folga de 5% para o arredondamento da página (1707 × 1,5 = 2560,5); sem largura (`w` ausente ou 0), vale a regra antiga (todos). Efeito: vista no notebook, a letra do monitor 2 continua menor; o "Ampliar 150%" do menu serve para ele.

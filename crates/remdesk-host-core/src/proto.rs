@@ -67,6 +67,9 @@ pub enum ClientMsg {
         dpr: f64,
         touch: bool,
         on: bool,
+        /// A largura da tela da página em pixels físicos (0: não disse).
+        #[serde(default)]
+        w: u32,
     },
 }
 
@@ -464,7 +467,8 @@ mod tests {
             Ok(ClientMsg::Scale {
                 dpr: 1.5,
                 touch: false,
-                on: true
+                on: true,
+                w: 0
             })
         );
         assert!(parse_client(r#"{"t":"scale","touch":false,"on":true}"#).is_err());

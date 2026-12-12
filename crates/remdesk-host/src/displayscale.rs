@@ -11,8 +11,9 @@ use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
     QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
     DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
-    DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
-    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
+    DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+    DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
+    QDC_ONLY_ACTIVE_PATHS,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, LUID};
 
@@ -75,6 +76,7 @@ fn active() -> Result<Vec<Active>, String> {
             return Err(format!("QueryDisplayConfig: {}", r.0));
         }
         paths.truncate(np as usize);
+        modes.truncate(nm as usize);
         let mut out = Vec::new();
         for p in &paths {
             let (sa, si) = (p.sourceInfo.adapterId, p.sourceInfo.id);
@@ -107,6 +109,11 @@ fn active() -> Result<Vec<Active>, String> {
             if DisplayConfigGetDeviceInfo(&mut t.header) != 0 {
                 continue;
             }
+            // a largura vem do modo da origem (pixels físicos)
+            let width = modes
+                .get(p.sourceInfo.Anonymous.modeInfoIdx as usize)
+                .filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+                .map_or(0, |m| m.Anonymous.sourceMode.width);
             let id = wide(&t.monitorDevicePath);
             if id.is_empty() || out.iter().any(|a: &Active| a.mon.id == id) {
                 continue; // espelhado: a mesma tela em dois caminhos
@@ -118,6 +125,7 @@ fn active() -> Result<Vec<Active>, String> {
                     min_rel: g.min_rel,
                     cur_rel: g.cur_rel,
                     max_rel: g.max_rel,
+                    width,
                 },
                 adapter: sa,
                 source: si,
@@ -223,7 +231,8 @@ fn show(when: &str) {
 pub fn diag(seconds: u64) -> Result<(), String> {
     show("antes");
     let mons = list()?;
-    let (before, sets) = plan_apply(&mons, None, "diag", 150);
+    let ask = remdesk_host_core::scale::Ask { pct: 150, min_w: 0 };
+    let (before, sets) = plan_apply(&mons, None, "diag", ask);
     let _back = Back(before);
     set(&sets)?;
     std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -255,8 +264,9 @@ mod tests {
         // só lê
         let l = list().unwrap();
         assert!(!l.is_empty());
-        assert!(l
-            .iter()
-            .all(|m| !m.id.is_empty() && m.name.starts_with(r"\\.\") && m.min_rel <= m.max_rel));
+        assert!(l.iter().all(|m| !m.id.is_empty()
+            && m.name.starts_with(r"\\.\")
+            && m.min_rel <= m.max_rel
+            && m.width > 0));
     }
 }
