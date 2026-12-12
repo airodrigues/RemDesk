@@ -112,6 +112,10 @@ pub trait ClipSource: Send {
     fn changed(&mut self, text: &str) -> bool;
     /// `true` se estes arquivos devem ir à página (não são os que acabaram de vir dela).
     fn files_changed(&mut self, paths: &[std::path::PathBuf]) -> bool;
+    /// Para o registro, quando uma mudança não deu em nada: quais formatos há (sem conteúdo).
+    fn describe(&mut self) -> String {
+        String::new()
+    }
 }
 
 /// De quanto em quanto tempo a área de transferência é olhada (o mesmo ritmo do ambiente à
@@ -141,6 +145,9 @@ impl ClipSource for RealClip {
             Ok(None) => Ok(crate::clipboard::read_text().map(ClipContent::Text)),
             Err(e) => Err(format!("lista de arquivos: {e}")),
         }
+    }
+    fn describe(&mut self) -> String {
+        crate::clipboard::formats_summary()
     }
     fn changed(&mut self, text: &str) -> bool {
         crate::clipboard::memory().desktop_changed(text)
@@ -233,7 +240,21 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
             return None;
         }
         let content = match w.src.read() {
-            Ok(c) => c,
+            Ok(Some(c)) => c,
+            // mudou mas ainda parece vazia (gravação no meio, ou só imagem): olha de novo
+            Ok(None) => {
+                if w.retries == 0 {
+                    crate::log(&format!(
+                        "área de transferência: mudou, mas sem texto nem arquivos ({})",
+                        w.src.describe()
+                    ));
+                    w.seq = seq;
+                    w.retries = CLIP_RETRIES;
+                } else {
+                    w.retries -= 1;
+                }
+                return None;
+            }
             Err(e) => {
                 // a mudança não se perde: tenta de novo na próxima volta, por até 2 s
                 if w.retries == 0 {
@@ -256,11 +277,7 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
         w.seq = seq;
         w.retries = CLIP_RETRIES;
         let t = match content {
-            None => {
-                crate::log("área de transferência: mudou, mas sem texto nem arquivos");
-                return None;
-            }
-            Some(ClipContent::Files(f)) => {
+            ClipContent::Files(f) => {
                 if !w.src.files_changed(&f) {
                     crate::log(&format!(
                         "área de transferência: {} arquivo(s) vindos da página, não voltam",
@@ -274,7 +291,7 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
                 ));
                 return Some(Out::Files(f));
             }
-            Some(ClipContent::Text(t)) => t,
+            ClipContent::Text(t) => t,
         };
         if t.len() > proto::MAX_CLIP {
             crate::log(&format!(
@@ -1134,6 +1151,16 @@ mod tests {
         c.set_files(6, &["C:/a.csv"]);
         c.fail_next(1);
         assert_eq!(files_until(&mut t, 0, 1000), vec![vec![pb("C:/a.csv")]]);
+    }
+
+    #[test]
+    fn conteudo_que_aparece_logo_depois_da_mudanca_e_lido() {
+        let (mut t, c) = with_clip(5, None);
+        // a sequência mudou, mas na primeira olhada ainda não há nada (gravação no meio)
+        c.set(6, None);
+        assert!(files_until(&mut t, 0, 300).is_empty());
+        c.set_files(6, &["C:/a.csv"]);
+        assert_eq!(files_until(&mut t, 350, 1500), vec![vec![pb("C:/a.csv")]]);
     }
 
     #[test]

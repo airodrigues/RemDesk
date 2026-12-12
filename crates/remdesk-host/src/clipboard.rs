@@ -9,8 +9,8 @@ use remdesk_host_core::clip::{to_windows_newlines, ClipMemory};
 use windows::core::w;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -194,13 +194,51 @@ pub fn read_files() -> Option<Vec<PathBuf>> {
     read_files_checked().ok().flatten()
 }
 
+/// Os formatos na área de transferência (aberta).
+fn formats() -> Vec<u32> {
+    let mut v = Vec::new();
+    let mut f = 0;
+    loop {
+        // SAFETY: a área de transferência está aberta por quem chama.
+        f = unsafe { EnumClipboardFormats(f) };
+        if f == 0 {
+            return v;
+        }
+        v.push(f);
+    }
+}
+
+/// Para o registro: quantos formatos há e se há lista de arquivos ou texto (sem conteúdo).
+pub fn formats_summary() -> String {
+    match Open::new(None) {
+        Ok(_open) => {
+            let f = formats();
+            format!(
+                "{} formato(s); arquivos: {}; texto: {}",
+                f.len(),
+                if f.contains(&(CF_HDROP.0 as u32)) {
+                    "sim"
+                } else {
+                    "não"
+                },
+                if f.contains(&(CF_UNICODETEXT.0 as u32)) {
+                    "sim"
+                } else {
+                    "não"
+                }
+            )
+        }
+        Err(e) => e,
+    }
+}
+
 /// Como `read_files`, mas diz por que não leu quando há arquivos e o Windows não os entregou.
+/// Pergunta com a área de transferência aberta, como a leitura do texto.
 pub fn read_files_checked() -> Result<Option<Vec<PathBuf>>, String> {
-    // SAFETY: só pergunta se o formato existe.
-    if unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_err() {
+    let _open = Open::new(None)?;
+    if !formats().contains(&(CF_HDROP.0 as u32)) {
         return Ok(None);
     }
-    let _open = Open::new(None)?;
     // SAFETY: a área de transferência está aberta; o `HDROP` é dela e só é lido.
     unsafe {
         let h =
