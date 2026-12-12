@@ -175,7 +175,8 @@ pub fn classify(ev: &KeyEvent, mode: KeyMode) -> KeyAction {
         if ev.key == "Dead" {
             return KeyAction::Ignore;
         }
-        let one_char = ev.key.chars().count() == 1;
+        // o Espaço vai como tecla: botões, caixas de marcar e players reagem à tecla, não ao caractere
+        let one_char = ev.key.chars().count() == 1 && ev.code != "Space";
         if one_char && (ev.altgr || !(ev.ctrl || ev.alt || ev.meta)) {
             return if ev.down {
                 KeyAction::Text {
@@ -378,8 +379,26 @@ mod tests {
     }
 
     #[test]
+    fn espaco_vai_como_tecla_para_botoes_e_caixas_de_marcar() {
+        // botões, caixas de marcar e players reagem à tecla Espaço, não ao caractere
+        for down in [true, false] {
+            let e = KeyEvent {
+                down,
+                ..ev("Space", " ", "")
+            };
+            assert_eq!(
+                classify(&e, KeyMode::Mixed),
+                KeyAction::Key {
+                    scan: scan_of("Space").unwrap(),
+                    down
+                }
+            );
+        }
+    }
+
+    #[test]
     fn caractere_vai_como_texto() {
-        for k in ["a", "A", "ç", "é", "ã", "1", "?", " "] {
+        for k in ["a", "A", "ç", "é", "ã", "1", "?"] {
             assert_eq!(
                 classify(&ev("KeyX", k, ""), KeyMode::Mixed),
                 KeyAction::Text {

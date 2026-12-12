@@ -47,7 +47,7 @@ pub fn pipe_sddl(mode: Mode) -> Result<String, String> {
     })
 }
 
-fn current_user_sid() -> Result<String, String> {
+pub(crate) fn current_user_sid() -> Result<String, String> {
     // SAFETY: lê o token do próprio processo num buffer do tamanho que o Windows pediu.
     unsafe {
         let mut tok = HANDLE::default();
@@ -74,13 +74,13 @@ fn current_user_sid() -> Result<String, String> {
 }
 
 /// Atributos de segurança montados de um texto SDDL; liberados ao sair de cena.
-struct Security {
+pub(crate) struct Security {
     sd: PSECURITY_DESCRIPTOR,
-    attrs: SECURITY_ATTRIBUTES,
+    pub(crate) attrs: SECURITY_ATTRIBUTES,
 }
 
 impl Security {
-    fn new(sddl: &str) -> Result<Security, String> {
+    pub(crate) fn new(sddl: &str) -> Result<Security, String> {
         let w: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
         let mut sd = PSECURITY_DESCRIPTOR::default();
         // SAFETY: texto terminado em zero; o Windows aloca o descritor, liberado no Drop.
@@ -91,7 +91,7 @@ impl Security {
                 &mut sd,
                 None,
             )
-            .map_err(|e| format!("permissão do canal: {e}"))?;
+            .map_err(|e| format!("descritor de segurança: {e}"))?;
         }
         Ok(Security {
             sd,
@@ -460,15 +460,41 @@ impl Launcher for SessionLauncher {
     }
 }
 
-/// Liga o canal e o vigia; devolve o `Hub` e a chave que os desliga.
-pub fn start_helpers(
-    mode: Mode,
-    log_file: Option<&std::path::Path>,
-) -> (Arc<Hub>, Arc<AtomicBool>) {
+/// O vigia rodando, com o ajudante que ele mantém.
+pub struct Helpers {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Helpers {
+    fn spawn(launcher: Box<dyn Launcher>, args: Vec<String>, expected: Arc<AtomicU32>) -> Helpers {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("vigia".into())
+            .spawn(move || supervise(launcher, args, expected, s2))
+            .expect("thread do vigia");
+        Helpers {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Desliga o vigia e só volta quando o ajudante já saiu: o serviço só avisa o Windows que
+    /// parou depois disso, e uma reinstalação logo em seguida acha o programa livre.
+    pub fn shutdown(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Liga o canal e o vigia; devolve o `Hub` e o vigia.
+pub fn start_helpers(mode: Mode, log_file: Option<&std::path::Path>) -> (Arc<Hub>, Helpers) {
     let hub = Hub::new();
     let name = pipe_name();
     let expected = Arc::new(AtomicU32::new(0));
-    let stop = Arc::new(AtomicBool::new(false));
     tokio::spawn({
         let (name, hub, expected) = (name.clone(), hub.clone(), expected.clone());
         async move {
@@ -492,12 +518,7 @@ pub fn start_helpers(
         Mode::Service => Box::new(SessionLauncher),
         Mode::Split => Box::new(SplitLauncher),
     };
-    let (e2, s2) = (expected.clone(), stop.clone());
-    std::thread::Builder::new()
-        .name("vigia".into())
-        .spawn(move || supervise(launcher, args, e2, s2))
-        .expect("thread do vigia");
-    (hub, stop)
+    (hub, Helpers::spawn(launcher, args, expected))
 }
 
 // ---------- a entrada do serviço ----------
@@ -670,6 +691,53 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
         assert!(alive.lock().unwrap().is_empty());
+    }
+
+    struct SlowChild(FakeChild);
+
+    impl Child for SlowChild {
+        fn pid(&self) -> u32 {
+            self.0.pid
+        }
+        fn running(&mut self) -> bool {
+            self.0.running()
+        }
+        fn kill(&mut self) {
+            // o processo de verdade leva um tempo para sair
+            std::thread::sleep(Duration::from_millis(400));
+            self.0.kill();
+        }
+    }
+
+    struct SlowLauncher(FakeLauncher);
+
+    impl Launcher for SlowLauncher {
+        fn session(&self) -> Option<u32> {
+            self.0.session()
+        }
+        fn launch(&self, session: u32, args: &[String]) -> Result<Box<dyn Child>, String> {
+            let c = self.0.launch(session, args)?;
+            Ok(Box::new(SlowChild(FakeChild {
+                pid: c.pid(),
+                alive: self.0.alive.clone(),
+            })))
+        }
+    }
+
+    #[test]
+    fn parar_so_volta_depois_de_o_ajudante_sair() {
+        let alive = Arc::new(Mutex::new(Vec::new()));
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        let l = SlowLauncher(FakeLauncher {
+            session: Arc::new(Mutex::new(Some(1))),
+            alive: alive.clone(),
+            launched: launched.clone(),
+            die_at_once: false,
+        });
+        let h = Helpers::spawn(Box::new(l), vec![], Arc::new(AtomicU32::new(0)));
+        wait(|| launched.lock().unwrap().len() == 1);
+        h.shutdown();
+        assert!(alive.lock().unwrap().is_empty(), "o ajudante ainda roda");
     }
 
     #[test]

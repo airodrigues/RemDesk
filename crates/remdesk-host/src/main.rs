@@ -328,8 +328,9 @@ async fn serve(
         STOP_GRACE,
     )
     .await;
-    if let Some(s) = stop {
-        s.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(h) = stop {
+        // espera o ajudante sair antes de dizer que parou
+        let _ = tokio::task::spawn_blocking(move || h.shutdown()).await;
     }
     r
 }
