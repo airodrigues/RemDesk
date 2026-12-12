@@ -61,6 +61,13 @@ pub enum ClientMsg {
     Audio {
         on: bool,
     },
+    /// A escala da tela da página (`devicePixelRatio`), se ela é de toque, e o botão
+    /// "Escala do notebook".
+    Scale {
+        dpr: f64,
+        touch: bool,
+        on: bool,
+    },
 }
 
 /// O máximo de arquivos num `files_copy`.
@@ -141,6 +148,11 @@ pub enum ServerMsg {
     /// `copied: false`: a tela de senha está à vista e os arquivos não foram copiados.
     FilesCopied {
         copied: bool,
+    },
+    /// A escala que o desktop aplicou para esta tela (`None`: nenhuma), ou que não deu.
+    ScaleState {
+        pct: Option<u32>,
+        failed: bool,
     },
 }
 
@@ -443,5 +455,34 @@ mod tests {
         assert!(serde_json::to_string(&ServerMsg::Alive { ts_us: 5 })
             .unwrap()
             .contains(r#""t":"alive""#));
+    }
+
+    #[test]
+    fn pedido_de_escala_e_estado() {
+        assert_eq!(
+            parse_client(r#"{"t":"scale","dpr":1.5,"touch":false,"on":true}"#),
+            Ok(ClientMsg::Scale {
+                dpr: 1.5,
+                touch: false,
+                on: true
+            })
+        );
+        assert!(parse_client(r#"{"t":"scale","touch":false,"on":true}"#).is_err());
+        assert_eq!(
+            serde_json::to_string(&ServerMsg::ScaleState {
+                pct: None,
+                failed: true
+            })
+            .unwrap(),
+            r#"{"t":"scale_state","pct":null,"failed":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ServerMsg::ScaleState {
+                pct: Some(150),
+                failed: false
+            })
+            .unwrap(),
+            r#"{"t":"scale_state","pct":150,"failed":false}"#
+        );
     }
 }

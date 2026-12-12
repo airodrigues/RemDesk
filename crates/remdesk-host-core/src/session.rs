@@ -106,6 +106,18 @@ impl SessionManager {
         }
     }
 
+    /// "Encerrar sessão": apaga a sessão se o código e o aparelho batem. A conexão que
+    /// estiver aberta não volta (o código deixou de valer).
+    pub fn end(&mut self, token: &str, dev: &DeviceId) -> bool {
+        let ok = self.session.as_ref().is_some_and(|s| {
+            &s.dev == dev && bool::from(s.token.as_bytes().ct_eq(token.as_bytes()))
+        });
+        if ok {
+            self.session = None;
+        }
+        ok
+    }
+
     pub fn current(&self) -> Option<ConnId> {
         self.session.as_ref().and_then(|s| s.conn)
     }
@@ -200,5 +212,18 @@ mod tests {
         assert!(matches!(m.attach("tok", &dev("a"), t0), Attach::Ok { .. }));
         // com a conexão aberta, o código não vence
         assert!(m.accepts("tok", &dev("a"), t0 + RECONNECT_GRACE * 2));
+    }
+
+    #[test]
+    fn encerrar_apaga_so_com_codigo_e_aparelho_certos() {
+        let t = Instant::now();
+        let mut m = SessionManager::new();
+        m.open(dev("a"), "tok-a".into(), t);
+        assert!(!m.end("tok-x", &dev("a")));
+        assert!(!m.end("tok-a", &dev("b")));
+        assert!(m.accepts("tok-a", &dev("a"), t));
+        assert!(m.end("tok-a", &dev("a")));
+        assert!(!m.accepts("tok-a", &dev("a"), t));
+        assert!(!m.end("tok-a", &dev("a")));
     }
 }

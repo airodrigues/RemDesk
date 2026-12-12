@@ -9,10 +9,27 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum AccessEvent {
-    Connect { ts: u64, addr: String },
-    Disconnect { ts: u64, addr: String },
-    WrongPassword { ts: u64, addr: String },
-    Blocked { ts: u64, addr: String },
+    Connect {
+        ts: u64,
+        addr: String,
+    },
+    Disconnect {
+        ts: u64,
+        addr: String,
+    },
+    WrongPassword {
+        ts: u64,
+        addr: String,
+    },
+    Blocked {
+        ts: u64,
+        addr: String,
+    },
+    /// "Encerrar sessão" na página.
+    Logout {
+        ts: u64,
+        addr: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -41,7 +58,9 @@ pub fn summarize(log: &str) -> LoginScreenInfo {
                 info.failed_since = 0;
             }
             AccessEvent::WrongPassword { .. } => info.failed_since += 1,
-            AccessEvent::Disconnect { .. } | AccessEvent::Blocked { .. } => {}
+            AccessEvent::Disconnect { .. }
+            | AccessEvent::Blocked { .. }
+            | AccessEvent::Logout { .. } => {}
         }
     }
     info
@@ -88,6 +107,29 @@ mod tests {
             summarize(""),
             LoginScreenInfo {
                 last_access: None,
+                failed_since: 0
+            }
+        );
+    }
+
+    #[test]
+    fn encerrar_sessao_e_registrado_e_nao_conta() {
+        let ev = AccessEvent::Logout {
+            ts: 30,
+            addr: "100.64.0.7".into(),
+        };
+        let l = line(&ev);
+        assert_eq!(serde_json::from_str::<AccessEvent>(&l).unwrap(), ev);
+        let log = line(&AccessEvent::Connect {
+            ts: 20,
+            addr: "a".into(),
+        }) + "\n"
+            + &l
+            + "\n";
+        assert_eq!(
+            summarize(&log),
+            LoginScreenInfo {
+                last_access: Some(20),
                 failed_since: 0
             }
         );

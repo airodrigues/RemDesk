@@ -128,6 +128,8 @@ struct Inner {
     clip_echo: Mutex<remdesk_host_core::clip::ClipMemory>,
     /// Um leitor por vez, na ordem das mudanças.
     probe_turn: tokio::sync::Mutex<()>,
+    /// A escala do desktop ajustada à tela de quem controla.
+    scale: Arc<crate::scalekeeper::ScaleKeeper>,
 }
 
 #[derive(Default)]
@@ -164,6 +166,7 @@ impl AppState {
         site: Site,
         desk: Arc<dyn crate::pipeline::Desk>,
         files: Arc<dyn crate::userfiles::UserFiles>,
+        scale: Arc<crate::scalekeeper::ScaleKeeper>,
     ) -> AppState {
         let policy = IdentityPolicy {
             owner_login: config.owner_login.clone(),
@@ -192,6 +195,7 @@ impl AppState {
             offers: Mutex::new(remdesk_host_core::files::Offers::new()),
             clip_echo: Mutex::new(remdesk_host_core::clip::ClipMemory::new()),
             probe_turn: tokio::sync::Mutex::new(()),
+            scale,
         }))
     }
 
@@ -348,6 +352,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/login", post(login))
         .route("/api/session", get(session))
         .route("/api/session/check", post(session_check))
+        .route("/api/session/end", post(session_end))
         .route(
             "/api/files",
             post(upload).layer(axum::extract::DefaultBodyLimit::disable()),
@@ -491,6 +496,7 @@ async fn login(
             lock(&st.0.limiter).on_success(&dev);
             let token = new_token();
             lock(&st.0.sessions).open(dev, token.clone(), Instant::now());
+            st.0.scale.with_want(|w| w.login(Instant::now()));
             *lock(&st.0.uploads) = Uploads::default();
             lock(&st.0.offers).clear();
             // a sessão anterior cai de verdade: a conexão dela recebe `taken_over` e fecha
@@ -533,6 +539,28 @@ async fn session_check(
     } else {
         error(StatusCode::UNAUTHORIZED, "Sessão inválida.")
     }
+}
+
+/// "Encerrar sessão": o código deixa de valer, a conexão aberta cai e a escala volta.
+async fn session_end(
+    State(st): State<AppState>,
+    Extension(dev): Extension<DeviceId>,
+    Extension(Peer(peer)): Extension<Peer>,
+    body: Result<Json<CheckBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return error(StatusCode::BAD_REQUEST, "Pedido inválido.");
+    };
+    if !lock(&st.0.sessions).end(&body.token, &dev) {
+        return error(StatusCode::UNAUTHORIZED, "Sessão inválida.");
+    }
+    st.0.scale.with_want(|w| w.end());
+    st.0.current.send_replace(None);
+    st.log(AccessEvent::Logout {
+        ts: unix_secs(),
+        addr: peer.ip().to_canonical().to_string(),
+    });
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// `%XX` de volta a bytes (o nome do arquivo vem com `encodeURIComponent`).
@@ -870,6 +898,7 @@ async fn session(
         Attach::Refused => return unauthorized(),
     };
     st.0.current.send_replace(Some(conn));
+    st.0.scale.with_want(|w| w.attached());
     let st2 = st.clone();
     ws.protocols([WS_PROTOCOL])
         // se a abertura falhar, a sessão fica solta e volta a contar o prazo de 5 minutos
@@ -948,7 +977,10 @@ impl Conn {
                 let _ = self.ctl.send(Ctl::Select(id));
             }
             // atendidos na conexão (precisam do estado)
-            ClientMsg::FileGet { .. } | ClientMsg::FilesCopy { .. } | ClientMsg::Audio { .. } => {}
+            ClientMsg::FileGet { .. }
+            | ClientMsg::FilesCopy { .. }
+            | ClientMsg::Audio { .. }
+            | ClientMsg::Scale { .. } => {}
             ClientMsg::Keyframe => {
                 let _ = self.ctl.send(Ctl::Keyframe);
             }
@@ -1088,6 +1120,8 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
     *lock(&st.0.view) = Some(view.clone());
     let quiet = Duration::from_millis(st.0.quiet_ms.load(Ordering::Relaxed));
     let mut current = st.0.current.subscribe();
+    let mut scale = st.0.scale.status();
+    scale.mark_changed(); // o estado de agora vai logo na abertura
     loop {
         if *current.borrow_and_update() != Some(conn) {
             // larga a captura já, para a conexão nova conseguir abrir a dela
@@ -1104,6 +1138,15 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
                 }
             }
             _ = &mut writer => break,
+            Ok(()) = scale.changed() => {
+                let s = *scale.borrow_and_update();
+                let _ = small_tx
+                    .send(server_text(&ServerMsg::ScaleState {
+                        pct: s.pct,
+                        failed: s.failed,
+                    }))
+                    .await;
+            }
             Some(ev) = files_rx.recv() => {
                 // fora do laço: um disco lento (pasta de rede) não trava o mouse e o teclado
                 let (st2, small2, view2) = (st.clone(), small_tx.clone(), view.clone());
@@ -1179,6 +1222,10 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
                         }
                         let _ = small_tx.try_send(server_text(&ServerMsg::FilesCopied { copied }));
                     }
+                    Ok(ClientMsg::Scale { dpr, touch, on }) => {
+                        let t = remdesk_host_core::scale::target_pct(dpr, touch, on);
+                        st.0.scale.with_want(|w| w.request(t, Instant::now()));
+                    }
                     Ok(ClientMsg::Audio { on }) => {
                         if !on {
                             c.audio = None;
@@ -1211,7 +1258,14 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
         }
     }
     drop(c);
-    lock(&st.0.sessions).detach(conn, Instant::now());
+    let alone = {
+        let mut ss = lock(&st.0.sessions);
+        ss.detach(conn, Instant::now());
+        ss.current().is_none()
+    };
+    if alone {
+        st.0.scale.with_want(|w| w.detached(Instant::now()));
+    }
     st.log(AccessEvent::Disconnect {
         ts: unix_secs(),
         addr,
@@ -1223,6 +1277,8 @@ mod tests {
     use super::*;
     use crate::inject::Ev;
     use crate::pipeline::fake::FakeDesk;
+    use crate::scalekeeper::fake::FakeOps;
+    use crate::scalekeeper::ScaleKeeper;
     use crate::tailscale::Tailnet;
     use axum::body::Body;
     use axum::extract::ConnectInfo;
@@ -1310,6 +1366,19 @@ mod tests {
         desk: Option<Arc<FakeDesk>>,
         files: Option<Arc<dyn crate::userfiles::UserFiles>>,
     ) -> AppState {
+        setup_all(tag, password, dev, site, desk, files, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn setup_all(
+        tag: &str,
+        password: Option<&str>,
+        dev: bool,
+        site: Option<Site>,
+        desk: Option<Arc<FakeDesk>>,
+        files: Option<Arc<dyn crate::userfiles::UserFiles>>,
+        scale: Option<Arc<FakeOps>>,
+    ) -> AppState {
         let dir = temp_dir(tag);
         if let Some(p) = password {
             let hash = remdesk_host_core::password::hash_password(p).unwrap();
@@ -1330,6 +1399,9 @@ mod tests {
         let desk = desk.unwrap_or_else(|| Arc::new(FakeDesk::new(10)));
         let files = files
             .unwrap_or_else(|| Arc::new(crate::userfiles::DiskFiles::with_root(dir.join("dl"))));
+        let ops = scale.unwrap_or_else(|| FakeOps::new(&dir));
+        let keeper = ScaleKeeper::new(ops, &dir);
+        keeper.spawn();
         AppState::new(
             cfg,
             Arc::new(FakeTailnet {
@@ -1342,6 +1414,7 @@ mod tests {
             site,
             desk,
             files,
+            keeper,
         )
     }
 
@@ -1538,6 +1611,10 @@ mod tests {
             Arc::new(crate::userfiles::DiskFiles::with_root(temp_dir(
                 "whois-uma-vez-dl",
             ))),
+            ScaleKeeper::new(
+                FakeOps::new(&temp_dir("whois-uma-vez-escala")),
+                &temp_dir("whois-uma-vez-escala"),
+            ),
         );
         let peer = SocketAddr::new(ip(7), 50000);
         let tries: Vec<_> = (0..10)
@@ -1755,6 +1832,15 @@ mod tests {
         desk: Arc<FakeDesk>,
         files: Option<Arc<dyn crate::userfiles::UserFiles>>,
     ) -> (AppState, String, String) {
+        serve_dev_all(tag, desk, files, None).await
+    }
+
+    async fn serve_dev_all(
+        tag: &str,
+        desk: Arc<FakeDesk>,
+        files: Option<Arc<dyn crate::userfiles::UserFiles>>,
+        scale: Option<Arc<FakeOps>>,
+    ) -> (AppState, String, String) {
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = tcp.local_addr().unwrap().port();
         let origin = format!("http://127.0.0.1:{port}");
@@ -1763,7 +1849,7 @@ mod tests {
             port,
             origin: origin.clone(),
         };
-        let st = setup_files(tag, Some(PW), true, Some(site), Some(desk), files);
+        let st = setup_all(tag, Some(PW), true, Some(site), Some(desk), files, scale);
         let app = router(st.clone()).into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(tcp, app).await.unwrap() });
         (st, format!("127.0.0.1:{port}"), origin)
@@ -3045,5 +3131,119 @@ mod tests {
         assert_eq!(own_with_bound(vec![], ip(1)), vec![ip(1)]);
         assert_eq!(own_with_bound(vec![ip(1)], ip(1)), vec![ip(1)]);
         assert_eq!(own_with_bound(vec![ip(2)], ip(1)), vec![ip(2), ip(1)]);
+    }
+
+    /// Espera o desktop falso chegar a estes valores relativos.
+    async fn espera_escala(ops: &FakeOps, quer: Vec<i32>) {
+        for _ in 0..100 {
+            if ops.rels() == quer {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("a escala ficou em {:?}, esperava {quer:?}", ops.rels());
+    }
+
+    fn check_req_dev(host: &str, origin: &str, token: &str) -> Request<Body> {
+        let body = Some(serde_json::json!({ "token": token }).to_string());
+        req(
+            "POST",
+            "/api/session/check",
+            loopback(),
+            host,
+            Some(origin),
+            body,
+        )
+    }
+
+    fn end_req(host: &str, origin: &str, token: &str) -> Request<Body> {
+        let body = Some(serde_json::json!({ "token": token }).to_string());
+        req(
+            "POST",
+            "/api/session/end",
+            loopback(),
+            host,
+            Some(origin),
+            body,
+        )
+    }
+
+    #[tokio::test]
+    async fn escala_aplica_ao_pedir_e_volta_ao_encerrar() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dir = temp_dir("escala-ops");
+        let ops = FakeOps::new(&dir);
+        let (st, host, origin) = serve_dev_all(
+            "escala",
+            Arc::new(FakeDesk::new(10)),
+            None,
+            Some(ops.clone()),
+        )
+        .await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        ws.send(Message::text(
+            r#"{"t":"scale","dpr":1.5,"touch":false,"on":true}"#,
+        ))
+        .await
+        .unwrap();
+        espera_escala(&ops, vec![2, 0]).await;
+        loop {
+            let v = wait_text(&mut ws, "scale_state").await;
+            if v["pct"] == 150 {
+                assert_eq!(v["failed"], false);
+                break;
+            }
+        }
+        let (code, _) = send(&st, end_req(&host, &origin, &token)).await;
+        assert_eq!(code, StatusCode::NO_CONTENT);
+        wait_text(&mut ws, "taken_over").await;
+        espera_escala(&ops, vec![0, -4]).await;
+        let (code, _) = send(&st, check_req_dev(&host, &origin, &token)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn celular_assumindo_volta_a_escala() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dir = temp_dir("escala-cel-ops");
+        let ops = FakeOps::new(&dir);
+        let (st, host, origin) = serve_dev_all(
+            "escala-cel",
+            Arc::new(FakeDesk::new(10)),
+            None,
+            Some(ops.clone()),
+        )
+        .await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        ws.send(Message::text(
+            r#"{"t":"scale","dpr":1.5,"touch":false,"on":true}"#,
+        ))
+        .await
+        .unwrap();
+        espera_escala(&ops, vec![2, 0]).await;
+        let token2 = login_dev(&st, &host, &origin).await;
+        let mut ws2 = open_ws(&host, &origin, &token2).await;
+        ws2.send(Message::text(
+            r#"{"t":"scale","dpr":3.0,"touch":true,"on":true}"#,
+        ))
+        .await
+        .unwrap();
+        espera_escala(&ops, vec![0, -4]).await;
+    }
+
+    #[tokio::test]
+    async fn encerrar_sem_codigo_valido_e_401() {
+        let (st, host, origin) = serve_dev("escala-401", Arc::new(FakeDesk::new(10))).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let (code, _) = send(&st, end_req(&host, &origin, "errado")).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = send(&st, check_req_dev(&host, &origin, &token)).await;
+        assert_eq!(code, StatusCode::NO_CONTENT);
     }
 }

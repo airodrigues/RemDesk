@@ -402,12 +402,22 @@ async fn serve(
             (Arc::new(ipc::RemoteDesk::new(hub)), Some(stop))
         }
     };
+    // a escala: nasce antes de esperar o Tailscale, para devolver a de antes mesmo sem rede
+    let ops: Arc<dyn scalekeeper::ScaleOps> = match kind {
+        DeskKind::Service => Arc::new(scalekeeper::OwnerOps),
+        DeskKind::Local | DeskKind::Split => Arc::new(scalekeeper::DirectOps),
+    };
+    let scale = scalekeeper::ScaleKeeper::new(ops, &dir);
+    scale.spawn();
+    let scale2 = scale.clone();
     let r = until_stopped(
-        |graceful| serve_with(cfg, dev, dir, desk, files, graceful),
+        |graceful| serve_with(cfg, dev, dir, desk, files, scale2, graceful),
         shutdown,
         STOP_GRACE,
     )
     .await;
+    // parando: a escala volta antes de o ajudante sair
+    let _ = tokio::task::spawn_blocking(move || scale.release()).await;
     if let Some(h) = stop {
         // espera o ajudante sair antes de dizer que parou
         let _ = tokio::task::spawn_blocking(move || h.shutdown()).await;
@@ -465,6 +475,7 @@ async fn serve_with(
     dir: PathBuf,
     desk: Arc<dyn pipeline::Desk>,
     files: Arc<dyn userfiles::UserFiles>,
+    scale: Arc<scalekeeper::ScaleKeeper>,
     shutdown: Shutdown,
 ) -> Result<(), String> {
     let tailnet: Arc<dyn Tailnet> = Arc::new(CliTailnet);
@@ -474,7 +485,7 @@ async fn serve_with(
             return Err("modo de desenvolvimento sem endereço".into());
         };
         let own = tailnet.own_addrs().await;
-        let state = AppState::new(cfg, tailnet, dir, own, true, site, desk, files);
+        let state = AppState::new(cfg, tailnet, dir, own, true, site, desk, files, scale);
         let tcp = TcpListener::bind(addr)
             .await
             .map_err(|e| format!("não consegui escutar em {addr}: {e}"))?;
@@ -547,6 +558,7 @@ async fn serve_with(
         site,
         desk,
         files,
+        scale,
     );
     let listener = tls::TlsListener::start(tcp, tls::acceptor(store.clone())?, state.clone())
         .map_err(|e| format!("não consegui escutar em {addr}: {e}"))?;
