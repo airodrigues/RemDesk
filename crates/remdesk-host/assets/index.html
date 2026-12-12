@@ -70,6 +70,8 @@
   #faixa.aviso { border-color: var(--aviso); }
   #faixa.erro { border-color: var(--erro); }
   #faixa.info { border-color: var(--foco); }
+  #soltar { position: fixed; inset: 0; z-index: 9; display: flex; align-items: center; justify-content: center; background: rgba(16, 19, 22, .82); border: 3px dashed var(--foco); color: var(--texto); font-size: 1.35rem; pointer-events: none; }
+  #soltar[hidden] { display: none; }
   #faixa button { margin-left: .75rem; background: var(--foco); color: #0b1a26; border: 0; border-radius: 5px; padding: .2rem .7rem; font-weight: 600; cursor: pointer; }
   #ponteiro { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 1; }
 
@@ -131,7 +133,11 @@
     <hr>
     <button role="menuitem" id="m-colar">Colar no desktop</button>
     <button role="menuitem" id="m-copiar">Copiar do desktop</button>
+    <hr>
+    <button role="menuitem" id="m-enviar">Enviar arquivo ao desktop</button>
   </div>
+  <input type="file" id="arquivos" multiple hidden>
+  <div id="soltar" hidden>Solte para enviar ao desktop</div>
   <div id="tela">
     <canvas id="video" width="16" height="9"></canvas>
     <img id="ponteiro" alt="" hidden>
@@ -229,10 +235,10 @@ function faixa(texto, tipo, botao) {
   f.hidden = !texto;
   f.className = tipo || "";
   f.textContent = texto || "";
-  if (botao) {
+  for (const x of botao ? [].concat(botao) : []) {
     const b = document.createElement("button");
-    b.textContent = botao.texto;
-    b.onclick = botao.acao;
+    b.textContent = x.texto;
+    b.onclick = x.acao;
     f.append(b);
   }
 }
@@ -365,6 +371,20 @@ function texto(m) {
       break;
     case "clip_too_big":
       avisoClip(grande(m.bytes), "aviso");
+      break;
+    case "file_offer":
+      mostraOferta(m);
+      break;
+    case "file_ticket":
+      baixa(m.ticket);
+      proximoDownload();
+      break;
+    case "file_gone":
+      avisoClip("O arquivo não existe mais no desktop.", "aviso");
+      proximoDownload();
+      break;
+    case "files_copied":
+      chegaram(m.copied);
       break;
   }
 }
@@ -779,6 +799,117 @@ function ctrlV() {
   enviar({ t: "key", ...c, ctrl: false, down: false });
 }
 
+// ---------- arquivos ----------
+const MAX_ARQ = 100 * 1048576;
+function tamanhoArq(n) {
+  if (n < 1048576) return Math.max(1, Math.round(n / 1024)) + " KB";
+  const mb = n / 1048576;
+  return (mb < 10 ? String(Math.round(mb * 10) / 10).replace(".", ",") : Math.round(mb)) + " MB";
+}
+function grandeDemais(nome, n) { return nome + " tem " + Math.ceil(n / 1048576) + " MB; o limite é 100 MB."; }
+function telaDeSenha() { return !$("seguro").hidden; }
+let envio = null;      // o envio em curso (para "Cancelar")
+let lote = null;       // o que a página mandou e espera o "files_copied"
+// Um arquivo por vez, por HTTP (fora da conexão da tela); o desktop grava em Downloads\RemDesk.
+function mandaArquivo(f) {
+  return new Promise((pronto) => {
+    const x = new XMLHttpRequest();
+    envio = x;
+    const cancelar = { texto: "Cancelar", acao: () => x.abort() };
+    const progresso = (p) => faixa("Enviando " + f.name + ": " + p + "%", "info", cancelar);
+    x.open("POST", "/api/files");
+    x.setRequestHeader("x-remdesk-token", codigo);
+    x.setRequestHeader("x-remdesk-name", encodeURIComponent(f.name));
+    x.upload.onprogress = (e) => { if (e.lengthComputable && e.total) progresso(Math.floor(e.loaded * 100 / e.total)); };
+    x.onload = () => {
+      envio = null;
+      let j = {};
+      try { j = JSON.parse(x.responseText); } catch (e) {}
+      pronto(x.status === 200 ? j : { erro: j.error || "O envio falhou." });
+    };
+    x.onerror = () => { envio = null; pronto({ erro: "O envio foi interrompido." }); };
+    x.onabort = () => { envio = null; pronto({ cancelado: true }); };
+    progresso(0);
+    x.send(f);
+  });
+}
+async function enviaArquivos(lista) {
+  if (!codigo) return;
+  if (telaDeSenha()) return avisoClip("Desbloqueie o desktop para passar arquivos.", "aviso");
+  if (envio) return avisoClip("Espere o envio em curso terminar.", "aviso");
+  const ids = [];
+  let nome = null, recusado = null;
+  for (const f of lista) {
+    if (f.size > MAX_ARQ) { recusado = grandeDemais(f.name, f.size); continue; }
+    const r = await mandaArquivo(f);
+    if (r.cancelado) return faixa("");
+    if (r.erro) return avisoClip(r.erro, "erro");
+    ids.push(r.id);
+    nome = r.name;
+  }
+  if (!ids.length) return recusado && avisoClip(recusado, "aviso");
+  lote = { nome: ids.length === 1 ? nome : ids.length + " arquivos", varios: ids.length > 1, recusado };
+  enviar({ t: "files_copy", ids });
+  // os arquivos passam na frente do texto copiado no aparelho: o próximo Ctrl+V cola os
+  // arquivos, até o dono copiar outro texto
+  if (!tocavel) {
+    try { ultimoClip = await navigator.clipboard.readText(); } catch (e) {}
+  }
+}
+function chegaram(copiado) {
+  if (!lote) return;
+  const { nome, varios, recusado } = lote;
+  lote = null;
+  let t;
+  if (copiado) t = nome + (varios ? " chegaram em Downloads\\RemDesk. Já estão copiados" : " chegou em Downloads\\RemDesk. Já está copiado") + ": Ctrl+V cola no desktop.";
+  else t = nome + (varios ? " chegaram" : " chegou") + " em Downloads\\RemDesk (o desktop está bloqueado: não ficou copiado).";
+  avisoClip(recusado ? t + " " + recusado : t, "aviso");
+}
+// arrastar para a página: soltar fora do lugar certo nunca faz o navegador abrir o arquivo
+function temArquivos(e) { return !!e.dataTransfer && [...e.dataTransfer.types].includes("Files"); }
+document.addEventListener("dragenter", (e) => { e.preventDefault(); if (codigo && temArquivos(e)) $("soltar").hidden = false; });
+document.addEventListener("dragover", (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = codigo ? "copy" : "none"; });
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) $("soltar").hidden = true; });
+document.addEventListener("drop", (e) => {
+  e.preventDefault();
+  $("soltar").hidden = true;
+  if (!codigo || !e.dataTransfer) return;
+  const itens = [...e.dataTransfer.items].filter((i) => i.kind === "file");
+  const pasta = (i) => { const en = i.webkitGetAsEntry && i.webkitGetAsEntry(); return !!(en && en.isDirectory); };
+  const arqs = itens.filter((i) => !pasta(i)).map((i) => i.getAsFile()).filter(Boolean);
+  if (itens.some(pasta)) avisoClip("Pastas não passam: compacte em .zip antes.", "aviso");
+  if (arqs.length) enviaArquivos(arqs);
+});
+// do desktop para o aparelho: a faixa com "Baixar"; nada desce sem o clique
+let filaDownload = [];
+function mostraOferta(m) {
+  const total = m.files.reduce((a, f) => a + f.size, 0);
+  const partes = [];
+  if (m.files.length === 1) partes.push(m.files[0].name + " (" + tamanhoArq(m.files[0].size) + ") copiado no desktop");
+  else if (m.files.length) partes.push(m.files.length + " arquivos copiados no desktop (" + tamanhoArq(total) + ")");
+  if (m.dirs) partes.push("Pastas não passam: compacte em .zip antes.");
+  for (const g of m.too_big) partes.push(grandeDemais(g.name, g.size));
+  const t = partes.join(". ").replace(/\.\./g, ".");
+  if (!m.files.length) return avisoClip(t, "aviso");
+  const ids = m.files.map((f) => f.id);
+  faixa(t, "info", [
+    { texto: "Baixar", acao: () => { faixa(""); filaDownload = ids.slice(); proximoDownload(); } },
+    { texto: "×", acao: () => faixa("") },
+  ]);
+}
+function proximoDownload() {
+  const id = filaDownload.shift();
+  if (id !== undefined) enviar({ t: "file_get", id });
+}
+function baixa(ticket) {
+  const a = document.createElement("a");
+  a.href = "/api/files/" + encodeURIComponent(ticket);
+  a.download = "";
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
 // ---------- barra e menu ----------
 $("bloquear").addEventListener("click", () => { enviar({ t: "action", a: "lock" }); devolveFoco(); });
 $("cad").addEventListener("click", () => { enviar({ t: "action", a: "ctrl_alt_del" }); devolveFoco(); });
@@ -854,6 +985,16 @@ $("m-copiar").addEventListener("click", () => {
   fechaMenu();
   if (doDesktop === null) avisoClip("Nada copiado no desktop desde que a conexão abriu.", "aviso");
   else escreveNoAparelho(doDesktop);
+});
+$("m-enviar").addEventListener("click", () => {
+  fechaMenu();
+  if (telaDeSenha()) return avisoClip("Desbloqueie o desktop para passar arquivos.", "aviso");
+  $("arquivos").click();
+});
+$("arquivos").addEventListener("change", () => {
+  const lista = [...$("arquivos").files];
+  $("arquivos").value = "";
+  if (lista.length) enviaArquivos(lista);
 });
 $("m-diag").setAttribute("aria-checked", "false");
 $("m-diag").addEventListener("click", () => {
