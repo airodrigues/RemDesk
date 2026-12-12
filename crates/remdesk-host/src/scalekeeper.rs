@@ -536,4 +536,22 @@ mod tests {
         assert_eq!(ops.rels(), vec![0, -4]);
         assert!(!d.join(FILE).exists());
     }
+
+    #[test]
+    fn troca_entre_aparelhos_que_falhou_ainda_volta() {
+        let (k, ops, d) = keeper("troca-falhou");
+        let t = Instant::now();
+        pede(&k, Some(150), t);
+        k.tick(t);
+        // o computador da empresa pede 125%, e o Windows recusa
+        ops.fail_set.store(true, Ordering::Relaxed);
+        pede(&k, Some(125), t + S(1));
+        k.tick(t + S(1));
+        assert_eq!(ops.rels(), vec![2, 0]);
+        ops.fail_set.store(false, Ordering::Relaxed);
+        k.with_want(|w| w.end());
+        k.tick(t + S(40));
+        assert_eq!(ops.rels(), vec![0, -4]);
+        assert!(!d.join(FILE).exists());
+    }
 }

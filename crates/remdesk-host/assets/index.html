@@ -260,6 +260,7 @@ function iniciar(token) {
   assumida = false;
   caiuEm = 0;
   faixa(""); // o aviso da conexão anterior ("Outro aparelho assumiu…") não fica
+  escalaSessao = { real: false, avisou: false };
   mostraTrabalho(true);
   aplicaTamanho();
   abrir();
@@ -282,7 +283,6 @@ function abrir() {
   let abriu = false;
   ws.onopen = () => {
     abriu = true; ultimaNoticia = performance.now(); caiuEm = 0; pingar();
-    escalaConexao = { real: false, avisou: false };
     // cada conexão começa sem som: quem tinha ligado pede de novo
     if (somLigado) enviar({ t: "audio", on: true });
   };
@@ -389,15 +389,17 @@ function texto(m) {
     case "scale_state":
       escalaPct = m.pct;
       rotuloEscala();
-      // a primeira vez nesta conexão: a tela do desktop passou a caber ponto a ponto
-      if (m.pct && !escalaConexao.real) {
-        escalaConexao.real = true;
+      // o estado é do desktop: só vale para esta página se ela pediu (notebook, botão ligado).
+      // A primeira vez nesta sessão: a tela do desktop passou a caber ponto a ponto.
+      if (tocavel || !escalaLigada()) break;
+      if (m.pct && !escalaSessao.real) {
+        escalaSessao.real = true;
         tamanho = "real";
         localStorage.setItem("remdesk.tamanho", tamanho);
         aplicaTamanho();
       }
-      if (m.failed && !escalaConexao.avisou) {
-        escalaConexao.avisou = true;
+      if (m.failed && !escalaSessao.avisou) {
+        escalaSessao.avisou = true;
         avisoClip("Não foi possível ajustar a escala do desktop.", "erro");
       }
       break;
@@ -610,7 +612,7 @@ for (const b of document.querySelectorAll("[data-tamanho]")) {
 // ---------- escala do notebook ----------
 // O desktop põe a escala do Windows igual à desta tela (só fora do celular). O botão fica
 // lembrado neste aparelho.
-let escalaPct = null, escalaConexao = { real: false, avisou: false };
+let escalaPct = null, escalaSessao = { real: false, avisou: false };
 function escalaLigada() { return localStorage.getItem("remdesk.escala") !== "off"; }
 function rotuloEscala() {
   const b = $("m-escala"), on = escalaLigada();

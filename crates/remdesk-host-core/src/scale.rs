@@ -41,6 +41,10 @@ pub struct BeforeMon {
     pub before_rel: i32,
     /// O valor que o RemDesk aplicou por último.
     pub applied_rel: i32,
+    /// O aplicado antes deste: se a troca para `applied_rel` falhou (no todo ou em parte), o
+    /// monitor ficou nele, e a volta também vale a partir dele.
+    #[serde(default)]
+    pub prev_rel: Option<i32>,
 }
 
 /// O arquivo do "antes": de que conta e de quais monitores.
@@ -109,11 +113,18 @@ pub fn plan_apply(
             });
         }
         match known {
-            Some(i) => out.mons[i].applied_rel = want,
+            Some(i) => {
+                let b = &mut out.mons[i];
+                if b.applied_rel != want {
+                    b.prev_rel = Some(b.applied_rel);
+                    b.applied_rel = want;
+                }
+            }
             None if want != before_rel => out.mons.push(BeforeMon {
                 id: m.id.clone(),
                 before_rel,
                 applied_rel: want,
+                prev_rel: None,
             }),
             None => {}
         }
@@ -131,7 +142,8 @@ pub fn plan_restore(mons: &[MonScale], before: &Before) -> Vec<SetRel> {
         .iter()
         .filter_map(|b| {
             let m = mons.iter().find(|m| m.id == b.id)?;
-            (m.cur_rel == b.applied_rel && m.cur_rel != b.before_rel).then(|| SetRel {
+            let ours = m.cur_rel == b.applied_rel || Some(m.cur_rel) == b.prev_rel;
+            (ours && m.cur_rel != b.before_rel).then(|| SetRel {
                 id: b.id.clone(),
                 rel: b.before_rel,
             })
@@ -251,6 +263,7 @@ mod tests {
             id: id.into(),
             before_rel,
             applied_rel,
+            prev_rel: None,
         }
     }
 
@@ -303,7 +316,14 @@ mod tests {
         let (b, sets) = plan_apply(&agora, b0.as_ref(), "S-1", 125);
         assert_eq!(sets, vec![set("m1", 1), set("m2", -1)]);
         let b = b.unwrap();
-        assert_eq!(b.mons, vec![bm("m1", 0, 1), bm("m2", -4, -1)]);
+        let prev = |mut x: BeforeMon, p| {
+            x.prev_rel = Some(p);
+            x
+        };
+        assert_eq!(
+            b.mons,
+            vec![prev(bm("m1", 0, 1), 2), prev(bm("m2", -4, -1), 0)]
+        );
     }
 
     #[test]

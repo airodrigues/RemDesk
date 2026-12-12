@@ -3254,4 +3254,33 @@ mod tests {
         let (code, _) = send(&st, check_req_dev(&host, &origin, &token)).await;
         assert_eq!(code, StatusCode::NO_CONTENT);
     }
+
+    #[tokio::test]
+    async fn notebook_entrando_de_novo_nao_volta_nem_reaplica() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dir = temp_dir("escala-relogin-ops");
+        let ops = FakeOps::new(&dir);
+        let (st, host, origin) = serve_dev_all(
+            "escala-relogin",
+            Arc::new(FakeDesk::new(10)),
+            None,
+            Some(ops.clone()),
+        )
+        .await;
+        let pede = r#"{"t":"scale","dpr":1.5,"touch":false,"on":true}"#;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        ws.send(Message::text(pede)).await.unwrap();
+        espera_escala(&ops, vec![2, 0]).await;
+        assert_eq!(ops.sets(), 1);
+        let token2 = login_dev(&st, &host, &origin).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut ws2 = open_ws(&host, &origin, &token2).await;
+        ws2.send(Message::text(pede)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(ops.rels(), vec![2, 0]);
+        assert_eq!(ops.sets(), 1);
+    }
 }
