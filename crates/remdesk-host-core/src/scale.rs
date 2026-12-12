@@ -5,7 +5,11 @@
 //! volta grava o valor cru de antes (pode estar fora da faixa aceita, e o Windows o trata pelo
 //! limite).
 
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
+
+use crate::session::RECONNECT_GRACE;
 
 /// A escada de escalas do Windows, em %.
 pub const STEPS: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
@@ -135,6 +139,88 @@ pub fn plan_restore(mons: &[MonScale], before: &Before) -> Vec<SetRel> {
         .collect()
 }
 
+/// O que fazer com a escala agora.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Desired {
+    /// Não mexer (uma sessão nova acabou de entrar e ainda não disse o que quer).
+    Keep,
+    /// Ajustar para este degrau.
+    Target(u32),
+    /// Voltar ao antes.
+    Nothing,
+}
+
+/// Quanto tempo, depois da senha certa, o que está aplicado espera o pedido da página nova.
+pub const PENDING: Duration = Duration::from_secs(15);
+
+/// O que a sessão quer da escala, a cada instante.
+#[derive(Debug, Default)]
+pub struct Want {
+    /// O último degrau pedido (`None`: não ajustar).
+    target: Option<u32>,
+    /// A sessão atual já disse o que quer.
+    requested: bool,
+    /// Desde quando uma sessão nova espera o pedido da página.
+    pending_since: Option<Instant>,
+    /// Desde quando a sessão está sem conexão (só depois de um pedido dela).
+    idle_since: Option<Instant>,
+}
+
+impl Want {
+    pub fn new() -> Want {
+        Want::default()
+    }
+
+    /// Senha certa: uma sessão nova. O que está aplicado fica até ela pedir (ou até `PENDING`).
+    pub fn login(&mut self, now: Instant) {
+        self.requested = false;
+        self.pending_since = Some(now);
+        self.idle_since = None;
+    }
+
+    /// O pedido da página (`None`: não ajustar).
+    pub fn request(&mut self, target: Option<u32>, _now: Instant) {
+        self.target = target;
+        self.requested = true;
+        self.pending_since = None;
+    }
+
+    /// A conexão de trabalho abriu.
+    pub fn attached(&mut self) {
+        self.idle_since = None;
+    }
+
+    /// A sessão ficou sem conexão. Antes de a sessão pedir, não conta: é a conexão antiga
+    /// fechando depois de um login novo.
+    pub fn detached(&mut self, now: Instant) {
+        if self.requested {
+            self.idle_since = Some(now);
+        }
+    }
+
+    /// Encerrar sessão, ou o serviço parando.
+    pub fn end(&mut self) {
+        *self = Want::default();
+    }
+
+    pub fn desired(&self, now: Instant) -> Desired {
+        if let (Some(t), false) = (self.pending_since, self.requested) {
+            return if now.saturating_duration_since(t) < PENDING {
+                Desired::Keep
+            } else {
+                Desired::Nothing
+            };
+        }
+        let Some(target) = self.target else {
+            return Desired::Nothing;
+        };
+        match self.idle_since {
+            Some(t) if now.saturating_duration_since(t) >= RECONNECT_GRACE => Desired::Nothing,
+            _ => Desired::Target(target),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +325,81 @@ mod tests {
             MonScale { cur_rel: 0, ..m2() },
         ];
         assert_eq!(plan_restore(&agora, &b), vec![set("m2", -4)]);
+    }
+
+    const S: fn(u64) -> Duration = Duration::from_secs;
+
+    #[test]
+    fn sem_nada_e_nothing() {
+        assert_eq!(Want::new().desired(Instant::now()), Desired::Nothing);
+    }
+
+    #[test]
+    fn depois_do_login_espera_15_s_pelo_pedido() {
+        let t0 = Instant::now();
+        let mut w = Want::new();
+        w.request(Some(150), t0);
+        w.attached();
+        w.login(t0 + S(10)); // o notebook entra de novo com a senha
+        assert_eq!(w.desired(t0 + S(24)), Desired::Keep);
+        w.request(Some(150), t0 + S(12));
+        assert_eq!(w.desired(t0 + S(13)), Desired::Target(150));
+        let mut v = Want::new();
+        v.login(t0);
+        assert_eq!(v.desired(t0 + S(14)), Desired::Keep);
+        assert_eq!(v.desired(t0 + S(15)), Desired::Nothing);
+    }
+
+    #[test]
+    fn queda_curta_nao_muda_e_300_s_sem_conexao_volta() {
+        let t0 = Instant::now();
+        let mut w = Want::new();
+        w.login(t0);
+        w.attached();
+        w.request(Some(150), t0);
+        w.detached(t0 + S(1));
+        assert_eq!(w.desired(t0 + S(300)), Desired::Target(150));
+        w.attached();
+        w.detached(t0 + S(400));
+        assert_eq!(w.desired(t0 + S(699)), Desired::Target(150));
+        assert_eq!(w.desired(t0 + S(700)), Desired::Nothing);
+    }
+
+    #[test]
+    fn celular_assume_e_volta() {
+        let t0 = Instant::now();
+        let mut w = Want::new();
+        w.login(t0);
+        w.attached();
+        w.request(Some(150), t0);
+        w.login(t0 + S(5));
+        w.attached();
+        w.request(None, t0 + S(6));
+        assert_eq!(w.desired(t0 + S(6)), Desired::Nothing);
+    }
+
+    #[test]
+    fn encerrar_volta_na_hora() {
+        let t0 = Instant::now();
+        let mut w = Want::new();
+        w.login(t0);
+        w.attached();
+        w.request(Some(150), t0);
+        w.end();
+        assert_eq!(w.desired(t0), Desired::Nothing);
+    }
+
+    #[test]
+    fn queda_da_conexao_antiga_depois_do_login_nao_conta() {
+        let t0 = Instant::now();
+        let mut w = Want::new();
+        w.login(t0);
+        w.attached();
+        w.request(Some(150), t0);
+        w.login(t0 + S(1));
+        w.detached(t0 + S(2)); // a conexão antiga fecha atrasada
+        w.attached();
+        w.request(Some(150), t0 + S(3));
+        assert_eq!(w.desired(t0 + S(400)), Desired::Target(150));
     }
 }
