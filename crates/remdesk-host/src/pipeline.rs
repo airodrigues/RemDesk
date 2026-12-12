@@ -521,7 +521,8 @@ pub trait Injector: Send {
     /// teclas (chega antes do Ctrl+V que vem depois).
     fn set_clipboard(&mut self, _text: String) {}
     /// Põe na área de transferência do desktop os arquivos que a página acabou de mandar.
-    fn set_clipboard_files(&mut self, _paths: Vec<std::path::PathBuf>) {}
+    /// `png`: os bytes da imagem, já lidos pelo serviço com a conta do dono.
+    fn set_clipboard_files(&mut self, _paths: Vec<std::path::PathBuf>, _png: Option<Vec<u8>>) {}
 }
 
 pub struct Session {
@@ -591,9 +592,9 @@ impl Injector for RealInjector {
         });
     }
 
-    fn set_clipboard_files(&mut self, paths: Vec<std::path::PathBuf>) {
+    fn set_clipboard_files(&mut self, paths: Vec<std::path::PathBuf>, png: Option<Vec<u8>>) {
         self.0
-            .run(move || crate::clipboard::set_files_from_page(&paths));
+            .run(move || crate::clipboard::set_files_from_page(&paths, png.as_deref()));
     }
 
     fn set_clipboard(&mut self, text: String) {
@@ -846,7 +847,7 @@ pub mod fake {
         /// Textos postos na área de transferência, com quantos eventos já tinham chegado.
         pub clips: Arc<Mutex<Vec<(usize, String)>>>,
         /// Listas de arquivos postas na área de transferência.
-        pub files: Arc<Mutex<Vec<Vec<std::path::PathBuf>>>>,
+        pub files: Arc<Mutex<FilesSet>>,
         /// Uma área de transferência falsa para o vídeo vigiar (nenhuma por padrão).
         pub clip: Arc<Mutex<Option<FakeClip>>>,
     }
@@ -870,8 +871,11 @@ pub mod fake {
         Arc<Mutex<Vec<crate::inject::Ev>>>,
         Arc<AtomicU64>,
         Arc<Mutex<Vec<(usize, String)>>>,
-        Arc<Mutex<Vec<Vec<std::path::PathBuf>>>>,
+        Arc<Mutex<FilesSet>>,
     );
+
+    /// As listas de arquivos (e a imagem) postas na área de transferência falsa.
+    pub type FilesSet = Vec<(Vec<std::path::PathBuf>, Option<Vec<u8>>)>;
 
     impl Injector for FakeInjector {
         fn send(&mut self, evs: &[crate::inject::Ev]) {
@@ -884,8 +888,8 @@ pub mod fake {
             let n = self.0.lock().unwrap().len();
             self.2.lock().unwrap().push((n, text));
         }
-        fn set_clipboard_files(&mut self, paths: Vec<std::path::PathBuf>) {
-            self.3.lock().unwrap().push(paths);
+        fn set_clipboard_files(&mut self, paths: Vec<std::path::PathBuf>, png: Option<Vec<u8>>) {
+            self.3.lock().unwrap().push((paths, png));
         }
     }
 

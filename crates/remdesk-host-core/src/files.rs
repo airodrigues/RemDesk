@@ -16,9 +16,10 @@ pub const TICKET_TTL: Duration = Duration::from_secs(60);
 /// pedaço de caminho; sobra espaço para o " (2)" e o ".remdesk-parte").
 const MAX_NAME_UNITS: usize = 200;
 
-const RESERVED: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+const RESERVED: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4",
+    "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3",
+    "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
 ];
 
 /// O nome que veio da página, pronto para virar arquivo dentro da pasta do RemDesk: sem
@@ -177,6 +178,11 @@ impl Offers {
         out
     }
 
+    /// O caminho e o tamanho oferecidos do item `id`.
+    pub fn item(&self, id: u32) -> Option<(PathBuf, u64)> {
+        self.items.get(&id).map(|o| (o.path.clone(), o.size))
+    }
+
     /// Uma autorização de uso único para baixar o item `id`, presa à sessão.
     pub fn ticket(&mut self, id: u32, session: &str, now: Instant) -> Option<String> {
         if !self.items.contains_key(&id) {
@@ -295,6 +301,20 @@ mod tests {
         assert!(o
             .redeem(&t2, t0 + TICKET_TTL + Duration::from_millis(1))
             .is_none());
+    }
+
+    #[test]
+    fn item_da_oferta_diz_caminho_e_tamanho() {
+        let mut o = Offers::new();
+        let id = o.offer(vec![entry("a.csv", 7, false)]).files[0].id;
+        assert_eq!(o.item(id), Some((PathBuf::from("C:/x/a.csv"), 7)));
+        assert_eq!(o.item(id + 1), None);
+    }
+
+    #[test]
+    fn nomes_reservados_com_zero_e_console() {
+        assert_eq!(sanitize_name("COM0.txt"), "_COM0.txt");
+        assert_eq!(sanitize_name("conin$"), "_conin$");
     }
 
     #[test]

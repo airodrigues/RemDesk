@@ -117,6 +117,8 @@ struct Inner {
     uploads: Mutex<Uploads>,
     /// O maior arquivo aceito (`MAX_FILE`; os testes diminuem).
     max_file: std::sync::atomic::AtomicU64,
+    /// Milissegundos sem chegar nada de um envio até cortá-lo (`UPLOAD_IDLE`; os testes encurtam).
+    upload_idle_ms: std::sync::atomic::AtomicU64,
     /// O que a conexão de trabalho atual mostra (para saber se a tela de senha está à vista).
     view: Mutex<Option<Arc<Mutex<View>>>>,
     /// Os arquivos copiados no desktop que a página pode baixar; esvazia a cada login.
@@ -130,6 +132,18 @@ struct Uploads {
 }
 
 const WHOIS_TTL: Duration = Duration::from_secs(5);
+
+/// Sem chegar nada de um envio por este tempo (aparelho dormiu, Wi-Fi caiu), ele é cortado.
+const UPLOAD_IDLE: Duration = Duration::from_secs(30);
+/// De quanto em quanto tempo um envio confere a sessão e se ainda chega algo.
+const UPLOAD_CHECK: Duration = Duration::from_millis(250);
+/// A maior imagem PNG que também vai como imagem para a área de transferência.
+const PNG_AS_IMAGE_MAX: u64 = 20 * 1024 * 1024;
+
+const GONE: &str = "O arquivo não existe mais no desktop.";
+const CHANGED: &str = "O arquivo mudou no desktop; copie de novo.";
+const GREW: &str = "O arquivo passou de 100 MB no desktop.";
+const LOCKED: &str = "Desbloqueie o desktop para passar arquivos.";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -169,6 +183,7 @@ impl AppState {
             files,
             uploads: Mutex::new(Uploads::default()),
             max_file: std::sync::atomic::AtomicU64::new(remdesk_host_core::files::MAX_FILE),
+            upload_idle_ms: std::sync::atomic::AtomicU64::new(UPLOAD_IDLE.as_millis() as u64),
             view: Mutex::new(None),
             offers: Mutex::new(remdesk_host_core::files::Offers::new()),
         }))
@@ -177,6 +192,13 @@ impl AppState {
     #[cfg(test)]
     pub fn set_max_file(&self, n: u64) {
         self.0.max_file.store(n, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn set_upload_idle(&self, d: Duration) {
+        self.0
+            .upload_idle_ms
+            .store(d.as_millis() as u64, Ordering::Relaxed);
     }
 
     fn session_ok(&self, token: &str, dev: &DeviceId) -> bool {
@@ -587,7 +609,35 @@ async fn upload(
     };
     let mut total = 0u64;
     let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
+    let idle = Duration::from_millis(st.0.upload_idle_ms.load(Ordering::Relaxed));
+    let mut check = tokio::time::interval(UPLOAD_CHECK);
+    let mut last = Instant::now();
+    loop {
+        // a sessão e o tempo parado são conferidos mesmo sem chegar pedaço nenhum
+        let chunk = tokio::select! {
+            c = stream.next() => match c {
+                Some(c) => c,
+                None => break,
+            },
+            _ = check.tick() => {
+                if !st.session_ok(&token, &dev) {
+                    crate::log("arquivos: envio interrompido (a sessão mudou)");
+                    return error(
+                        StatusCode::CONFLICT,
+                        "Outro aparelho assumiu a conexão; o envio parou.",
+                    );
+                }
+                if last.elapsed() > idle {
+                    crate::log(&format!("arquivos: envio parado depois de {total} bytes"));
+                    return error(
+                        StatusCode::REQUEST_TIMEOUT,
+                        "O envio parou de chegar; mande de novo.",
+                    );
+                }
+                continue;
+            }
+        };
+        last = Instant::now();
         let Ok(chunk) = chunk else {
             crate::log(&format!(
                 "arquivos: envio interrompido depois de {total} bytes"
@@ -632,6 +682,57 @@ async fn upload(
     Json(serde_json::json!({ "id": id, "name": saved })).into_response()
 }
 
+/// Confere o arquivo da oferta com a conta do dono antes de autorizar o download.
+async fn file_get(st: &AppState, id: u32, token: &str, secure: bool) -> ServerMsg {
+    let gone = |r: &str| ServerMsg::FileGone {
+        id,
+        reason: r.to_string(),
+    };
+    if secure {
+        return gone(LOCKED);
+    }
+    let Some((path, size)) = lock(&st.0.offers).item(id) else {
+        return gone(GONE);
+    };
+    let files = st.0.files.clone();
+    let now = tokio::task::spawn_blocking(move || files.stat(&[path]))
+        .await
+        .unwrap_or_default();
+    match now.first() {
+        None => return gone(GONE),
+        Some(e) if e.is_dir => return gone(GONE),
+        Some(e) if e.size > remdesk_host_core::files::MAX_FILE => return gone(GREW),
+        Some(e) if e.size != size => return gone(CHANGED),
+        Some(_) => {}
+    }
+    match lock(&st.0.offers).ticket(id, token, Instant::now()) {
+        Some(ticket) => ServerMsg::FileTicket { id, ticket },
+        None => gone(GONE),
+    }
+}
+
+/// Os bytes de uma imagem PNG sozinha, lidos com a conta do dono; `None` se não for o caso.
+async fn png_of(st: &AppState, paths: &[PathBuf]) -> Option<Vec<u8>> {
+    let [p] = paths else { return None };
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        return None;
+    }
+    let (files, p) = (st.0.files.clone(), p.clone());
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let (f, len) = files.open_read(&p).ok()?;
+        if len > PNG_AS_IMAGE_MAX {
+            return None;
+        }
+        let mut b = Vec::with_capacity(len as usize);
+        f.take(len).read_to_end(&mut b).ok()?;
+        b.starts_with(b"\x89PNG\r\n\x1a\n").then_some(b)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// O nome em `percent-encoding` para o `filename*` do `Content-Disposition`.
 fn pct_encode(s: &str) -> String {
     s.bytes()
@@ -672,7 +773,12 @@ async fn download(
         Ok(Err(e)) => return file_error(&e),
         Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Erro interno."),
     };
+    if len > remdesk_host_core::files::MAX_FILE {
+        return error(StatusCode::GONE, GREW);
+    }
     crate::log(&format!("arquivos: download de {len} bytes começou"));
+    // só o tamanho anunciado: um arquivo ainda crescendo não estraga o fim do download
+    let file = std::io::Read::take(file, len);
     let stream = futures_util::stream::unfold(
         (Some(file), st, sess, dev),
         |(file, st, sess, dev)| async move {
@@ -973,35 +1079,45 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
             }
             _ = &mut writer => break,
             Some(paths) = files_rx.recv() => {
-                let files = st.0.files.clone();
-                let entries = tokio::task::spawn_blocking(move || files.stat(&paths))
-                    .await
-                    .unwrap_or_default();
-                let o = lock(&st.0.offers).offer(entries);
-                if !(o.files.is_empty() && o.dirs == 0 && o.too_big.is_empty()) {
-                    let _ = small_tx.try_send(server_text(&ServerMsg::FileOffer {
-                        files: o.files,
-                        dirs: o.dirs,
-                        too_big: o.too_big,
-                    }));
-                }
+                // fora do laço: um disco lento (pasta de rede) não trava o mouse e o teclado
+                let (st2, small2) = (st.clone(), small_tx.clone());
+                tokio::spawn(async move {
+                    let files = st2.0.files.clone();
+                    let entries = tokio::task::spawn_blocking(move || files.stat(&paths))
+                        .await
+                        .unwrap_or_default();
+                    if entries.is_empty() {
+                        return;
+                    }
+                    let o = lock(&st2.0.offers).offer(entries);
+                    let _ = small2
+                        .send(server_text(&ServerMsg::FileOffer {
+                            files: o.files,
+                            dirs: o.dirs,
+                            too_big: o.too_big,
+                        }))
+                        .await;
+                });
             }
             r = tokio::time::timeout(quiet, stream.next()) => match r {
                 Err(_) => break,
                 Ok(Some(Ok(Message::Text(t)))) => match parse_client(t.as_str()) {
                     Ok(ClientMsg::FileGet { id }) => {
-                        let t = lock(&st.0.offers).ticket(id, &token, Instant::now());
-                        let m = match t {
-                            Some(ticket) => ServerMsg::FileTicket { id, ticket },
-                            None => ServerMsg::FileGone { id },
-                        };
-                        let _ = small_tx.try_send(server_text(&m));
+                        let secure = lock(&view).secure;
+                        let (st2, small2, token2) = (st.clone(), small_tx.clone(), token.clone());
+                        tokio::spawn(async move {
+                            let m = file_get(&st2, id, &token2, secure).await;
+                            let _ = small2.send(server_text(&m)).await;
+                        });
                     }
                     Ok(ClientMsg::FilesCopy { ids }) => {
                         let paths = st.upload_paths(&ids);
                         let copied = !paths.is_empty() && !lock(&view).secure;
                         if copied {
-                            c.inj.set_clipboard_files(paths);
+                            // a imagem é lida aqui, com a conta do dono: o ajudante (conta do
+                            // sistema) nunca abre arquivo. É o arquivo local que acabou de chegar.
+                            let png = png_of(&st, &paths).await;
+                            c.inj.set_clipboard_files(paths, png);
                         }
                         let _ = small_tx.try_send(server_text(&ServerMsg::FilesCopied { copied }));
                     }
@@ -1118,6 +1234,17 @@ mod tests {
         site: Option<Site>,
         desk: Option<Arc<FakeDesk>>,
     ) -> AppState {
+        setup_files(tag, password, dev, site, desk, None)
+    }
+
+    fn setup_files(
+        tag: &str,
+        password: Option<&str>,
+        dev: bool,
+        site: Option<Site>,
+        desk: Option<Arc<FakeDesk>>,
+        files: Option<Arc<dyn crate::userfiles::UserFiles>>,
+    ) -> AppState {
         let dir = temp_dir(tag);
         if let Some(p) = password {
             let hash = remdesk_host_core::password::hash_password(p).unwrap();
@@ -1136,7 +1263,8 @@ mod tests {
         .unwrap();
         let site = site.unwrap_or_else(|| Site::for_config(&cfg, dev));
         let desk = desk.unwrap_or_else(|| Arc::new(FakeDesk::new(10)));
-        let files = Arc::new(crate::userfiles::DiskFiles::with_root(dir.join("dl")));
+        let files = files
+            .unwrap_or_else(|| Arc::new(crate::userfiles::DiskFiles::with_root(dir.join("dl"))));
         AppState::new(
             cfg,
             Arc::new(FakeTailnet {
@@ -1551,6 +1679,14 @@ mod tests {
 
     /// Programa de verdade em `127.0.0.1`, com o desktop falso, e um login.
     async fn serve_dev(tag: &str, desk: Arc<FakeDesk>) -> (AppState, String, String) {
+        serve_dev_files(tag, desk, None).await
+    }
+
+    async fn serve_dev_files(
+        tag: &str,
+        desk: Arc<FakeDesk>,
+        files: Option<Arc<dyn crate::userfiles::UserFiles>>,
+    ) -> (AppState, String, String) {
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = tcp.local_addr().unwrap().port();
         let origin = format!("http://127.0.0.1:{port}");
@@ -1559,7 +1695,7 @@ mod tests {
             port,
             origin: origin.clone(),
         };
-        let st = setup_desk(tag, Some(PW), true, Some(site), Some(desk));
+        let st = setup_files(tag, Some(PW), true, Some(site), Some(desk), files);
         let app = router(st.clone()).into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(tcp, app).await.unwrap() });
         (st, format!("127.0.0.1:{port}"), origin)
@@ -1998,7 +2134,198 @@ mod tests {
         let m = wait_text(&mut ws, "files_copied").await;
         assert_eq!(m["copied"], true);
         let got = desk.files.lock().unwrap().clone();
-        assert_eq!(got, vec![vec![files_root(&st).join("p.png")]]);
+        // "png" não é uma imagem PNG de verdade: vai só como arquivo
+        assert_eq!(got, vec![(vec![files_root(&st).join("p.png")], None)]);
+    }
+
+    const PNG_SIG: &[u8] = b"\x89PNG\r\n\x1a\nresto";
+
+    #[tokio::test]
+    async fn files_copy_de_png_leva_a_imagem_lida_pelo_servico() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("copia-png", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        let r = upload_req(
+            &host,
+            Some(&origin),
+            loopback(),
+            &token,
+            "tela.png",
+            Body::from(PNG_SIG),
+        );
+        let id = send(&st, r).await.1["id"].as_u64().unwrap();
+        ws.send(Message::text(format!(
+            r#"{{"t":"files_copy","ids":[{id}]}}"#
+        )))
+        .await
+        .unwrap();
+        assert_eq!(wait_text(&mut ws, "files_copied").await["copied"], true);
+        let got = desk.files.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            vec![(
+                vec![files_root(&st).join("tela.png")],
+                Some(PNG_SIG.to_vec())
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn envio_parado_e_cortado_quando_outro_aparelho_assume() {
+        let st = setup("envio-parado-assume", Some(PW));
+        let token = login_owner(&st).await;
+        let (tx, body) = chunked();
+        let r = upload_req(NAME, Some(ORIGIN), ip(7), &token, "e.txt", body);
+        let st2 = st.clone();
+        let task = tokio::spawn(async move { send(&st2, r).await.0 });
+        tx.send(Ok(b"123".to_vec())).await.unwrap();
+        for _ in 0..100 {
+            if parts_left(&files_root(&st)) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(send(&st, login_req(ip(8), PW)).await.0, StatusCode::OK);
+        // nenhum pedaço a mais chega: mesmo assim o envio para
+        let status = tokio::time::timeout(std::time::Duration::from_secs(3), task)
+            .await
+            .expect("o envio devia parar sozinho")
+            .unwrap();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(parts_left(&files_root(&st)), 0);
+        drop(tx);
+    }
+
+    #[tokio::test]
+    async fn envio_parado_por_muito_tempo_e_cortado() {
+        let st = setup("envio-parado", Some(PW));
+        st.set_upload_idle(std::time::Duration::from_millis(300));
+        let token = login_owner(&st).await;
+        let (tx, body) = chunked();
+        tx.send(Ok(b"123".to_vec())).await.unwrap();
+        let r = upload_req(NAME, Some(ORIGIN), ip(7), &token, "f.txt", body);
+        let status = tokio::time::timeout(std::time::Duration::from_secs(3), send(&st, r))
+            .await
+            .expect("o envio devia parar sozinho")
+            .0;
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(parts_left(&files_root(&st)), 0);
+        drop(tx);
+    }
+
+    #[tokio::test]
+    async fn file_get_confere_o_arquivo_antes_de_autorizar() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("baixa-confere", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        let (a, b) = (st.data_dir().join("m.txt"), st.data_dir().join("n.txt"));
+        std::fs::write(&a, b"123").unwrap();
+        std::fs::write(&b, b"123").unwrap();
+        let (ia, ib) = {
+            let mut o = lock(&st.0.offers);
+            let r = o.offer(vec![entry_of(&a), entry_of(&b)]);
+            (r.files[0].id, r.files[1].id)
+        };
+        std::fs::write(&a, b"12345").unwrap(); // mudou de tamanho
+        std::fs::remove_file(&b).unwrap(); // sumiu
+        ws.send(Message::text(format!(r#"{{"t":"file_get","id":{ia}}}"#)))
+            .await
+            .unwrap();
+        let g = wait_text(&mut ws, "file_gone").await;
+        assert_eq!(g["id"], ia);
+        assert!(g["reason"].as_str().unwrap().contains("mudou"), "{g}");
+        ws.send(Message::text(format!(r#"{{"t":"file_get","id":{ib}}}"#)))
+            .await
+            .unwrap();
+        let g = wait_text(&mut ws, "file_gone").await;
+        assert!(
+            g["reason"].as_str().unwrap().contains("não existe mais"),
+            "{g}"
+        );
+    }
+
+    /// Arquivos cujo `stat` demora (uma pasta de rede lenta).
+    struct SlowFiles(crate::userfiles::DiskFiles);
+
+    impl crate::userfiles::UserFiles for SlowFiles {
+        fn create_upload(
+            &self,
+            name: &str,
+        ) -> Result<Box<dyn crate::userfiles::UploadSink>, crate::userfiles::FileError> {
+            self.0.create_upload(name)
+        }
+        fn stat(&self, paths: &[PathBuf]) -> Vec<remdesk_host_core::files::Entry> {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            self.0.stat(paths)
+        }
+        fn open_read(
+            &self,
+            path: &Path,
+        ) -> Result<(std::fs::File, u64), crate::userfiles::FileError> {
+            self.0.open_read(path)
+        }
+    }
+
+    #[tokio::test]
+    async fn oferta_lenta_nao_trava_o_mouse_e_o_teclado() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let clip = crate::pipeline::fake::FakeClip::new(5, None);
+        *desk.clip.lock().unwrap() = Some(clip.clone());
+        let root = temp_dir("oferta-lenta-dl");
+        let slow = Arc::new(SlowFiles(crate::userfiles::DiskFiles::with_root(root.clone())));
+        let (st, host, origin) = serve_dev_files("oferta-lenta", desk.clone(), Some(slow)).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        let f = root.join("x.csv");
+        std::fs::write(&f, b"1").unwrap();
+        clip.set_files(6, &[f.to_str().unwrap()]);
+        // espera o vídeo pegar a cópia e a conferência começar
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let t0 = Instant::now();
+        ws.send(Message::text(r#"{"t":"ping","t0":7}"#)).await.unwrap();
+        wait_text(&mut ws, "pong").await;
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(1000),
+            "o ping esperou a conferência dos arquivos ({:?})",
+            t0.elapsed()
+        );
+        wait_text(&mut ws, "file_offer").await;
+        let _ = &st;
+    }
+
+    #[tokio::test]
+    async fn file_get_com_tela_de_senha_e_recusado() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        *desk.desktop.lock().unwrap() = Some("Winlogon".into());
+        let (st, host, origin) = serve_dev("baixa-senha", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        let a = st.data_dir().join("s.txt");
+        std::fs::write(&a, b"1").unwrap();
+        let id = lock(&st.0.offers).offer(vec![entry_of(&a)]).files[0].id;
+        ws.send(Message::text(format!(r#"{{"t":"file_get","id":{id}}}"#)))
+            .await
+            .unwrap();
+        let g = wait_text(&mut ws, "file_gone").await;
+        assert!(g["reason"].as_str().unwrap().contains("Desbloqueie"), "{g}");
     }
 
     #[tokio::test]

@@ -129,9 +129,10 @@ pub enum ServerMsg {
         id: u32,
         ticket: String,
     },
-    /// O arquivo `id` não está mais na oferta.
+    /// O arquivo `id` não pode ser baixado; `reason` é o texto para o dono.
     FileGone {
         id: u32,
+        reason: String,
     },
     /// `copied: false`: a tela de senha está à vista e os arquivos não foram copiados.
     FilesCopied {
@@ -299,6 +300,14 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&ServerMsg::FilesCopied { copied: false }).unwrap(),
             r#"{"t":"files_copied","copied":false}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ServerMsg::FileGone {
+                id: 2,
+                reason: "O arquivo mudou no desktop; copie de novo.".into()
+            })
+            .unwrap(),
+            r#"{"t":"file_gone","id":2,"reason":"O arquivo mudou no desktop; copie de novo."}"#
         );
     }
 

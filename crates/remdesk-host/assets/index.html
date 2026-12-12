@@ -336,11 +336,13 @@ function texto(m) {
     case "hello":
       monitores = m.monitors; monitor = m.monitor;
       $("cad").hidden = !m.ctrl_alt_del;
+      if (m.position_only) tiraOferta();
       saiuDaTelaDeSenha(m.position_only);
       $("seguro").hidden = !m.position_only;
       listaMonitores();
       break;
     case "screen":
+      if (m.position_only) tiraOferta();
       saiuDaTelaDeSenha(m.position_only);
       $("seguro").hidden = !m.position_only;
       break;
@@ -380,7 +382,7 @@ function texto(m) {
       proximoDownload();
       break;
     case "file_gone":
-      avisoClip("O arquivo não existe mais no desktop.", "aviso");
+      avisoClip(m.reason || "O arquivo não existe mais no desktop.", "aviso");
       proximoDownload();
       break;
     case "files_copied":
@@ -774,7 +776,11 @@ async function sincronizaDoAparelho() {
   lendoClip = true;
   try {
     const t = await leClip();
-    if (t !== null && t !== "" && t !== ultimoClip) {
+    if (arquivosNaFrente && t !== null) {
+      // o texto que já estava copiado no aparelho não troca os arquivos que acabaram de chegar
+      ultimoClip = t;
+      arquivosNaFrente = false;
+    } else if (t !== null && t !== "" && t !== ultimoClip) {
       if (mandaClip(t)) pendenteClip = null;
     } else if (pendenteClip !== null) {
       escreveNoAparelho(pendenteClip);
@@ -789,7 +795,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && !t
 // Depois de uma tela de senha (bloqueio, login, UAC) o desktop pode ter descartado o texto:
 // a página esquece o último que passou, e o próximo Ctrl+V manda de novo o do aparelho.
 function saiuDaTelaDeSenha(segura) {
-  if (!segura && !$("seguro").hidden) ultimoClip = null;
+  if (!segura && !$("seguro").hidden && !arquivosNaFrente) ultimoClip = null;
 }
 function ctrlV() {
   const c = { key: "Control", code: "ControlLeft", alt: false, meta: false, altgr: false };
@@ -809,6 +815,7 @@ function tamanhoArq(n) {
 function grandeDemais(nome, n) { return nome + " tem " + Math.ceil(n / 1048576) + " MB; o limite é 100 MB."; }
 function telaDeSenha() { return !$("seguro").hidden; }
 let envio = null;      // o envio em curso (para "Cancelar")
+let arquivosNaFrente = false; // chegaram arquivos: o texto do aparelho não vai até mudar
 let lote = null;       // o que a página mandou e espera o "files_copied"
 // Um arquivo por vez, por HTTP (fora da conexão da tela); o desktop grava em Downloads\RemDesk.
 function mandaArquivo(f) {
@@ -851,9 +858,11 @@ async function enviaArquivos(lista) {
   lote = { nome: ids.length === 1 ? nome : ids.length + " arquivos", varios: ids.length > 1, recusado };
   enviar({ t: "files_copy", ids });
   // os arquivos passam na frente do texto copiado no aparelho: o próximo Ctrl+V cola os
-  // arquivos, até o dono copiar outro texto
-  if (!tocavel) {
-    try { ultimoClip = await navigator.clipboard.readText(); } catch (e) {}
+  // arquivos, até o dono copiar outro texto. Sem foco (depois de arrastar do Explorer) o
+  // navegador não deixa ler agora: a próxima leitura só adota o texto, sem mandar.
+  arquivosNaFrente = true;
+  if (!tocavel && document.hasFocus()) {
+    try { ultimoClip = await navigator.clipboard.readText(); arquivosNaFrente = false; } catch (e) {}
   }
 }
 function chegaram(copiado) {
@@ -882,6 +891,13 @@ document.addEventListener("drop", (e) => {
 });
 // do desktop para o aparelho: a faixa com "Baixar"; nada desce sem o clique
 let filaDownload = [];
+let ofertaNaTela = false;
+// com a tela de senha à vista nada passa: a faixa "Baixar" sai
+function tiraOferta() {
+  if (ofertaNaTela) faixa("");
+  ofertaNaTela = false;
+  filaDownload = [];
+}
 function mostraOferta(m) {
   const total = m.files.reduce((a, f) => a + f.size, 0);
   const partes = [];
@@ -892,9 +908,10 @@ function mostraOferta(m) {
   const t = partes.join(". ").replace(/\.\./g, ".");
   if (!m.files.length) return avisoClip(t, "aviso");
   const ids = m.files.map((f) => f.id);
+  ofertaNaTela = true;
   faixa(t, "info", [
-    { texto: "Baixar", acao: () => { faixa(""); filaDownload = ids.slice(); proximoDownload(); } },
-    { texto: "×", acao: () => faixa("") },
+    { texto: "Baixar", acao: () => { faixa(""); ofertaNaTela = false; filaDownload = ids.slice(); proximoDownload(); } },
+    { texto: "×", acao: () => { faixa(""); ofertaNaTela = false; } },
   ]);
 }
 function proximoDownload() {

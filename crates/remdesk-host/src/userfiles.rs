@@ -26,6 +26,27 @@ pub const PART: &str = ".remdesk-parte";
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
+/// Uma parte mais velha que isto é de um envio que morreu (queda de energia, programa parado).
+const STALE_PART: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Apaga as partes esquecidas na pasta.
+fn sweep_parts(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > STALE_PART);
+        if old && e.file_name().to_string_lossy().ends_with(PART) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum FileError {
     /// Ninguém na conta do Windows (tela de login).
@@ -45,7 +66,7 @@ impl FileError {
                 "A pasta Downloads\\RemDesk do desktop não é uma pasta comum; nada foi gravado."
             }
             FileError::Gone => "O arquivo não existe mais no desktop.",
-            FileError::Io(_) => "Não consegui gravar o arquivo no desktop.",
+            FileError::Io(_) => "Não consegui ler ou gravar o arquivo no desktop.",
         }
     }
 }
@@ -96,15 +117,26 @@ fn session_token() -> Result<UserToken, FileError> {
     }
 }
 
+/// Volta a thread à conta do processo quando sai de escopo, mesmo num pânico. Se o Windows
+/// não deixar voltar, o processo para: uma thread do pool nunca segue com a conta do dono.
+struct Revert;
+
+impl Drop for Revert {
+    fn drop(&mut self) {
+        // SAFETY: sem argumentos.
+        if unsafe { RevertToSelf() }.is_err() {
+            std::process::abort();
+        }
+    }
+}
+
 /// Roda `f` com a conta do token (nesta thread) e volta à do processo.
 fn as_user<R>(tok: Option<&UserToken>, f: impl FnOnce() -> R) -> Result<R, FileError> {
     let Some(t) = tok else { return Ok(f()) };
-    // SAFETY: o token é válido enquanto `t` existe; a thread volta à conta dela no fim.
+    // SAFETY: o token é válido enquanto `t` existe; o `Revert` devolve a thread no fim.
     unsafe { ImpersonateLoggedOnUser(t.0) }.map_err(io)?;
-    let r = f();
-    // SAFETY: sem argumentos.
-    let _ = unsafe { RevertToSelf() };
-    Ok(r)
+    let _back = Revert;
+    Ok(f())
 }
 
 fn downloads(tok: Option<&UserToken>) -> Result<PathBuf, FileError> {
@@ -196,6 +228,7 @@ impl UserFiles for DiskFiles {
         let tok = self.token()?;
         let (dir, name, part, file) = as_user(tok.as_deref(), || {
             let dir = self.folder(tok.as_deref())?;
+            sweep_parts(&dir);
             let name = unique_name(name, |n| taken(&dir, n));
             let part = dir.join(format!("{name}{PART}"));
             let file = std::fs::OpenOptions::new()
@@ -361,6 +394,28 @@ mod tests {
         let f = DiskFiles::with_root(r.clone());
         assert_eq!(f.create_upload("d.txt").err(), Some(FileError::NotFolder));
         assert_eq!(std::fs::read_dir(&alvo).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn partes_antigas_sao_varridas() {
+        let r = root("varre");
+        std::fs::create_dir_all(r.join(FOLDER)).unwrap();
+        let velha = r.join(FOLDER).join(format!("velho.txt{PART}"));
+        let nova = r.join(FOLDER).join(format!("novo.txt{PART}"));
+        let f = std::fs::File::create(&velha).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
+        drop(f);
+        std::fs::File::create(&nova).unwrap();
+        let s = DiskFiles::with_root(r.clone())
+            .create_upload("x.txt")
+            .unwrap();
+        assert!(!velha.exists(), "a parte de uma hora atrás sai");
+        assert!(
+            nova.exists(),
+            "a parte recente pode ser de um envio em curso"
+        );
+        drop(s);
     }
 
     #[test]

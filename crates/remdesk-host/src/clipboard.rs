@@ -171,9 +171,6 @@ pub fn set_from_page(text: &str) {
     }
 }
 
-/// A maior imagem PNG que também vai como imagem (além de arquivo).
-const MAX_PNG_AS_IMAGE: u64 = 20 * 1024 * 1024;
-
 /// O bloco `CF_HDROP`: o cabeçalho `DROPFILES` (20 bytes, nomes em UTF-16) e os caminhos,
 /// cada um terminado por 0, com um 0 a mais no fim.
 fn dropfiles_bytes(paths: &[PathBuf]) -> Vec<u8> {
@@ -254,28 +251,23 @@ pub fn write_files(paths: &[PathBuf], png: Option<&[u8]>) -> Result<(), String> 
     Ok(())
 }
 
-fn png_bytes(paths: &[PathBuf]) -> Option<Vec<u8>> {
-    let [p] = paths else { return None };
-    let is_png = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-    let small = std::fs::metadata(p).is_ok_and(|m| m.len() <= MAX_PNG_AS_IMAGE);
-    (is_png && small).then(|| std::fs::read(p).ok()).flatten()
-}
-
 /// Põe no desktop os arquivos que a página mandou: anotados na memória (para não voltarem à
 /// página) e gravados. Só a quantidade vai ao registro.
-pub fn set_files_from_page(paths: &[PathBuf]) {
+pub fn set_files_from_page(paths: &[PathBuf], png: Option<&[u8]>) {
     let names: Vec<String> = paths
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    memory().from_page_files(&names);
-    let png = png_bytes(paths);
-    match write_files(paths, png.as_deref()) {
-        Ok(()) => crate::log(&format!(
-            "área de transferência: {} arquivo(s) da página copiados{}",
-            paths.len(),
-            if png.is_some() { " (com a imagem)" } else { "" }
-        )),
+    match write_files(paths, png) {
+        Ok(()) => {
+            // só depois de gravar: se falhar, a próxima cópia do dono não é engolida
+            memory().from_page_files(&names);
+            crate::log(&format!(
+                "área de transferência: {} arquivo(s) da página copiados{}",
+                paths.len(),
+                if png.is_some() { " (com a imagem)" } else { "" }
+            ))
+        }
         Err(e) => crate::log(&format!(
             "área de transferência: não consegui copiar {} arquivo(s): {e}",
             paths.len()

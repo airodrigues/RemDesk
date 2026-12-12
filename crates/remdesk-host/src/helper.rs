@@ -132,7 +132,7 @@ impl Helper {
                 }
             },
             ToHelper::Lock => self.inj.lock(),
-            ToHelper::ClipFiles(v) => {
+            ToHelper::ClipFiles { paths: v, png } => {
                 // nas telas de senha não há onde colar: descarta, como o texto
                 if crate::desktop::is_secure(self.desk.input_desktop().as_deref()) {
                     crate::log(&format!(
@@ -140,8 +140,11 @@ impl Helper {
                         v.len()
                     ));
                 } else {
-                    self.inj
-                        .set_clipboard_files(v.into_iter().map(std::path::PathBuf::from).collect());
+                    // o ajudante (conta do sistema) nunca abre arquivo: a imagem já veio lida
+                    self.inj.set_clipboard_files(
+                        v.into_iter().map(std::path::PathBuf::from).collect(),
+                        png,
+                    );
                 }
             }
             ToHelper::Awake(on) => {

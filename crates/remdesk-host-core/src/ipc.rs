@@ -43,7 +43,12 @@ pub enum ToHelper {
     /// Texto da área de transferência que veio da página, para pôr no desktop.
     Clip(String),
     /// Arquivos que a página mandou (caminhos no desktop), para pôr na área de transferência.
-    ClipFiles(Vec<String>),
+    /// `png`: os bytes da imagem, lidos pelo serviço com a conta do dono (o ajudante, da conta
+    /// do sistema, nunca abre arquivo).
+    ClipFiles {
+        paths: Vec<String>,
+        png: Option<Vec<u8>>,
+    },
 }
 
 /// Do ajudante para o serviço.
@@ -116,7 +121,14 @@ impl ToHelper {
             ToHelper::Lock => frame(0x07, &[]),
             ToHelper::Awake(on) => frame(0x08, &[*on as u8]),
             ToHelper::Clip(t) => frame(0x09, t.as_bytes()),
-            ToHelper::ClipFiles(v) => frame(0x0A, &encode_paths(v)),
+            ToHelper::ClipFiles { paths, png } => {
+                // tamanho da imagem (u32, 0 = sem imagem), a imagem e os caminhos
+                let img = png.as_deref().unwrap_or(&[]);
+                let mut p = (img.len() as u32).to_le_bytes().to_vec();
+                p.extend_from_slice(img);
+                p.extend(encode_paths(paths));
+                frame(0x0A, &p)
+            }
         }
     }
 
@@ -139,7 +151,14 @@ impl ToHelper {
                 _ => return Err(IpcError::Malformed),
             },
             0x09 => ToHelper::Clip(String::from_utf8(p.to_vec()).map_err(|_| IpcError::Malformed)?),
-            0x0A => ToHelper::ClipFiles(decode_paths(p)?),
+            0x0A => {
+                let n = u32_of(p.get(0..4).ok_or(IpcError::Malformed)?)? as usize;
+                let img = p.get(4..4 + n).ok_or(IpcError::Malformed)?;
+                ToHelper::ClipFiles {
+                    paths: decode_paths(&p[4 + n..])?,
+                    png: (n > 0).then(|| img.to_vec()),
+                }
+            }
             k => return Err(IpcError::UnknownKind(k)),
         })
     }
@@ -333,7 +352,10 @@ mod tests {
 
     #[test]
     fn clip_files_e_files_vao_e_voltam() {
-        let m = ToHelper::ClipFiles(vec!["C:\\x\\a.png".into(), "C:\\b ç.txt".into()]);
+        let m = ToHelper::ClipFiles {
+            paths: vec!["C:\\x\\a.png".into(), "C:\\b ç.txt".into()],
+            png: None,
+        };
         let f = read_all(&m.encode());
         assert_eq!(f[0].0, 0x0A);
         assert_eq!(ToHelper::decode(f[0].0, &f[0].1), Ok(m));
@@ -344,10 +366,30 @@ mod tests {
     }
 
     #[test]
+    fn clip_files_leva_os_bytes_da_imagem() {
+        let m = ToHelper::ClipFiles {
+            paths: vec!["C:\\a.png".into()],
+            png: Some(vec![0x89, b'P', b'N', b'G', 0, 1, 2]),
+        };
+        let f = read_all(&m.encode());
+        assert_eq!(ToHelper::decode(f[0].0, &f[0].1), Ok(m));
+    }
+
+    #[test]
     fn caminho_vazio_ou_utf8_invalido_e_recusado() {
         assert_eq!(ToHelper::decode(0x0A, &[]), Err(IpcError::Malformed));
-        assert_eq!(ToHelper::decode(0x0A, b"a\0\0b"), Err(IpcError::Malformed));
-        assert_eq!(ToHelper::decode(0x0A, &[0xff]), Err(IpcError::Malformed));
+        assert_eq!(
+            ToHelper::decode(0x0A, b"\0\0\0\0a\0\0b"),
+            Err(IpcError::Malformed)
+        );
+        assert_eq!(
+            ToHelper::decode(0x0A, b"\0\0\0\0\xff"),
+            Err(IpcError::Malformed)
+        );
+        assert_eq!(
+            ToHelper::decode(0x0A, b"\x09\0\0\0ab"),
+            Err(IpcError::Malformed)
+        );
         assert_eq!(FromHelper::decode(0x85, &[]), Err(IpcError::Malformed));
     }
 

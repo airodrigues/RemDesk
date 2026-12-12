@@ -416,12 +416,12 @@ impl Injector for RemoteInjector {
     fn set_clipboard(&mut self, text: String) {
         self.0.send(&ToHelper::Clip(text));
     }
-    fn set_clipboard_files(&mut self, paths: Vec<std::path::PathBuf>) {
-        let v = paths
+    fn set_clipboard_files(&mut self, paths: Vec<std::path::PathBuf>, png: Option<Vec<u8>>) {
+        let paths = paths
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
-        self.0.send(&ToHelper::ClipFiles(v));
+        self.0.send(&ToHelper::ClipFiles { paths, png });
     }
 }
 
@@ -727,11 +727,11 @@ mod tests {
         let desk = RemoteDesk::new(hub.clone());
         let _s = desk.start();
         let mut inj = desk.injector();
-        inj.set_clipboard_files(vec![std::path::PathBuf::from("C:/x.png")]);
+        inj.set_clipboard_files(vec![std::path::PathBuf::from("C:/x.png")], Some(vec![1, 2]));
         until(|| !fake.files.lock().unwrap().is_empty()).await;
         assert_eq!(
             fake.files.lock().unwrap()[0],
-            vec![std::path::PathBuf::from("C:/x.png")]
+            (vec![std::path::PathBuf::from("C:/x.png")], Some(vec![1, 2]))
         );
     }
 
