@@ -82,6 +82,8 @@ struct Args {
     cmd: String,
     config: Option<PathBuf>,
     data_dir: PathBuf,
+    /// `--data-dir` veio na linha de comando.
+    data_dir_given: bool,
     mode: Option<String>,
     monitor: Option<u32>,
     seconds: u64,
@@ -142,6 +144,7 @@ fn parse_args(v: &[String]) -> Result<Args, String> {
         }
         i += 2;
     }
+    let data_dir_given = data_dir.is_some();
     let data_dir = match data_dir {
         Some(d) => d,
         None if cmd == "run" || cmd == "set-password" => PathBuf::from(
@@ -154,6 +157,7 @@ fn parse_args(v: &[String]) -> Result<Args, String> {
         cmd,
         config,
         data_dir,
+        data_dir_given,
         mode,
         monitor,
         seconds,
@@ -180,7 +184,17 @@ fn main() -> ExitCode {
         "run" => run(a),
         "service" => service::run_dispatcher(),
         "helper" => helper(a),
-        "set-password" => set_password(&a.data_dir),
+        "set-password" => {
+            let local = a.data_dir.clone();
+            password_targets(
+                a.data_dir_given.then_some(a.data_dir),
+                install::service_installed(),
+                install::is_admin(),
+                local,
+                install::program_data(),
+            )
+            .and_then(|dirs| set_password(&dirs))
+        }
         "install" => install::install(),
         "uninstall" => install::uninstall(),
         "diag-video" => diag::run(a.monitor, a.seconds),
@@ -196,22 +210,50 @@ fn main() -> ExitCode {
     }
 }
 
-fn set_password(dir: &Path) -> Result<(), String> {
+/// Onde gravar a senha. Com `--data-dir`, só lá. Com o serviço instalado, na pasta dele (é a
+/// senha que vale) e na do programa comum, e isso pede administrador. Senão, na do programa
+/// comum.
+fn password_targets(
+    given: Option<PathBuf>,
+    service_installed: bool,
+    admin: bool,
+    local: PathBuf,
+    service_dir: PathBuf,
+) -> Result<Vec<PathBuf>, String> {
+    if let Some(d) = given {
+        return Ok(vec![d]);
+    }
+    if !service_installed {
+        return Ok(vec![local]);
+    }
+    if !admin {
+        return Err(
+            "o serviço RemDesk está instalado e a senha que vale é a dele: abra o \
+                    PowerShell como administrador e rode o comando de novo"
+                .into(),
+        );
+    }
+    Ok(vec![service_dir, local])
+}
+
+fn set_password(dirs: &[PathBuf]) -> Result<(), String> {
     let plain = console::read_password_twice()?;
     let hash = hash_password(&plain).map_err(|e| match e {
         PasswordError::TooShort => "a senha precisa ter pelo menos 10 letras".to_string(),
         PasswordError::TooLong => "a senha é grande demais (no máximo 1024 bytes)".to_string(),
         PasswordError::HashFailed => "não consegui gerar o resumo da senha".to_string(),
     })?;
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("não consegui criar {}: {e}", dir.display()))?;
-    let path = dir.join(PASSWORD_FILE);
-    std::fs::write(&path, hash)
-        .map_err(|e| format!("não consegui gravar {}: {e}", path.display()))?;
-    eprintln!(
-        "Senha do RemDesk definida (só o resumo fica em {}).",
-        path.display()
-    );
+    for dir in dirs {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("não consegui criar {}: {e}", dir.display()))?;
+        let path = dir.join(PASSWORD_FILE);
+        std::fs::write(&path, &hash)
+            .map_err(|e| format!("não consegui gravar {}: {e}", path.display()))?;
+        eprintln!(
+            "Senha do RemDesk definida (só o resumo fica em {}).",
+            path.display()
+        );
+    }
     Ok(())
 }
 
@@ -492,6 +534,45 @@ async fn serve_with(
         .with_graceful_shutdown(shutdown)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod password_target_tests {
+    use super::*;
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    #[test]
+    fn sem_servico_a_senha_vai_para_o_programa_comum() {
+        assert_eq!(
+            password_targets(None, false, false, p("local"), p("servico")).unwrap(),
+            vec![p("local")]
+        );
+    }
+
+    #[test]
+    fn com_o_servico_a_senha_vai_para_o_servico_e_para_o_programa_comum() {
+        assert_eq!(
+            password_targets(None, true, true, p("local"), p("servico")).unwrap(),
+            vec![p("servico"), p("local")]
+        );
+    }
+
+    #[test]
+    fn com_o_servico_e_sem_administrador_avisa_em_vez_de_mudar_a_senha_errada() {
+        let e = password_targets(None, true, false, p("local"), p("servico")).unwrap_err();
+        assert!(e.contains("administrador"), "{e}");
+    }
+
+    #[test]
+    fn pasta_dada_vale_sozinha() {
+        assert_eq!(
+            password_targets(Some(p("outra")), true, false, p("local"), p("servico")).unwrap(),
+            vec![p("outra")]
+        );
+    }
 }
 
 #[cfg(test)]

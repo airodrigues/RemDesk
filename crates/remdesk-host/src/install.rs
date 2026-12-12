@@ -321,15 +321,22 @@ fn program_files() -> PathBuf {
         .join("RemDesk")
 }
 
-fn program_data() -> PathBuf {
+pub fn program_data() -> PathBuf {
     PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into()))
         .join("RemDesk")
 }
 
-fn is_admin() -> bool {
+pub fn is_admin() -> bool {
     use windows::Win32::UI::Shell::IsUserAnAdmin;
     // SAFETY: sem argumentos; só consulta o token deste processo.
     unsafe { IsUserAnAdmin() }.as_bool()
+}
+
+/// O serviço RemDesk existe neste Windows (a consulta não pede administrador).
+pub fn service_installed() -> bool {
+    ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|m| m.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS))
+        .is_ok()
 }
 
 fn ask_yes(question: &str) -> bool {
