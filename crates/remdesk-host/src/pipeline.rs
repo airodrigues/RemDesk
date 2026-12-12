@@ -51,6 +51,15 @@ pub enum Out {
         capture_us: u64,
         rgba: Rgba,
     },
+    /// Arquivos que o dono copiou no desktop: não vão à página como estão; o servidor confere
+    /// cada um com a conta do dono e manda a oferta.
+    Files(Vec<std::path::PathBuf>),
+}
+
+/// O que está na área de transferência do desktop.
+pub enum ClipContent {
+    Text(String),
+    Files(Vec<std::path::PathBuf>),
 }
 
 /// Um lote segura o portão até a escrita confirmar que saiu; só o tempo de saída de lote
@@ -96,10 +105,12 @@ pub struct Video<S: ScreenSource, E: VideoEncoder> {
 pub trait ClipSource: Send {
     /// Muda a cada gravação na área de transferência.
     fn sequence(&mut self) -> u32;
-    /// O texto que está lá; `None` sem texto.
-    fn read(&mut self) -> Option<String>;
+    /// O que está lá (arquivos têm a frente); `None` sem texto nem arquivos.
+    fn read(&mut self) -> Option<ClipContent>;
     /// `true` se este texto deve ir à página (não é o último que passou).
     fn changed(&mut self, text: &str) -> bool;
+    /// `true` se estes arquivos devem ir à página (não são os que acabaram de vir dela).
+    fn files_changed(&mut self, paths: &[std::path::PathBuf]) -> bool;
 }
 
 /// De quanto em quanto tempo a área de transferência é olhada (o mesmo ritmo do ambiente à
@@ -119,11 +130,21 @@ impl ClipSource for RealClip {
     fn sequence(&mut self) -> u32 {
         crate::clipboard::sequence()
     }
-    fn read(&mut self) -> Option<String> {
-        crate::clipboard::read_text()
+    fn read(&mut self) -> Option<ClipContent> {
+        match crate::clipboard::read_files() {
+            Some(f) => Some(ClipContent::Files(f)),
+            None => crate::clipboard::read_text().map(ClipContent::Text),
+        }
     }
     fn changed(&mut self, text: &str) -> bool {
         crate::clipboard::memory().desktop_changed(text)
+    }
+    fn files_changed(&mut self, paths: &[std::path::PathBuf]) -> bool {
+        let v: Vec<String> = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        crate::clipboard::memory().desktop_files_changed(&v)
     }
 }
 
@@ -205,7 +226,19 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
             return None;
         }
         w.seq = seq;
-        let t = w.src.read()?;
+        let t = match w.src.read()? {
+            ClipContent::Files(f) => {
+                if !w.src.files_changed(&f) {
+                    return None;
+                }
+                crate::log(&format!(
+                    "área de transferência: {} arquivo(s) copiados no desktop",
+                    f.len()
+                ));
+                return Some(Out::Files(f));
+            }
+            ClipContent::Text(t) => t,
+        };
         if t.len() > proto::MAX_CLIP {
             crate::log(&format!(
                 "área de transferência: texto de {} bytes, grande demais para ir à página",
@@ -623,6 +656,7 @@ pub mod fake {
     pub struct FakeClipState {
         seq: u32,
         text: Option<String>,
+        files: Option<Vec<std::path::PathBuf>>,
         reads: usize,
         memory: remdesk_host_core::clip::ClipMemory,
     }
@@ -632,6 +666,7 @@ pub mod fake {
             FakeClip(Arc::new(Mutex::new(FakeClipState {
                 seq,
                 text: text.map(str::to_string),
+                files: None,
                 reads: 0,
                 memory: remdesk_host_core::clip::ClipMemory::new(),
             })))
@@ -640,9 +675,20 @@ pub mod fake {
             let mut s = self.0.lock().unwrap();
             s.seq = seq;
             s.text = text.map(str::to_string);
+            s.files = None;
         }
         pub fn reads(&self) -> usize {
             self.0.lock().unwrap().reads
+        }
+        pub fn set_files(&self, seq: u32, paths: &[&str]) {
+            let mut s = self.0.lock().unwrap();
+            s.seq = seq;
+            s.text = None;
+            s.files = Some(paths.iter().map(|p| std::path::PathBuf::from(*p)).collect());
+        }
+        pub fn note_page_files(&self, paths: &[&str]) {
+            let v: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+            self.0.lock().unwrap().memory.from_page_files(&v);
         }
     }
 
@@ -650,13 +696,23 @@ pub mod fake {
         fn sequence(&mut self) -> u32 {
             self.0.lock().unwrap().seq
         }
-        fn read(&mut self) -> Option<String> {
+        fn read(&mut self) -> Option<ClipContent> {
             let mut s = self.0.lock().unwrap();
             s.reads += 1;
-            s.text.clone()
+            match &s.files {
+                Some(f) => Some(ClipContent::Files(f.clone())),
+                None => s.text.clone().map(ClipContent::Text),
+            }
         }
         fn changed(&mut self, text: &str) -> bool {
             self.0.lock().unwrap().memory.desktop_changed(text)
+        }
+        fn files_changed(&mut self, paths: &[std::path::PathBuf]) -> bool {
+            let v: Vec<String> = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            self.0.lock().unwrap().memory.desktop_files_changed(&v)
         }
     }
     use crate::capture::CaptureError;
@@ -791,6 +847,8 @@ pub mod fake {
         pub clips: Arc<Mutex<Vec<(usize, String)>>>,
         /// Listas de arquivos postas na área de transferência.
         pub files: Arc<Mutex<Vec<Vec<std::path::PathBuf>>>>,
+        /// Uma área de transferência falsa para o vídeo vigiar (nenhuma por padrão).
+        pub clip: Arc<Mutex<Option<FakeClip>>>,
     }
 
     impl FakeDesk {
@@ -803,6 +861,7 @@ pub mod fake {
                 desktop: Arc::new(Mutex::new(Some("Default".into()))),
                 clips: Arc::default(),
                 files: Arc::default(),
+                clip: Arc::default(),
             }
         }
     }
@@ -833,13 +892,19 @@ pub mod fake {
     impl Desk for FakeDesk {
         fn start(&self) -> Session {
             let (bytes, slot) = (self.bytes, self.stats.clone());
+            let clip = self.clip.lock().unwrap().clone();
             let secure = crate::desktop::is_secure(self.desktop.lock().unwrap().as_deref());
             spawn(move |view, stats| {
                 *slot.lock().unwrap() = Some(stats.clone());
                 view.lock().unwrap().secure = secure;
                 let n = || Arc::new(AtomicU64::new(0));
                 let make = maker(bytes, n(), n(), Arc::default());
-                Video::new(FakeSource::new(true), make, view, stats, Instant::now())
+                Video::new(FakeSource::new(true), make, view, stats, Instant::now()).map(|v| {
+                    match clip {
+                        Some(c) => v.with_clip(Box::new(c)),
+                        None => v,
+                    }
+                })
             })
         }
         fn injector(&self) -> Box<dyn Injector> {
@@ -936,6 +1001,7 @@ mod tests {
                     .to_string(),
                 Out::Binary(v) => format!("bin{}", v[0]),
                 Out::Refine { .. } => "refine".into(),
+                Out::Files(_) => "files".into(),
             })
             .collect()
     }
@@ -977,6 +1043,75 @@ mod tests {
     fn area_de_transferencia_nao_vai_ao_conectar() {
         let (mut t, _c) = with_clip(5, Some("já estava lá"));
         assert!(clips_until(&mut t, 2000).is_empty());
+    }
+
+    /// As listas de arquivos que saíram em lotes de 0 a `until` ms.
+    fn files_until(t: &mut T, from: u64, until: u64) -> Vec<Vec<std::path::PathBuf>> {
+        let mut out = Vec::new();
+        let mut at = from;
+        while at <= until {
+            if let Some(b) = batch_at(t, at) {
+                for i in b.items {
+                    if let Out::Files(v) = i {
+                        out.push(v);
+                    }
+                }
+            }
+            at += 50;
+        }
+        out
+    }
+
+    fn pb(s: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(s)
+    }
+
+    #[test]
+    fn copia_de_arquivos_vira_out_files() {
+        let (mut t, c) = with_clip(5, None);
+        c.set_files(6, &["C:/a.csv", "C:/b"]);
+        assert_eq!(
+            files_until(&mut t, 0, 1000),
+            vec![vec![pb("C:/a.csv"), pb("C:/b")]]
+        );
+        assert!(clips_until(&mut t, 1000).is_empty(), "nada de texto");
+    }
+
+    #[test]
+    fn arquivos_que_vieram_da_pagina_nao_voltam() {
+        let (mut t, c) = with_clip(5, None);
+        c.note_page_files(&["C:/x.png"]);
+        c.set_files(6, &["C:/x.png"]);
+        assert!(files_until(&mut t, 0, 1000).is_empty());
+    }
+
+    #[test]
+    fn mesma_copia_depois_de_fechar_volta() {
+        let (mut t, c) = with_clip(5, None);
+        c.set_files(6, &["C:/a.csv"]);
+        let mut got = files_until(&mut t, 0, 500);
+        // o dono fechou a faixa e copiou o mesmo arquivo de novo
+        c.set_files(7, &["C:/a.csv"]);
+        got.extend(files_until(&mut t, 600, 1500));
+        assert_eq!(got.len(), 2);
+    }
+
+    #[test]
+    fn nada_de_arquivos_na_tela_de_senha() {
+        let (mut t, c) = with_clip(5, None);
+        lock(&t.v.view).secure = true;
+        c.set_files(6, &["C:/a.csv"]);
+        assert!(files_until(&mut t, 0, 1000).is_empty());
+    }
+
+    #[test]
+    fn arquivos_ja_copiados_ao_conectar_nao_vao() {
+        let c = FakeClip::new(5, None);
+        c.set_files(5, &["C:/a.csv"]);
+        let t = setup();
+        let v = t.v.with_clip(Box::new(c.clone()));
+        let mut t = T { v, ..t };
+        assert!(files_until(&mut t, 0, 1000).is_empty());
     }
 
     #[test]

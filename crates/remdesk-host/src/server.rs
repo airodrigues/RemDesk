@@ -119,6 +119,8 @@ struct Inner {
     max_file: std::sync::atomic::AtomicU64,
     /// O que a conexão de trabalho atual mostra (para saber se a tela de senha está à vista).
     view: Mutex<Option<Arc<Mutex<View>>>>,
+    /// Os arquivos copiados no desktop que a página pode baixar; esvazia a cada login.
+    offers: Mutex<remdesk_host_core::files::Offers>,
 }
 
 #[derive(Default)]
@@ -168,6 +170,7 @@ impl AppState {
             uploads: Mutex::new(Uploads::default()),
             max_file: std::sync::atomic::AtomicU64::new(remdesk_host_core::files::MAX_FILE),
             view: Mutex::new(None),
+            offers: Mutex::new(remdesk_host_core::files::Offers::new()),
         }))
     }
 
@@ -321,6 +324,7 @@ pub fn router(state: AppState) -> Router {
             "/api/files",
             post(upload).layer(axum::extract::DefaultBodyLimit::disable()),
         )
+        .route("/api/files/{ticket}", get(download))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "não encontrado") })
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -460,6 +464,7 @@ async fn login(
             let token = new_token();
             lock(&st.0.sessions).open(dev, token.clone(), Instant::now());
             *lock(&st.0.uploads) = Uploads::default();
+            lock(&st.0.offers).clear();
             // a sessão anterior cai de verdade: a conexão dela recebe `taken_over` e fecha
             st.0.current.send_replace(None);
             Json(serde_json::json!({ "token": token })).into_response()
@@ -627,6 +632,91 @@ async fn upload(
     Json(serde_json::json!({ "id": id, "name": saved })).into_response()
 }
 
+/// O nome em `percent-encoding` para o `filename*` do `Content-Disposition`.
+fn pct_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Quanto é lido do disco de cada vez no download.
+const DOWNLOAD_CHUNK: usize = 256 * 1024;
+
+/// `GET /api/files/{autorização}`: um arquivo copiado no desktop, lido com a conta do dono.
+/// Para no meio se a sessão que pediu deixar de valer (outro aparelho assumiu).
+async fn download(
+    State(st): State<AppState>,
+    Extension(dev): Extension<DeviceId>,
+    axum::extract::Path(ticket): axum::extract::Path<String>,
+) -> Response {
+    let expired = || {
+        error(
+            StatusCode::NOT_FOUND,
+            "Este download expirou; clique em Baixar de novo.",
+        )
+    };
+    let Some((path, name, _, sess)) = lock(&st.0.offers).redeem(&ticket, Instant::now()) else {
+        return expired();
+    };
+    if !st.session_ok(&sess, &dev) {
+        return expired();
+    }
+    let files = st.0.files.clone();
+    let (file, len) = match tokio::task::spawn_blocking(move || files.open_read(&path)).await {
+        Ok(Ok(x)) => x,
+        Ok(Err(e)) => return file_error(&e),
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Erro interno."),
+    };
+    crate::log(&format!("arquivos: download de {len} bytes começou"));
+    let stream = futures_util::stream::unfold(
+        (Some(file), st, sess, dev),
+        |(file, st, sess, dev)| async move {
+            let mut f = file?;
+            if !st.session_ok(&sess, &dev) {
+                crate::log("arquivos: download interrompido (a sessão mudou)");
+                let e = std::io::Error::other("a sessão mudou");
+                return Some((Err(e), (None, st, sess, dev)));
+            }
+            let r = tokio::task::spawn_blocking(move || {
+                use std::io::Read;
+                let mut buf = vec![0u8; DOWNLOAD_CHUNK];
+                let n = f.read(&mut buf)?;
+                buf.truncate(n);
+                Ok::<_, std::io::Error>((f, buf))
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+            match r {
+                Ok((_, buf)) if buf.is_empty() => None,
+                Ok((f, buf)) => Some((Ok(axum::body::Bytes::from(buf)), (Some(f), st, sess, dev))),
+                Err(e) => Some((Err(e), (None, st, sess, dev))),
+            }
+        },
+    );
+    let mut r = axum::body::Body::from_stream(stream).into_response();
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
+        h.insert(header::CONTENT_LENGTH, v);
+    }
+    let cd = format!(
+        "attachment; filename=\"download\"; filename*=UTF-8''{}",
+        pct_encode(&name)
+    );
+    if let Ok(v) = HeaderValue::from_str(&cd) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    r
+}
+
 /// O código da sessão, que a página manda como subprotocolo `t.<código>`.
 fn token_from(headers: &HeaderMap) -> Option<String> {
     headers
@@ -670,7 +760,7 @@ async fn session(
     ws.protocols([WS_PROTOCOL])
         // se a abertura falhar, a sessão fica solta e volta a contar o prazo de 5 minutos
         .on_failed_upgrade(move |_| lock(&st2.0.sessions).detach(conn, Instant::now()))
-        .on_upgrade(move |socket| work(st, conn, socket, peer))
+        .on_upgrade(move |socket| work(st, conn, socket, peer, token))
 }
 
 fn server_text(msg: &ServerMsg) -> Message {
@@ -741,7 +831,7 @@ impl Conn {
             ClientMsg::Monitor { id } => {
                 let _ = self.ctl.send(Ctl::Select(id));
             }
-            // `files_copy` é atendido na conexão (precisa do estado); `file_get` na Tarefa 5
+            // atendidos na conexão (precisam do estado)
             ClientMsg::FileGet { .. } | ClientMsg::FilesCopy { .. } => {}
             ClientMsg::Keyframe => {
                 let _ = self.ctl.send(Ctl::Keyframe);
@@ -783,6 +873,7 @@ async fn write_loop(
     mut small: mpsc::Receiver<Message>,
     ctl: std::sync::mpsc::Sender<Ctl>,
     stats: Arc<Stats>,
+    files: mpsc::Sender<Vec<PathBuf>>,
 ) {
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     let mut video_on = true;
@@ -804,6 +895,11 @@ async fn write_loop(
                         let m = match item {
                             Out::Text(t) => Message::Text(t.into()),
                             Out::Binary(v) => Message::Binary(v.into()),
+                            // a conexão confere os arquivos com a conta do dono e manda a oferta
+                            Out::Files(p) => {
+                                let _ = files.try_send(p);
+                                continue;
+                            }
                             Out::Refine { seq, capture_us, rgba } => {
                                 let png = tokio::task::spawn_blocking(move || refine_png(&rgba)).await;
                                 match png {
@@ -831,7 +927,7 @@ async fn write_loop(
     }
 }
 
-async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
+async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, token: String) {
     let addr = peer.ip().to_canonical().to_string();
     st.log(AccessEvent::Connect {
         ts: unix_secs(),
@@ -840,6 +936,7 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
     let desk = st.0.desk.clone();
     let session = desk.start();
     let (small_tx, small_rx) = mpsc::channel::<Message>(8);
+    let (files_tx, mut files_rx) = mpsc::channel::<Vec<PathBuf>>(4);
     let (sink, mut stream) = socket.split();
     let mut writer = tokio::spawn(write_loop(
         sink,
@@ -847,6 +944,7 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
         small_rx,
         session.ctl.clone(),
         session.stats.clone(),
+        files_tx,
     ));
     let mut c = Conn {
         pressed: Pressed::new(),
@@ -874,9 +972,31 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
                 }
             }
             _ = &mut writer => break,
+            Some(paths) = files_rx.recv() => {
+                let files = st.0.files.clone();
+                let entries = tokio::task::spawn_blocking(move || files.stat(&paths))
+                    .await
+                    .unwrap_or_default();
+                let o = lock(&st.0.offers).offer(entries);
+                if !(o.files.is_empty() && o.dirs == 0 && o.too_big.is_empty()) {
+                    let _ = small_tx.try_send(server_text(&ServerMsg::FileOffer {
+                        files: o.files,
+                        dirs: o.dirs,
+                        too_big: o.too_big,
+                    }));
+                }
+            }
             r = tokio::time::timeout(quiet, stream.next()) => match r {
                 Err(_) => break,
                 Ok(Some(Ok(Message::Text(t)))) => match parse_client(t.as_str()) {
+                    Ok(ClientMsg::FileGet { id }) => {
+                        let t = lock(&st.0.offers).ticket(id, &token, Instant::now());
+                        let m = match t {
+                            Some(ticket) => ServerMsg::FileTicket { id, ticket },
+                            None => ServerMsg::FileGone { id },
+                        };
+                        let _ = small_tx.try_send(server_text(&m));
+                    }
                     Ok(ClientMsg::FilesCopy { ids }) => {
                         let paths = st.upload_paths(&ids);
                         let copied = !paths.is_empty() && !lock(&view).secure;
@@ -1918,6 +2038,193 @@ mod tests {
         let m = wait_text(&mut ws, "files_copied").await;
         assert_eq!(m["copied"], false);
         assert!(desk.files.lock().unwrap().is_empty());
+    }
+
+    fn entry_of(p: &Path) -> remdesk_host_core::files::Entry {
+        let m = std::fs::metadata(p).unwrap();
+        remdesk_host_core::files::Entry {
+            path: p.to_path_buf(),
+            name: p.file_name().unwrap().to_string_lossy().into_owned(),
+            size: m.len(),
+            is_dir: m.is_dir(),
+        }
+    }
+
+    /// Oferece este arquivo e devolve uma autorização para a sessão `token`.
+    fn ticket_for(st: &AppState, p: &Path, token: &str) -> String {
+        let mut o = lock(&st.0.offers);
+        let id = o.offer(vec![entry_of(p)]).files[0].id;
+        o.ticket(id, token, Instant::now()).unwrap()
+    }
+
+    async fn get_bytes(st: &AppState, r: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let resp = router(st.clone()).oneshot(r).await.unwrap();
+        let (status, headers) = (resp.status(), resp.headers().clone());
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 << 20)
+            .await
+            .unwrap_or_default();
+        (status, headers, bytes.to_vec())
+    }
+
+    #[tokio::test]
+    async fn download_com_autorizacao_entrega_o_arquivo_e_o_nome() {
+        let st = setup("baixa", Some(PW));
+        let token = login_owner(&st).await;
+        let f = st.data_dir().join("ação.csv");
+        std::fs::write(&f, b"1;2;3").unwrap();
+        let t = ticket_for(&st, &f, &token);
+        let (status, h, body) = get_bytes(&st, get(&format!("/api/files/{t}"), ip(7))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"1;2;3");
+        let cd = h["content-disposition"].to_str().unwrap();
+        assert!(cd.starts_with("attachment"), "{cd}");
+        assert!(cd.contains("filename*=UTF-8''a%C3%A7%C3%A3o.csv"), "{cd}");
+        assert_eq!(h["content-length"], "5");
+    }
+
+    #[tokio::test]
+    async fn autorizacao_usada_e_404() {
+        let st = setup("baixa-404", Some(PW));
+        let token = login_owner(&st).await;
+        let f = st.data_dir().join("a.txt");
+        std::fs::write(&f, b"x").unwrap();
+        let t = ticket_for(&st, &f, &token);
+        assert_eq!(
+            get_bytes(&st, get(&format!("/api/files/{t}"), ip(7)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let (status, _, body) = get_bytes(&st, get(&format!("/api/files/{t}"), ip(7))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(String::from_utf8_lossy(&body).contains("expirou"));
+        assert_eq!(
+            get_bytes(&st, get("/api/files/inventada", ip(7))).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn arquivo_apagado_depois_da_oferta_e_410() {
+        let st = setup("baixa-410", Some(PW));
+        let token = login_owner(&st).await;
+        let f = st.data_dir().join("b.txt");
+        std::fs::write(&f, b"x").unwrap();
+        let t = ticket_for(&st, &f, &token);
+        std::fs::remove_file(&f).unwrap();
+        let (status, _, body) = get_bytes(&st, get(&format!("/api/files/{t}"), ip(7))).await;
+        assert_eq!(status, StatusCode::GONE);
+        assert!(String::from_utf8_lossy(&body).contains("não existe mais"));
+    }
+
+    #[tokio::test]
+    async fn download_de_outro_aparelho_ou_de_fora_e_recusado() {
+        let st = setup("baixa-fora", Some(PW));
+        let token = login_owner(&st).await;
+        let f = st.data_dir().join("c.txt");
+        std::fs::write(&f, b"x").unwrap();
+        let t = ticket_for(&st, &f, &token);
+        // outro login do Tailscale: barrado antes de tudo
+        assert_eq!(
+            get_bytes(&st, get(&format!("/api/files/{t}"), ip(9)))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        // outro aparelho do dono, sem a sessão: a autorização não vale para ele
+        let t = ticket_for(&st, &f, &token);
+        assert_eq!(
+            get_bytes(&st, get(&format!("/api/files/{t}"), ip(8)))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn download_para_quando_outro_aparelho_assume() {
+        let st = setup("baixa-assume", Some(PW));
+        let token = login_owner(&st).await;
+        let f = st.data_dir().join("grande.bin");
+        std::fs::write(&f, vec![7u8; 4 << 20]).unwrap();
+        let t = ticket_for(&st, &f, &token);
+        let resp = router(st.clone())
+            .oneshot(get(&format!("/api/files/{t}"), ip(7)))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut stream = resp.into_body().into_data_stream();
+        let first = stream.next().await.unwrap().unwrap();
+        let mut got = first.len();
+        assert_eq!(send(&st, login_req(ip(8), PW)).await.0, StatusCode::OK);
+        let mut broke = false;
+        while let Some(c) = stream.next().await {
+            match c {
+                Ok(c) => got += c.len(),
+                Err(_) => {
+                    broke = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            broke && got < 4 << 20,
+            "o download devia parar ({got} bytes)"
+        );
+    }
+
+    #[tokio::test]
+    async fn oferta_chega_e_file_get_da_autorizacao() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let clip = crate::pipeline::fake::FakeClip::new(5, None);
+        *desk.clip.lock().unwrap() = Some(clip.clone());
+        let (st, host, origin) = serve_dev("oferta", desk.clone()).await;
+        let dir = st.data_dir().join("copiados");
+        std::fs::create_dir_all(dir.join("pasta")).unwrap();
+        std::fs::write(dir.join("a.csv"), b"12345").unwrap();
+        std::fs::File::create(dir.join("g.zip"))
+            .unwrap()
+            .set_len(remdesk_host_core::files::MAX_FILE + 1)
+            .unwrap();
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        let paths: Vec<String> = ["a.csv", "pasta", "g.zip"]
+            .iter()
+            .map(|n| dir.join(n).to_string_lossy().into_owned())
+            .collect();
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        clip.set_files(6, &refs);
+        let offer = wait_text(&mut ws, "file_offer").await;
+        assert_eq!(offer["files"][0]["name"], "a.csv");
+        assert_eq!(offer["files"][0]["size"], 5);
+        assert_eq!(offer["dirs"], 1);
+        assert_eq!(offer["too_big"][0]["name"], "g.zip");
+        let id = offer["files"][0]["id"].as_u64().unwrap();
+        ws.send(Message::text(format!(r#"{{"t":"file_get","id":{id}}}"#)))
+            .await
+            .unwrap();
+        let tk = wait_text(&mut ws, "file_ticket").await;
+        assert_eq!(tk["id"], id);
+        let t = tk["ticket"].as_str().unwrap();
+        let r = req(
+            "GET",
+            &format!("/api/files/{t}"),
+            loopback(),
+            &host,
+            None,
+            None,
+        );
+        let (status, _, body) = get_bytes(&st, r).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"12345");
+        ws.send(Message::text(r#"{"t":"file_get","id":999}"#))
+            .await
+            .unwrap();
+        assert_eq!(wait_text(&mut ws, "file_gone").await["id"], 999);
     }
 
     #[tokio::test]

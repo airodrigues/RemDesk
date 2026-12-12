@@ -548,8 +548,9 @@ async fn pump(
                     FromHelper::Ready { .. } => {}
                     FromHelper::Text(t) => items.push(Out::Text(t)),
                     FromHelper::Binary(b) => items.push(Out::Binary(b)),
-                    // ligado na Tarefa 5 do plano de arquivos
-                    FromHelper::Files(_) => {}
+                    FromHelper::Files(v) => {
+                        items.push(Out::Files(v.into_iter().map(std::path::PathBuf::from).collect()))
+                    }
                     FromHelper::View(p) => {
                         if let Ok((layout, m, secure)) = decode_view(&p) {
                             pending_view = Some(View {
@@ -605,6 +606,7 @@ mod tests {
                     .to_string(),
                 Out::Binary(_) => "bin".into(),
                 Out::Refine { .. } => "refine".into(),
+                Out::Files(_) => "files".into(),
             })
             .collect()
     }
@@ -690,6 +692,47 @@ mod tests {
         }));
         assert_eq!(ups.len(), 2);
         assert!(d.release().is_empty());
+    }
+
+    #[tokio::test]
+    async fn files_no_lote_passa_pelo_canal() {
+        let hub = Hub::new();
+        let fake = Arc::new(FakeDesk::new(50));
+        let clip = crate::pipeline::fake::FakeClip::new(5, None);
+        *fake.clip.lock().unwrap() = Some(clip.clone());
+        let _h = helper(&hub, fake.clone());
+        let desk = RemoteDesk::new(hub.clone());
+        let mut s = desk.start();
+        next_batch(&mut s).await;
+        clip.set_files(6, &["C:/a ção.csv"]);
+        for _ in 0..40 {
+            s.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
+            let b = next_batch(&mut s).await;
+            if let Some(v) = b.items.iter().find_map(|i| match i {
+                Out::Files(v) => Some(v.clone()),
+                _ => None,
+            }) {
+                assert_eq!(v, vec![std::path::PathBuf::from("C:/a ção.csv")]);
+                return;
+            }
+        }
+        panic!("a lista de arquivos não chegou");
+    }
+
+    #[tokio::test]
+    async fn arquivos_da_pagina_chegam_ao_ajudante() {
+        let hub = Hub::new();
+        let fake = Arc::new(FakeDesk::new(50));
+        let _h = helper(&hub, fake.clone());
+        let desk = RemoteDesk::new(hub.clone());
+        let _s = desk.start();
+        let mut inj = desk.injector();
+        inj.set_clipboard_files(vec![std::path::PathBuf::from("C:/x.png")]);
+        until(|| !fake.files.lock().unwrap().is_empty()).await;
+        assert_eq!(
+            fake.files.lock().unwrap()[0],
+            vec![std::path::PathBuf::from("C:/x.png")]
+        );
     }
 
     #[tokio::test]

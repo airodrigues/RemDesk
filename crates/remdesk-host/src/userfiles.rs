@@ -33,7 +33,6 @@ pub enum FileError {
     /// `Downloads\RemDesk` não é uma pasta comum (um atalho de pasta, por exemplo).
     NotFolder,
     /// O arquivo não existe mais.
-    #[allow(dead_code)] // usado pelo download (Tarefa 5)
     Gone,
     Io(String),
 }
@@ -55,7 +54,6 @@ fn io(e: impl std::fmt::Display) -> FileError {
     FileError::Io(e.to_string())
 }
 
-#[allow(dead_code)] // `stat` e `open_read` são do download (Tarefa 5)
 pub trait UserFiles: Send + Sync {
     /// Prepara um arquivo novo em `Downloads\RemDesk` (nome já limpo).
     fn create_upload(&self, name: &str) -> Result<Box<dyn UploadSink>, FileError>;
