@@ -10,6 +10,7 @@ mod clipreader;
 mod console;
 mod desktop;
 mod diag;
+mod displayscale;
 mod encode;
 mod h264;
 mod helper;
@@ -53,6 +54,7 @@ const USAGE: &str = "Uso:
   remdesk helper --pipe <nome> --server-pid <n> [--log <arquivo>]   (só o serviço chama)
   remdesk diag-video [--monitor <n>] [--seconds <s>]
   remdesk diag-audio [--seconds <s>]
+  remdesk diag-scale [--seconds <s>]   (põe os monitores em 150% e volta)
   remdesk diag-input --cantos | --texto | --altgr | --soltar | --roda | --acordar";
 
 static LOG_FILE: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
@@ -189,6 +191,16 @@ fn dpi_aware() {
 fn main() -> ExitCode {
     dpi_aware();
     let v: Vec<String> = std::env::args().skip(1).collect();
+    // o processo curto da escala (aberto pelo serviço com a conta do dono): argumentos próprios
+    if v.first().map(String::as_str) == Some("display-scale") {
+        return match displayscale::command_main(&v[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let result = parse_args(&v).and_then(|a| match a.cmd.as_str() {
         "run" => run(a),
         "service" => service::run_dispatcher(),
@@ -210,6 +222,7 @@ fn main() -> ExitCode {
         "diag-input" => diag::input::run(a.mode.as_deref().unwrap_or("")),
         "diag-clip" => diag::clip(a.mode.as_deref().unwrap_or("")),
         "diag-audio" => diag::audio(a.seconds),
+        "diag-scale" => displayscale::diag(a.seconds),
         "clip-reader" => clipreader::reader_main(),
         _ => Err(USAGE.to_string()),
     });

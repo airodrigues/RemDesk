@@ -23,7 +23,7 @@ use windows::Win32::System::Threading::{
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
 
-/// Quanto o serviço espera o leitor.
+/// Quanto o serviço espera o leitor dos arquivos copiados.
 const WAIT: Duration = Duration::from_secs(3);
 /// A maior resposta aceita do leitor.
 const MAX_OUT: u64 = 1024 * 1024;
@@ -50,9 +50,17 @@ pub fn parse_output(out: &[u8]) -> Vec<PathBuf> {
 }
 
 /// Roda o leitor com o token do dono (`winsta0\default`) e devolve a lista; `None` sem lista.
-pub fn run_as_user(token: HANDLE) -> Result<Option<Vec<PathBuf>>, String> {
+pub fn read_as_user(token: HANDLE) -> Result<Option<Vec<PathBuf>>, String> {
+    let out = run_as_user(token, &["clip-reader"], WAIT)?;
+    let v = parse_output(&out);
+    Ok((!v.is_empty()).then_some(v))
+}
+
+/// Roda `remdesk <args>` com o token do dono, na área de trabalho `winsta0\default`, e devolve
+/// o que ele escreveu na saída. Passado `wait`, ele é encerrado e vira erro.
+pub fn run_as_user(token: HANDLE, args: &[&str], wait: Duration) -> Result<Vec<u8>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut line: Vec<u16> = format!("\"{}\" clip-reader", exe.display())
+    let mut line: Vec<u16> = format!("\"{}\" {}", exe.display(), args.join(" "))
         .encode_utf16()
         .chain([0])
         .collect();
@@ -118,7 +126,7 @@ pub fn run_as_user(token: HANDLE) -> Result<Option<Vec<PathBuf>>, String> {
         let _ = CloseHandle(wr);
         if let Err(e) = r {
             let _ = CloseHandle(rd);
-            return Err(format!("não consegui abrir o leitor: {e}"));
+            return Err(format!("não consegui abrir o processo {}: {e}", args[0]));
         }
         let _ = CloseHandle(pi.hThread);
         let pipe = std::fs::File::from_raw_handle(rd.0 as _);
@@ -127,20 +135,19 @@ pub fn run_as_user(token: HANDLE) -> Result<Option<Vec<PathBuf>>, String> {
             let _ = pipe.take(MAX_OUT + 1).read_to_end(&mut out);
             out
         });
-        let timed_out = WaitForSingleObject(pi.hProcess, WAIT.as_millis() as u32) == WAIT_TIMEOUT;
+        let timed_out = WaitForSingleObject(pi.hProcess, wait.as_millis() as u32) == WAIT_TIMEOUT;
         if timed_out {
             let _ = TerminateProcess(pi.hProcess, 1);
         }
         let _ = CloseHandle(pi.hProcess);
         let out = reading.join().unwrap_or_default();
         if timed_out {
-            return Err("o leitor não respondeu a tempo".into());
+            return Err(format!("o processo {} não respondeu a tempo", args[0]));
         }
         if out.len() as u64 > MAX_OUT {
-            return Err("resposta grande demais do leitor".into());
+            return Err(format!("resposta grande demais do processo {}", args[0]));
         }
-        let v = parse_output(&out);
-        Ok((!v.is_empty()).then_some(v))
+        Ok(out)
     }
 }
 

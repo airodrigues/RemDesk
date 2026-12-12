@@ -48,22 +48,31 @@ pub fn pipe_sddl(mode: Mode) -> Result<String, String> {
 }
 
 pub(crate) fn current_user_sid() -> Result<String, String> {
-    // SAFETY: lê o token do próprio processo num buffer do tamanho que o Windows pediu.
+    // SAFETY: o token do próprio processo é aberto e fechado aqui.
     unsafe {
         let mut tok = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).map_err(|e| e.to_string())?;
+        let r = token_sid(tok);
+        let _ = CloseHandle(tok);
+        r
+    }
+}
+
+/// A conta (SID em texto) de um token aberto com `TOKEN_QUERY`.
+pub(crate) fn token_sid(tok: HANDLE) -> Result<String, String> {
+    // SAFETY: lê o token num buffer do tamanho que o Windows pediu.
+    unsafe {
         let mut len = 0u32;
         let _ = GetTokenInformation(tok, TokenUser, None, 0, &mut len);
         let mut buf = vec![0u8; len as usize];
-        let r = GetTokenInformation(
+        GetTokenInformation(
             tok,
             TokenUser,
             Some(buf.as_mut_ptr() as *mut c_void),
             len,
             &mut len,
-        );
-        let _ = CloseHandle(tok);
-        r.map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
         let user = &*(buf.as_ptr() as *const TOKEN_USER);
         let mut s = PWSTR::null();
         ConvertSidToStringSidW(user.User.Sid, &mut s).map_err(|e| e.to_string())?;

@@ -93,7 +93,7 @@ pub trait UploadSink: Send {
 }
 
 /// O token da conta da sessão à vista.
-struct UserToken(HANDLE);
+pub(crate) struct UserToken(pub(crate) HANDLE);
 
 // SAFETY: o identificador do token pode ser usado de qualquer thread.
 unsafe impl Send for UserToken {}
@@ -106,7 +106,7 @@ impl Drop for UserToken {
     }
 }
 
-fn session_token() -> Result<UserToken, FileError> {
+pub(crate) fn session_token() -> Result<UserToken, FileError> {
     // SAFETY: sem argumentos; e o token devolvido passa a ser nosso.
     unsafe {
         let s = WTSGetActiveConsoleSessionId();
@@ -278,7 +278,7 @@ impl UserFiles for DiskFiles {
         }
         if self.session {
             let tok = session_token()?;
-            return crate::clipreader::run_as_user(tok.0).map_err(io);
+            return crate::clipreader::read_as_user(tok.0).map_err(io);
         }
         crate::clipboard::read_files_checked().map_err(io)
     }
