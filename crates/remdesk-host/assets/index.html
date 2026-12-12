@@ -726,7 +726,8 @@ async function leClip() {
 // Ao voltar à página e antes de um Ctrl+V: o que o dono copiou no aparelho vai ao desktop.
 // Se os dois lados mudaram com o dono fora, o aparelho ganha.
 async function sincronizaDoAparelho() {
-  if (lendoClip || !codigo || !ws) return;
+  // com a tela de senha à vista o desktop descarta o texto: nem lê, para ele ir depois
+  if (lendoClip || !codigo || !ws || !$("seguro").hidden) return;
   lendoClip = true;
   try {
     const t = await leClip();
@@ -801,7 +802,7 @@ $("m-teclado").addEventListener("click", () => {
 $("m-teclado").hidden = !tocavel;
 $("m-colar").addEventListener("click", async () => {
   fechaMenu();
-  const t = await leClip();
+  const t = $("seguro").hidden ? await leClip() : null;
   if (t) mandaClip(t);
   ctrlV();
 });
