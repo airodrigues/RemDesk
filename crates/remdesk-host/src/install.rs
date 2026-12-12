@@ -144,7 +144,23 @@ pub fn install() -> Result<(), String> {
     let (name, login) = identity_from_status(&String::from_utf8_lossy(&status.stdout))?;
 
     let m = manager()?;
-    let existed = stop_if_running(&m)?;
+    let existed = m
+        .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS)
+        .is_ok();
+    let data = program_data();
+    let cfg = data.join("config.json");
+    // a pergunta vem antes de qualquer mudança
+    let new_config = if existed && cfg.exists() {
+        None
+    } else {
+        println!("Máquina: {name}");
+        println!("Dono (login do Tailscale): {login}");
+        if !ask_yes("Confirma esse dono?") {
+            return Err("instalação cancelada; nada foi mudado".into());
+        }
+        Some(config_json(&name, &login)?)
+    };
+    stop_if_running(&m)?;
 
     // o programa
     let bin_dir = program_files();
@@ -155,30 +171,21 @@ pub fn install() -> Result<(), String> {
     std::fs::copy(&me, &exe).map_err(|e| format!("não consegui copiar o programa: {e}"))?;
     println!("Programa copiado para {}", exe.display());
 
-    // os dados. Numa instalação nova a pasta não pode existir: qualquer conta do Windows pode
+    // os dados. Numa instalação nova a pasta é recriada do zero: qualquer conta do Windows pode
     // criar uma pasta em C:\ProgramData, deixar nela uma configuração ou uma senha e continuar
     // dona dela (seção 10). Só a reinstalação, com o serviço já instalado, mantém o que há.
-    let data = program_data();
     if !existed && data.exists() {
-        return Err(format!(
-            "{} já existe sem o serviço instalado; rode `remdesk uninstall` (ou apague a pasta) e instale de novo",
-            data.display()
-        ));
+        std::fs::remove_dir_all(&data)
+            .map_err(|e| format!("não consegui apagar a pasta antiga {}: {e}", data.display()))?;
+        println!("Pasta antiga apagada: {}", data.display());
     }
     std::fs::create_dir_all(&data)
         .map_err(|e| format!("não consegui criar {}: {e}", data.display()))?;
     lock_down(&data)?;
-    let cfg = data.join("config.json");
-    if cfg.exists() {
-        println!("Configuração mantida ({}).", cfg.display());
-    } else {
-        println!("Máquina: {name}");
-        println!("Dono (login do Tailscale): {login}");
-        if !ask_yes("Confirma esse dono?") {
-            return Err("instalação cancelada; nada foi criado além da cópia do programa".into());
-        }
-        std::fs::write(&cfg, config_json(&name, &login)?)
-            .map_err(|e| format!("não consegui gravar {}: {e}", cfg.display()))?;
+    match new_config {
+        Some(text) => std::fs::write(&cfg, text)
+            .map_err(|e| format!("não consegui gravar {}: {e}", cfg.display()))?,
+        None => println!("Configuração mantida ({}).", cfg.display()),
     }
     let pw = data.join(PASSWORD_FILE);
     if pw.exists() {
