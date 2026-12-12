@@ -31,10 +31,7 @@ impl ClipMemory {
     /// O desktop tem estes arquivos copiados: `true` se eles devem ir à página (não são os que
     /// acabaram de vir dela).
     pub fn desktop_files_changed(&mut self, paths: &[String]) -> bool {
-        match self.page_files.take() {
-            Some(p) if p == paths => false,
-            _ => true,
-        }
+        !matches!(self.page_files.take(), Some(p) if p == paths)
     }
 
     /// O texto que a página mandou e que foi posto no desktop.
