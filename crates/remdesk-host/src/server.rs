@@ -902,8 +902,21 @@ async fn session(
     let st2 = st.clone();
     ws.protocols([WS_PROTOCOL])
         // se a abertura falhar, a sessão fica solta e volta a contar o prazo de 5 minutos
-        .on_failed_upgrade(move |_| lock(&st2.0.sessions).detach(conn, Instant::now()))
+        .on_failed_upgrade(move |_| conn_gone(&st2, conn))
         .on_upgrade(move |socket| work(st, conn, socket, peer, token))
+}
+
+/// A conexão `conn` acabou: a sessão fica solta (volta a contar o prazo de 5 minutos) e, se
+/// nenhuma outra conexão assumiu, a escala também passa a contar o prazo para voltar.
+fn conn_gone(st: &AppState, conn: ConnId) {
+    let alone = {
+        let mut ss = lock(&st.0.sessions);
+        ss.detach(conn, Instant::now());
+        ss.current().is_none()
+    };
+    if alone {
+        st.0.scale.with_want(|w| w.detached(Instant::now()));
+    }
 }
 
 fn server_text(msg: &ServerMsg) -> Message {
@@ -1140,12 +1153,10 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
             _ = &mut writer => break,
             Ok(()) = scale.changed() => {
                 let s = *scale.borrow_and_update();
-                let _ = small_tx
-                    .send(server_text(&ServerMsg::ScaleState {
-                        pct: s.pct,
-                        failed: s.failed,
-                    }))
-                    .await;
+                let _ = small_tx.try_send(server_text(&ServerMsg::ScaleState {
+                    pct: s.pct,
+                    failed: s.failed,
+                }));
             }
             Some(ev) = files_rx.recv() => {
                 // fora do laço: um disco lento (pasta de rede) não trava o mouse e o teclado
@@ -1258,14 +1269,7 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
         }
     }
     drop(c);
-    let alone = {
-        let mut ss = lock(&st.0.sessions);
-        ss.detach(conn, Instant::now());
-        ss.current().is_none()
-    };
-    if alone {
-        st.0.scale.with_want(|w| w.detached(Instant::now()));
-    }
+    conn_gone(&st, conn);
     st.log(AccessEvent::Disconnect {
         ts: unix_secs(),
         addr,

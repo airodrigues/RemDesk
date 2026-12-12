@@ -92,6 +92,8 @@ pub struct ScaleKeeper {
     retry_at: Mutex<Option<Instant>>,
     status: watch::Sender<ScaleStatus>,
     wake: (Mutex<bool>, Condvar),
+    /// Uma passada por vez: a volta ao parar espera a troca que estiver no meio.
+    turn: Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -108,6 +110,7 @@ impl ScaleKeeper {
             retry_at: Mutex::new(None),
             status: watch::Sender::new(ScaleStatus::default()),
             wake: (Mutex::new(false), Condvar::new()),
+            turn: Mutex::new(()),
         })
     }
 
@@ -120,6 +123,7 @@ impl ScaleKeeper {
     }
 
     pub fn tick(&self, now: Instant) {
+        let _turn = lock(&self.turn);
         let desired = lock(&self.want).desired(now);
         if desired == Desired::Keep {
             return;
@@ -158,7 +162,9 @@ impl ScaleKeeper {
     /// Fim da sessão já (serviço parando): volta, mesmo dentro da espera depois de uma falha.
     pub fn release(&self) {
         lock(&self.want).end();
+        let _turn = lock(&self.turn);
         *lock(&self.retry_at) = None;
+        drop(_turn);
         self.tick(Instant::now());
     }
 
@@ -268,6 +274,8 @@ pub mod fake {
         pub fail_set: std::sync::atomic::AtomicBool,
         pub calls: Mutex<Vec<String>>,
         pub file: PathBuf,
+        /// A próxima troca espera aqui (uma vez só).
+        pub hold: Mutex<Option<Arc<std::sync::Barrier>>>,
     }
 
     impl FakeOps {
@@ -293,6 +301,7 @@ pub mod fake {
                 fail_set: Default::default(),
                 calls: Mutex::new(Vec::new()),
                 file: dir.join(FILE),
+                hold: Mutex::new(None),
             })
         }
         pub fn rels(&self) -> Vec<i32> {
@@ -316,6 +325,10 @@ pub mod fake {
         }
         fn set(&self, changes: &[SetRel]) -> Result<(), String> {
             lock(&self.calls).push(format!("set file={}", self.file.exists()));
+            let hold = lock(&self.hold).take();
+            if let Some(b) = hold {
+                b.wait();
+            }
             if self.fail_set.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err("recusado".into());
             }
@@ -497,6 +510,29 @@ mod tests {
         k.tick(Instant::now());
         ops.fail_set.store(false, Ordering::Relaxed);
         k.release();
+        assert_eq!(ops.rels(), vec![0, -4]);
+        assert!(!d.join(FILE).exists());
+    }
+
+    #[test]
+    fn parar_no_meio_de_uma_troca_espera_ela_e_volta() {
+        let (k, ops, d) = keeper("meio");
+        let t = Instant::now();
+        pede(&k, Some(150), t);
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        *lock(&ops.hold) = Some(gate.clone());
+        let ka = k.clone();
+        let a = std::thread::spawn(move || ka.tick(Instant::now()));
+        while ops.sets() == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // a troca para 150% está presa no meio; o serviço para
+        let kb = k.clone();
+        let b = std::thread::spawn(move || kb.release());
+        std::thread::sleep(Duration::from_millis(150));
+        gate.wait();
+        a.join().unwrap();
+        b.join().unwrap();
         assert_eq!(ops.rels(), vec![0, -4]);
         assert!(!d.join(FILE).exists());
     }
