@@ -1,6 +1,5 @@
 [workspace]
 members = ["crates/*"]
-exclude = ["prototipos"]
 resolver = "2"
 
 [workspace.package]

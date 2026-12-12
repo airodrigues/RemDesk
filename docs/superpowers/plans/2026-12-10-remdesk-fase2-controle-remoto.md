@@ -1603,7 +1603,7 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
 
 ### Task 18: Aceite da etapa 2, revisão e entrega
 
-- [ ] **Step 1:** testes e `clippy`. Apagar `prototipos/fase2/` e o `exclude` do `Cargo.toml`.
+- [x] **Step 1:** testes e `clippy`. Apagar `prototipos/fase2/` e o `exclude` do `Cargo.toml`. **Feito em 2026-12-11, 23:15:** protótipo apagado (do repositório e a pasta de compilação), `exclude` retirado; `cargo test -p remdesk-host -p remdesk-host-core` com 72 e 61; clippy e fmt limpos nos dois pacotes.
 - [ ] **Step 2: Uma revisão independente do ramo inteiro** contra o design (a única da fase 2; regra do dono), com atenção à seção 10: o serviço não pode virar caminho para outra conta do Windows. Correções aplicadas aqui, com teste, sem nova rodada.
 - [ ] **Step 3: Passar o bastão no `AGENTS.md` e entregar ao dono o roteiro** dos aceites 13 a 18 (todos reiniciam, travam ou saem da conta). O aceite 18 são três dias: anotar o início e o que ler no fim (registro do programa e histórico de serviços do Windows).
 - [ ] **Step 4: Perguntar ao dono como juntar o ramo ao `main`** (habilidade `superpowers:finishing-a-development-branch` no Claude Code).
