@@ -260,7 +260,8 @@ function iniciar(token) {
   assumida = false;
   caiuEm = 0;
   faixa(""); // o aviso da conexão anterior ("Outro aparelho assumiu…") não fica
-  escalaSessao = { real: false, avisou: false };
+  escalaSessao = { avisou: false };
+  tamanhoAMao = false;
   mostraTrabalho(true);
   aplicaTamanho();
   abrir();
@@ -390,14 +391,11 @@ function texto(m) {
       escalaPct = m.pct;
       rotuloEscala();
       // o estado é do desktop: só vale para esta página se ela pediu (notebook, botão ligado).
-      // A primeira vez nesta sessão: a tela do desktop passou a caber ponto a ponto.
+      // Com a escala aplicada, o monitor ajustado aparece em "Tamanho real" (cabe ponto a
+      // ponto); os outros seguem o tamanho escolhido. Nada disso é gravado.
       if (tocavel || !escalaLigada()) break;
-      if (m.pct && !escalaSessao.real) {
-        escalaSessao.real = true;
-        tamanho = "real";
-        localStorage.setItem("remdesk.tamanho", tamanho);
-        aplicaTamanho();
-      }
+      escalaAuto = !!m.pct;
+      aplicaTamanho();
       if (m.failed && !escalaSessao.avisou) {
         escalaSessao.avisou = true;
         avisoClip("Não foi possível ajustar a escala do desktop.", "erro");
@@ -586,15 +584,26 @@ setInterval(() => {
 let tamanho = localStorage.getItem("remdesk.tamanho") || "ajustado";
 if (tamanho === "livre") tamanho = "ajustado";
 let escala = 1;
+// escala do notebook aplicada no desktop, e se o dono escolheu um tamanho à mão nesta sessão
+let escalaAuto = false, tamanhoAMao = false;
+// o monitor mostrado é tão largo quanto esta tela (folga de 5%): foi ele que o desktop ajustou
+function monitorAjustado() {
+  const m = monitores.find((x) => x.id === monitor);
+  return !!m && m.w * 1.05 >= Math.round(screen.width * devicePixelRatio);
+}
+function tamanhoEfetivo() {
+  return escalaAuto && !tamanhoAMao && tamanho !== "livre" && monitorAjustado() ? "real" : tamanho;
+}
 function aplicaTamanho() {
-  for (const b of document.querySelectorAll("[data-tamanho]")) b.setAttribute("aria-checked", b.dataset.tamanho === tamanho);
-  document.body.classList.toggle("ajustado", tamanho === "ajustado" || (tamanho === "livre" && escala <= Math.min($("tela").clientWidth / tela.width, $("tela").clientHeight / tela.height)));
-  document.body.classList.toggle("real", tamanho === "real");
+  const t = tamanhoEfetivo();
+  for (const b of document.querySelectorAll("[data-tamanho]")) b.setAttribute("aria-checked", b.dataset.tamanho === t);
+  document.body.classList.toggle("ajustado", t === "ajustado" || (t === "livre" && escala <= Math.min($("tela").clientWidth / tela.width, $("tela").clientHeight / tela.height)));
+  document.body.classList.toggle("real", t === "real");
   const w = tela.width, h = tela.height, area = $("tela");
   const ajustada = Math.min(area.clientWidth / w, area.clientHeight / h);
-  if (tamanho === "livre") escala = Math.min(4, Math.max(ajustada, escala));
-  else if (tamanho === "ajustado") escala = ajustada;
-  else escala = ({ real: 1, "125": 1.25, "150": 1.5 })[tamanho] / devicePixelRatio;
+  if (t === "livre") escala = Math.min(4, Math.max(ajustada, escala));
+  else if (t === "ajustado") escala = ajustada;
+  else escala = ({ real: 1, "125": 1.25, "150": 1.5 })[t] / devicePixelRatio;
   tela.style.width = Math.round(w * escala) + "px";
   tela.style.height = Math.round(h * escala) + "px";
   atualizaPonteiro();
@@ -603,6 +612,7 @@ addEventListener("resize", aplicaTamanho);
 for (const b of document.querySelectorAll("[data-tamanho]")) {
   b.addEventListener("click", () => {
     tamanho = b.dataset.tamanho;
+    tamanhoAMao = true;
     localStorage.setItem("remdesk.tamanho", tamanho);
     aplicaTamanho();
     fechaMenu();
@@ -612,7 +622,7 @@ for (const b of document.querySelectorAll("[data-tamanho]")) {
 // ---------- escala do notebook ----------
 // O desktop põe a escala do Windows igual à desta tela (só fora do celular). O botão fica
 // lembrado neste aparelho.
-let escalaPct = null, escalaSessao = { real: false, avisou: false };
+let escalaPct = null, escalaSessao = { avisou: false };
 function escalaLigada() { return localStorage.getItem("remdesk.escala") !== "off"; }
 function rotuloEscala() {
   const b = $("m-escala"), on = escalaLigada();
