@@ -55,8 +55,7 @@ pub fn target_pct(dpr: f64, touch: bool, on: bool) -> Option<u32> {
     STEPS
         .iter()
         .copied()
-        .filter(|&p| p <= want)
-        .next_back()
+        .rfind(|&p| p <= want)
         .filter(|&p| p > 100)
 }
 
