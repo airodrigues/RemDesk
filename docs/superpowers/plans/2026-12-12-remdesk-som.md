@@ -76,7 +76,7 @@
 
 ### Task 5: Aceite
 
-- [ ] Pedir "pode reinstalar"; reinstalar e conferir.
-- [ ] Risco 1 primeiro: com o serviço, ligar o "Som" e tocar um vídeo; se não houver som, ler o registro (com permissão) e, se o ajudante não captar, propor ao dono o processo de captura na conta dele (emenda).
-- [ ] Os 4 testes de aceite do spec, um por vez.
-- [ ] Registrar no `AGENTS.md`; perguntar antes de avançar o `main`.
+- [x] Pedir "pode reinstalar"; reinstalar e conferir.
+- [x] Risco 1 primeiro: com o serviço, ligar o "Som" e tocar um vídeo; se não houver som, ler o registro (com permissão) e, se o ajudante não captar, propor ao dono o processo de captura na conta dele (emenda).
+- [x] Os 4 testes de aceite do spec, um por vez.
+- [x] Registrar no `AGENTS.md`; perguntar antes de avançar o `main`.
