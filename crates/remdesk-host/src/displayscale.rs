@@ -166,7 +166,7 @@ pub fn encode_arg(changes: &[SetRel]) -> String {
 }
 
 pub fn decode_arg(s: &str) -> Result<Vec<SetRel>, String> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err("argumento inválido".into());
     }
     let bytes = (0..s.len())

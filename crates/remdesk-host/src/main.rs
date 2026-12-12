@@ -21,6 +21,7 @@ mod pipeline;
 mod pointer;
 mod power;
 mod refine;
+mod scalekeeper;
 mod server;
 mod service;
 mod tailscale;
