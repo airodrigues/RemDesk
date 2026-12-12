@@ -1,6 +1,6 @@
 # RemDesk: passar arquivos entre o aparelho que controla e o desktop — design
 
-Data: 2026-12-12. Situação: rascunho, aguardando o leitor independente e a aprovação do dono.
+Data: 2026-12-12. Situação: revisto depois do leitor independente; aguardando a aprovação do dono.
 
 Complementa o design da fase 2 (`2026-12-10-remdesk-fase2-controle-remoto-design.md`) e o do copiar e colar texto (`2026-12-12-remdesk-area-de-transferencia-design.md`), cujas regras de segurança continuam valendo aqui.
 
@@ -61,6 +61,8 @@ Custo da 2: duas rotas novas no servidor, com a mesma conferência de identidade
 4. O serviço grava em `Downloads\RemDesk\` do dono (a pasta Downloads de verdade dele, que pode estar no OneDrive), com um nome provisório (`planilha.xlsx.remdesk-parte`), e renomeia no fim, sem sobrescrever (`planilha (2).xlsx`).
 5. Quando o último arquivo do lote termina, o ajudante põe **todos os arquivos do lote** na área de transferência do desktop, como se o dono tivesse dado Ctrl+C neles no Explorer. A página mostra "planilha.xlsx chegou em Downloads\RemDesk. Já está copiado: Ctrl+V cola no desktop."
 6. Se der erro (disco cheio, conexão caiu, Cancelar), o arquivo provisório é apagado e a página diz o que houve.
+7. **Os arquivos que chegaram passam a ser a cópia mais nova.** Pela regra do copiar e colar texto, a página manda o texto do notebook ao desktop quando volta ao foco e antes de cada Ctrl+V, e isso substituiria os arquivos na área de transferência do desktop. Quando um lote chega, a página passa a tratar o texto que estiver copiado no notebook naquele momento como já mandado; só um texto novo copiado no notebook volta a valer. Assim o Ctrl+V seguinte cola os arquivos.
+8. **Imagem PNG sozinha também vai como imagem.** Se o lote for um único arquivo `.png`, além da lista de arquivos o ajudante põe o conteúdo dele na área de transferência no formato de imagem PNG, que é o que muitos programas (o Claude do desktop, provavelmente) aceitam ao colar. Outros formatos de imagem (JPG) vão só como arquivo.
 
 ### 6.2 Com que conta o arquivo é lido e gravado
 
@@ -68,6 +70,13 @@ Custo da 2: duas rotas novas no servidor, com a mesma conferência de identidade
 - No programa comum (etapa 1 e modo de desenvolvimento), o programa já roda com a conta do dono; não há troca.
 - **Ninguém na conta do Windows (tela de login), sessão bloqueada, ou janela de permissão à vista:** nada passa, nas duas direções. A página diz "Entre na conta do Windows para passar arquivos." ou "Desbloqueie o desktop para passar arquivos.".
 - Antes de gravar, o serviço confere que `Downloads\RemDesk` é uma pasta de verdade (não um atalho de pasta que aponte para outro lugar); se não for, recusa com aviso.
+
+### 6.2.1 O que muda no meio de uma transferência
+
+- **Outro aparelho assume a sessão:** a transferência em curso da sessão antiga é interrompida; um envio pela metade é apagado.
+- **O desktop bloqueia ou aparece uma janela de permissão no meio de um envio:** o arquivo termina de ser gravado na pasta, mas não vai para a área de transferência; a página diz "planilha.xlsx chegou em Downloads\RemDesk (o desktop está bloqueado: não ficou copiado)."
+- **Um download já autorizado** termina mesmo se o desktop bloquear: o dono pediu antes.
+- **A conexão de trabalho cai:** o envio pela metade é apagado; um download em curso segue até o fim, pela autorização que já tinha.
 
 ### 6.3 Desktop → notebook
 
@@ -107,14 +116,14 @@ O registro do serviço anota cada transferência com a direção, o tamanho e o 
 
 ## 8. Riscos a provar primeiro
 
-1. **Ctrl+V do arquivo recebido** (6.1, passo 5): pôr arquivos na área de transferência a partir do ajudante (conta do sistema na sessão do dono) e colar no Explorer e no Claude do desktop. Só se prova com o serviço instalado. **Se não funcionar,** o arquivo fica na pasta e a página diz onde ("chegou em Downloads\RemDesk"), sem a promessa do Ctrl+V.
+1. **Ctrl+V do arquivo recebido** (6.1, passos 5 e 8): pôr arquivos (e a imagem PNG) na área de transferência a partir do ajudante (conta do sistema na sessão do dono) e colar no Explorer e no Claude do desktop. Só se prova com o serviço instalado. **Se não funcionar,** o arquivo fica na pasta e a página diz onde ("chegou em Downloads\RemDesk"), sem a promessa do Ctrl+V.
 2. **Se passar pela conta do dono a partir do serviço** para achar a pasta Downloads dele e ler e gravar com os direitos dele.
 3. **O download pelo navegador sem derrubar nada** (6.4), no Chrome do notebook e no do S25.
 
 ## 9. Aceite (com o dono, pelo notebook e pelo S25)
 
 1. Arrastar uma planilha de alguns KB para a página: chega em `Downloads\RemDesk` do desktop, igual ao original.
-2. Ctrl+V no Explorer do desktop cola o arquivo; Ctrl+V no Claude do desktop anexa a imagem de teste.
+2. Ctrl+V no Explorer do desktop cola o arquivo; Ctrl+V no Claude do desktop anexa uma imagem PNG de teste. Com um texto copiado no notebook antes de arrastar, o Ctrl+V ainda cola o arquivo.
 3. Um arquivo de cerca de 30 MB pelo menu ⋯, com o mouse mexendo durante o envio: a barra de progresso anda e o controle não trava.
 4. Mandar duas vezes o mesmo nome: o segundo vira `nome (2).ext`.
 5. Ctrl+C num arquivo no Explorer do desktop: a faixa aparece no notebook; "Baixar" salva nos Downloads do notebook, igual ao original.
@@ -141,3 +150,6 @@ Pelos testes automáticos: limpeza de nomes, nome repetido, limite de 100 MB, au
 - O registro não anota o nome do arquivo.
 - Arquivos recebidos não ganham a marca "veio da internet" do Windows (que faria o VBScript pedir confirmação ao abrir).
 - A faixa do desktop → notebook nunca baixa sozinha.
+- Arquivos que chegam passam na frente do texto copiado no notebook (6.1, passo 7). Muda um pouco a regra "o notebook ganha" do copiar e colar texto, só nesse caso.
+- Uma imagem PNG sozinha vai também como imagem (6.1, passo 8).
+- O que acontece no meio de uma transferência quando a sessão muda, o desktop bloqueia ou a conexão cai (6.2.1).
