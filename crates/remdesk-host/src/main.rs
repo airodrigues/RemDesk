@@ -5,6 +5,7 @@
 
 mod capture;
 mod console;
+mod desktop;
 mod diag;
 mod encode;
 mod h264;

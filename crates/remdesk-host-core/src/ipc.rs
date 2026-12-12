@@ -195,9 +195,11 @@ impl FrameReader {
 
 const MONITOR_BYTES: usize = 21;
 
-/// Monitores e o mostrado agora, para `FromHelper::View`.
-pub fn encode_view(layout: &Layout, monitor: u32) -> Vec<u8> {
-    let mut v = Vec::with_capacity(8 + MONITOR_BYTES * layout.monitors.len());
+/// Monitores, o mostrado agora e se a tela à vista é uma tela segura (login, bloqueio,
+/// UAC), para `FromHelper::View`.
+pub fn encode_view(layout: &Layout, monitor: u32, secure: bool) -> Vec<u8> {
+    let mut v = Vec::with_capacity(9 + MONITOR_BYTES * layout.monitors.len());
+    v.push(secure as u8);
     v.extend(monitor.to_le_bytes());
     v.extend((layout.monitors.len() as u32).to_le_bytes());
     for m in &layout.monitors {
@@ -211,10 +213,16 @@ pub fn encode_view(layout: &Layout, monitor: u32) -> Vec<u8> {
     v
 }
 
-pub fn decode_view(p: &[u8]) -> Result<(Layout, u32), IpcError> {
-    if p.len() < 8 {
+pub fn decode_view(p: &[u8]) -> Result<(Layout, u32, bool), IpcError> {
+    if p.len() < 9 {
         return Err(IpcError::Malformed);
     }
+    let secure = match p[0] {
+        0 => false,
+        1 => true,
+        _ => return Err(IpcError::Malformed),
+    };
+    let p = &p[1..];
     let monitor = u32_of(&p[0..4])?;
     let n = u32_of(&p[4..8])? as usize;
     let rest = &p[8..];
@@ -241,7 +249,7 @@ pub fn decode_view(p: &[u8]) -> Result<(Layout, u32), IpcError> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok((Layout { monitors }, monitor))
+    Ok((Layout { monitors }, monitor, secure))
 }
 
 #[cfg(test)]
@@ -387,11 +395,17 @@ mod tests {
                 },
             ],
         };
-        let p = encode_view(&layout, 2);
-        assert_eq!(decode_view(&p), Ok((layout, 2)));
+        let p = encode_view(&layout, 2, false);
+        assert_eq!(decode_view(&p), Ok((layout.clone(), 2, false)));
+        let s = encode_view(&layout, 1, true);
+        assert_eq!(decode_view(&s), Ok((layout, 1, true)));
         assert_eq!(decode_view(&p[..p.len() - 1]), Err(IpcError::Malformed));
+        let mut odd = p.clone();
+        odd[0] = 7;
+        assert_eq!(decode_view(&odd), Err(IpcError::Malformed));
         // uma contagem enorme não reserva memória à toa
-        let mut bad = 1u32.to_le_bytes().to_vec();
+        let mut bad = vec![0u8];
+        bad.extend(1u32.to_le_bytes());
         bad.extend(u32::MAX.to_le_bytes());
         assert_eq!(decode_view(&bad), Err(IpcError::Malformed));
     }

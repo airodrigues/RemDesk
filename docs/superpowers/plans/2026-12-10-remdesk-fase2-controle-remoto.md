@@ -1548,9 +1548,16 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
 
 > **(G9.3)** Ver o ajuste 10 do G9.3. `position_only` vai `true` nas telas seguras.
 
-**Files:** Create `crates/remdesk-host/src/desktop.rs`.
+**Files:** Create `crates/remdesk-host/src/desktop.rs`. Modify `helper.rs`, `pipeline.rs` (`View.secure`, `Desk::input_desktop`, `hello` com a tela), `server.rs` (modo das teclas), `ipc.rs` e `remdesk-host-core/src/ipc.rs` (a tela segura vai junto dos monitores) e `assets/index.html` (aviso na barra).
 
-- [ ] O ajudante percebe a troca do ambiente à vista, passa a capturar e a injetar nele e avisa a página (`Screen { kind, position_only }`); imagem de volta em até 3 s. Se o G7 mostrou que o texto não entra nas telas seguras, `position_only` vai `true` nelas e a página avisa que ali vale o layout do teclado do desktop.
+**Feita em 2026-12-11 (código e testes), a pedido do dono ("pode seguir"), sem instalar nada.**
+
+- [x] O ajudante olha o ambiente à vista a cada 250 ms; quando ele muda (área de trabalho, tela de login ou de bloqueio com o PIN, UAC), o vídeo recomeça no ambiente novo, na mesma rodada, e a página recebe um `hello` novo com `screen` e `position_only`. A captura e o compressor nascem numa thread posta no ambiente à vista (`SetThreadDesktop`, como no G7). Teste: `troca_de_ambiente_recomeca_o_video_e_avisa_a_pagina` (o `hello` seguro chega em menos de 3 s; falhou sem a troca).
+- [x] Mouse e teclado saem por uma thread presa ao ambiente à vista (`DesktopThread`), que se muda antes de cada envio; o "acordar a tela" também. Teste: `esta_conta_ve_a_area_de_trabalho_comum`.
+- [x] Nas telas seguras, `position_only` vai `true`: as teclas vão pela posição (vale o layout do desktop, Estados Unidos Internacional, o mesmo do notebook) e a barra da página mostra "Tela de senha: o teclado é o do desktop.". Texto pronto (teclado do celular, acentos) continua indo como texto: no G7 os números do PIN chegaram dos dois jeitos. Teste: `na_tela_segura_a_letra_vai_pela_posicao` (falhou sem a mudança).
+- [ ] **Não provado (precisa do serviço instalado, Tarefa 17):** a captura e o mouse de verdade na tela de login, no PIN e na UAC pelo produto (o caminho foi provado pelo protótipo no G7 e no G8). A "cortina" do relógio se levanta com um clique ou uma tecla vindos da página; não há código especial para ela.
+
+**Conferido à mão em 2026-12-11** no modo dividido (`run --split`), só com imagem: a captura nasceu no ambiente `Default`, a imagem chegou e o aviso de tela segura ficou escondido.
 
 ### Task 16: Ctrl+Alt+Del e "Bloquear"
 

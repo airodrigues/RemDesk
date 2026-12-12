@@ -51,6 +51,7 @@
   #barra { display: flex; align-items: center; gap: .35rem; height: 2.5rem; padding: 0 .5rem 0 .75rem; background: var(--barra); border-bottom: 1px solid var(--linha); flex: none; z-index: 3; }
   #barra .nome { display: flex; align-items: center; gap: .5rem; margin-right: auto; white-space: nowrap; overflow: hidden; color: var(--apagado); }
   #barra .nome b { color: var(--texto); font-weight: 600; }
+  #seguro { color: var(--aviso); font-size: .85rem; margin-left: .5rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #barra button, #barra select { background: transparent; border: 1px solid transparent; border-radius: 5px; padding: .25rem .6rem; cursor: pointer; white-space: nowrap; }
   #barra button:hover, #barra select:hover { background: #2d333b; }
   #barra select { appearance: none; padding-right: .6rem; }
@@ -109,6 +110,7 @@
   <div id="barra">
     <div class="nome"><span class="luz" id="luz"></span><span>RemDesk · <b class="nome-pc">…</b></span></div>
     <select id="monitor" aria-label="Monitor mostrado"></select>
+    <span id="seguro" hidden>Tela de senha: o teclado é o do desktop.</span>
     <button id="cad" hidden>Ctrl+Alt+Del</button>
     <button id="bloquear">Bloquear</button>
     <button id="cheia">Tela cheia</button>
@@ -309,7 +311,11 @@ function texto(m) {
     case "hello":
       monitores = m.monitors; monitor = m.monitor;
       $("cad").hidden = !m.ctrl_alt_del;
+      $("seguro").hidden = !m.position_only;
       listaMonitores();
+      break;
+    case "screen":
+      $("seguro").hidden = !m.position_only;
       break;
     case "monitors":
       monitores = m.monitors; monitor = m.monitor;

@@ -27,6 +27,8 @@ pub const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / FPS as
 pub struct View {
     pub layout: Layout,
     pub monitor: u32,
+    /// A tela à vista é segura (login, bloqueio, UAC): as teclas vão pela posição.
+    pub secure: bool,
 }
 
 pub enum Ctl {
@@ -110,9 +112,11 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
         // se a captura não abrir agora (por exemplo, a conexão anterior ainda a segura),
         // ela tenta de novo sozinha a cada volta
         let _ = src.select(id);
+        let secure = lock(&view).secure;
         *lock(&view) = View {
             layout,
             monitor: id,
+            secure,
         };
         let rate = RateController::new();
         Ok(Video {
@@ -225,9 +229,13 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
             items.push(text(&ServerMsg::Hello {
                 monitors: view.layout.monitors.clone(),
                 monitor: view.monitor,
-                screen: ScreenKind::Desktop,
+                screen: if view.secure {
+                    ScreenKind::Secure
+                } else {
+                    ScreenKind::Desktop
+                },
                 ctrl_alt_del: false,
-                position_only: false,
+                position_only: view.secure,
             }));
         }
         if std::mem::take(&mut self.monitors_changed) {
@@ -404,6 +412,10 @@ pub trait Desk: Send + Sync {
     fn injector(&self) -> Box<dyn Injector>;
     /// Pede tela acordada e acorda os monitores; o pedido dura enquanto o valor existir.
     fn awake(&self) -> Option<Box<dyn Send>>;
+    /// O nome do ambiente à vista (`Default`, `Winlogon`); `None` se não dá para saber.
+    fn input_desktop(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Cria a thread de vídeo. A captura e o compressor nascem dentro dela.
@@ -434,11 +446,16 @@ where
 
 pub struct RealDesk;
 
-struct RealInjector;
+/// Mouse e teclado saem de uma thread presa ao ambiente à vista: o Windows só aceita os
+/// eventos de quem está no mesmo ambiente que a tela.
+struct RealInjector(crate::desktop::DesktopThread);
 
 impl Injector for RealInjector {
     fn send(&mut self, evs: &[crate::inject::Ev]) {
-        crate::inject::send(evs);
+        let evs = evs.to_vec();
+        self.0.run(move || {
+            crate::inject::send(&evs);
+        });
     }
 
     fn lock(&mut self) {
@@ -452,6 +469,13 @@ impl Desk for RealDesk {
         use crate::capture::DxgiSource;
         use crate::encode::MfEncoder;
         spawn(|view, stats| {
+            // a captura e o compressor nascem no ambiente que está à vista (tela de login,
+            // bloqueio ou UAC, quando o ajudante roda com a conta do sistema)
+            let name = crate::desktop::attach_to_input();
+            lock(&view).secure = crate::desktop::is_secure(name.as_deref());
+            if let Some(n) = &name {
+                crate::log(&format!("captura no ambiente {n}"));
+            }
             crate::encode::startup().map_err(|e| e.to_string())?;
             let src = DxgiSource::new().map_err(|e| e.to_string())?;
             for line in src.describe() {
@@ -466,12 +490,18 @@ impl Desk for RealDesk {
     }
 
     fn injector(&self) -> Box<dyn Injector> {
-        Box::new(RealInjector)
+        Box::new(RealInjector(crate::desktop::DesktopThread::new()))
+    }
+
+    fn input_desktop(&self) -> Option<String> {
+        crate::desktop::input_desktop_name()
     }
 
     fn awake(&self) -> Option<Box<dyn Send>> {
         let a = crate::power::Awake::new().ok();
-        crate::power::wake_display();
+        crate::desktop::DesktopThread::new().run(|| {
+            crate::power::wake_display();
+        });
         a.map(|a| Box::new(a) as Box<dyn Send>)
     }
 }
@@ -607,6 +637,8 @@ pub mod fake {
         pub events: Arc<Mutex<Vec<crate::inject::Ev>>>,
         pub stats: Arc<Mutex<Option<Arc<Stats>>>>,
         pub locks: Arc<AtomicU64>,
+        /// O ambiente "à vista" deste desktop falso.
+        pub desktop: Arc<Mutex<Option<String>>>,
     }
 
     impl FakeDesk {
@@ -616,6 +648,7 @@ pub mod fake {
                 events: Arc::default(),
                 stats: Arc::default(),
                 locks: Arc::default(),
+                desktop: Arc::new(Mutex::new(Some("Default".into()))),
             }
         }
     }
@@ -634,8 +667,10 @@ pub mod fake {
     impl Desk for FakeDesk {
         fn start(&self) -> Session {
             let (bytes, slot) = (self.bytes, self.stats.clone());
+            let secure = crate::desktop::is_secure(self.desktop.lock().unwrap().as_deref());
             spawn(move |view, stats| {
                 *slot.lock().unwrap() = Some(stats.clone());
+                view.lock().unwrap().secure = secure;
                 let n = || Arc::new(AtomicU64::new(0));
                 let make = maker(bytes, n(), n(), Arc::default());
                 Video::new(FakeSource::new(true), make, view, stats, Instant::now())
@@ -643,6 +678,9 @@ pub mod fake {
         }
         fn injector(&self) -> Box<dyn Injector> {
             Box::new(FakeInjector(self.events.clone(), self.locks.clone()))
+        }
+        fn input_desktop(&self) -> Option<String> {
+            self.desktop.lock().unwrap().clone()
         }
         fn awake(&self) -> Option<Box<dyn Send>> {
             None

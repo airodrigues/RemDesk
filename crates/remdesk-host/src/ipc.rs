@@ -539,8 +539,12 @@ async fn pump(
                     FromHelper::Text(t) => items.push(Out::Text(t)),
                     FromHelper::Binary(b) => items.push(Out::Binary(b)),
                     FromHelper::View(p) => {
-                        if let Ok((layout, m)) = decode_view(&p) {
-                            pending_view = Some(View { layout, monitor: m });
+                        if let Ok((layout, m, secure)) = decode_view(&p) {
+                            pending_view = Some(View {
+                                layout,
+                                monitor: m,
+                                secure,
+                            });
                         }
                     }
                     FromHelper::BatchEnd { epoch: e } => {
@@ -836,6 +840,43 @@ mod tests {
         );
         let extra = tokio::time::timeout(Duration::from_millis(200), b.batches.recv()).await;
         assert!(extra.is_err());
+    }
+
+    #[tokio::test]
+    async fn troca_de_ambiente_recomeca_o_video_e_avisa_a_pagina() {
+        let hub = Hub::new();
+        let fake = Arc::new(FakeDesk::new(50));
+        let _h = helper(&hub, fake.clone());
+        let desk = RemoteDesk::new(hub.clone());
+        let mut s = desk.start();
+        let first = next_batch(&mut s).await;
+        assert!(first
+            .items
+            .iter()
+            .any(|i| matches!(i, Out::Text(t) if t.contains("\"position_only\":false"))));
+        assert!(!s.view.lock().unwrap().secure);
+        // a tela de bloqueio (ou a UAC) aparece
+        *fake.desktop.lock().unwrap() = Some("Winlogon".into());
+        let t0 = Instant::now();
+        loop {
+            s.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
+            let b = next_batch(&mut s).await;
+            let hello = b.items.iter().find_map(|i| match i {
+                Out::Text(t) if t.contains("\"t\":\"hello\"") => Some(t.clone()),
+                _ => None,
+            });
+            if let Some(h) = hello {
+                assert!(h.contains("\"screen\":\"secure\""), "{h}");
+                assert!(h.contains("\"position_only\":true"), "{h}");
+                break;
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(3),
+                "sem imagem do ambiente novo em 3 s"
+            );
+        }
+        assert!(s.view.lock().unwrap().secure);
+        assert!(t0.elapsed() < Duration::from_secs(3));
     }
 
     #[tokio::test]

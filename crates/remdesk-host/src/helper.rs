@@ -1,91 +1,212 @@
 //! O ajudante: roda dentro da sessão que está na tela e faz o que precisa dela (captura,
 //! compressor, mouse e teclado). Recebe os pedidos do serviço pelo canal e devolve os lotes.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use remdesk_host_core::ipc::{encode_view, FromHelper, ToHelper};
+use remdesk_host_core::ipc::{encode_view, FrameReader, FromHelper, ToHelper};
 use remdesk_host_core::proto;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
-use crate::ipc::{decode_evs, read_frames, write_frames, Downs};
+use crate::ipc::{decode_evs, write_frames, Downs};
 use crate::pipeline::{Batch, Ctl, Desk, Out, Stats, View};
 
-/// Atende o serviço por `io` até o canal fechar; então solta o que apertou, para o vídeo,
-/// devolve a tela acordada e termina.
-pub async fn serve_helper<IO: AsyncRead + AsyncWrite + Send + 'static>(
-    io: IO,
+/// De quanto em quanto tempo o ajudante olha qual ambiente está na tela.
+const DESKTOP_POLL: Duration = Duration::from_millis(250);
+
+/// O vídeo que está rodando agora.
+struct Running {
+    ctl: std::sync::mpsc::Sender<Ctl>,
+    view: Arc<Mutex<View>>,
+    /// Desligado quando o vídeo é trocado: o envio pendente dele é jogado fora.
+    alive: Arc<AtomicBool>,
+    epoch: u32,
+    desktop: Option<String>,
+}
+
+impl Running {
+    fn stop(self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let _ = self.ctl.send(Ctl::Stop);
+    }
+}
+
+fn start_video(
+    desk: &Arc<dyn Desk>,
+    monitor: u32,
+    epoch: u32,
+    out: &mpsc::UnboundedSender<Vec<u8>>,
+) -> Running {
+    let desktop = desk.input_desktop();
+    let s = desk.start();
+    if monitor != 0 {
+        let _ = s.ctl.send(Ctl::Select(monitor));
+    }
+    let alive = Arc::new(AtomicBool::new(true));
+    tokio::spawn(forward(
+        s.batches,
+        s.stats,
+        s.view.clone(),
+        out.clone(),
+        epoch,
+        alive.clone(),
+    ));
+    Running {
+        ctl: s.ctl,
+        view: s.view,
+        alive,
+        epoch,
+        desktop,
+    }
+}
+
+/// O estado do ajudante enquanto atende o serviço.
+struct Helper {
     desk: Arc<dyn Desk>,
-    pid: u32,
-) {
-    let (r, w) = tokio::io::split(io);
-    let (out, out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let writer = tokio::spawn(write_frames(w, out_rx));
-    let _ = out.send(FromHelper::Ready { pid }.encode());
-    let mut inj = desk.injector();
-    let mut downs = Downs::default();
-    let mut awake: Option<Box<dyn Send>> = None;
-    let mut ctl: Option<std::sync::mpsc::Sender<Ctl>> = None;
-    read_frames(r, |k, p| {
-        let Ok(m) = ToHelper::decode(k, &p) else {
-            crate::log("ajudante: mensagem inválida do serviço");
-            return false;
-        };
+    inj: Box<dyn crate::pipeline::Injector>,
+    downs: Downs,
+    awake: Option<Box<dyn Send>>,
+    video: Option<Running>,
+    out: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+impl Helper {
+    /// Atende uma mensagem; `false` = mensagem inválida, o canal deve fechar.
+    fn handle(&mut self, m: ToHelper) -> bool {
         match m {
             ToHelper::Start { monitor, epoch } => {
-                if let Some(c) = ctl.take() {
-                    let _ = c.send(Ctl::Stop);
+                if let Some(v) = self.video.take() {
+                    v.stop();
                 }
-                let s = desk.start();
-                if monitor != 0 {
-                    let _ = s.ctl.send(Ctl::Select(monitor));
-                }
-                ctl = Some(s.ctl.clone());
-                tokio::spawn(forward(s.batches, s.stats, s.view, out.clone(), epoch));
+                self.video = Some(start_video(&self.desk, monitor, epoch, &self.out));
             }
-            ToHelper::Select(m) => send(&ctl, Ctl::Select(m)),
-            ToHelper::Keyframe => send(&ctl, Ctl::Keyframe),
-            ToHelper::Drained => send(&ctl, Ctl::Drained { at: Instant::now() }),
+            ToHelper::Select(m) => send(&self.video, Ctl::Select(m)),
+            ToHelper::Keyframe => send(&self.video, Ctl::Keyframe),
+            ToHelper::Drained => send(&self.video, Ctl::Drained { at: Instant::now() }),
             ToHelper::Stop => {
-                if let Some(c) = ctl.take() {
-                    let _ = c.send(Ctl::Stop);
+                if let Some(v) = self.video.take() {
+                    v.stop();
                 }
             }
             ToHelper::Inject(b) => match decode_evs(&b) {
                 Some(evs) => {
-                    downs.note(&evs);
-                    inj.send(&evs);
+                    self.downs.note(&evs);
+                    self.inj.send(&evs);
                 }
                 None => {
                     crate::log("ajudante: eventos inválidos");
                     return false;
                 }
             },
-            ToHelper::Lock => inj.lock(),
+            ToHelper::Lock => self.inj.lock(),
             ToHelper::Awake(on) => {
-                awake = if on { desk.awake() } else { None };
+                self.awake = if on { self.desk.awake() } else { None };
             }
         }
         true
-    })
-    .await;
-    let ups = downs.release();
-    if !ups.is_empty() {
-        inj.send(&ups);
     }
-    if let Some(c) = ctl.take() {
-        let _ = c.send(Ctl::Stop);
+
+    /// Se o ambiente à vista mudou, recomeça o vídeo nele, na mesma rodada.
+    fn follow_desktop(&mut self) {
+        let changed = self
+            .video
+            .as_ref()
+            .is_some_and(|v| self.desk.input_desktop() != v.desktop);
+        if !changed {
+            return;
+        }
+        let v = self.video.take().expect("havia vídeo");
+        let monitor = lock(&v.view).monitor;
+        let epoch = v.epoch;
+        v.stop();
+        let n = start_video(&self.desk, monitor, epoch, &self.out);
+        crate::log(&format!(
+            "ajudante: o ambiente à vista mudou para {}; vídeo recomeçado",
+            n.desktop.as_deref().unwrap_or("?")
+        ));
+        self.video = Some(n);
     }
-    drop(awake);
+
+    /// O canal fechou: solta o que apertou, para o vídeo e devolve a tela acordada.
+    fn finish(mut self) {
+        let ups = self.downs.release();
+        if !ups.is_empty() {
+            self.inj.send(&ups);
+        }
+        if let Some(v) = self.video.take() {
+            v.stop();
+        }
+        self.awake = None;
+    }
+}
+
+/// Atende o serviço por `io` até o canal fechar; então solta o que apertou, para o vídeo,
+/// devolve a tela acordada e termina. Quando o ambiente à vista muda (login, bloqueio, UAC),
+/// o vídeo recomeça nele, na mesma rodada: a página recebe um `hello` novo.
+pub async fn serve_helper<IO: AsyncRead + AsyncWrite + Send + 'static>(
+    io: IO,
+    desk: Arc<dyn Desk>,
+    pid: u32,
+) {
+    use tokio::io::AsyncReadExt;
+    let (mut r, w) = tokio::io::split(io);
+    let (out, out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let writer = tokio::spawn(write_frames(w, out_rx));
+    let _ = out.send(FromHelper::Ready { pid }.encode());
+    let mut h = Helper {
+        inj: desk.injector(),
+        desk,
+        downs: Downs::default(),
+        awake: None,
+        video: None,
+        out: out.clone(),
+    };
     drop(out);
+    let mut frames = FrameReader::default();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut tick = tokio::time::interval(DESKTOP_POLL);
+    'outer: loop {
+        tokio::select! {
+            n = r.read(&mut buf) => {
+                let n = match n {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                frames.push(&buf[..n]);
+                loop {
+                    match frames.next() {
+                        Ok(Some((k, p))) => {
+                            let ok = match ToHelper::decode(k, &p) {
+                                Ok(m) => h.handle(m),
+                                Err(_) => {
+                                    crate::log("ajudante: mensagem inválida do serviço");
+                                    false
+                                }
+                            };
+                            if !ok {
+                                break 'outer;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            crate::log(&format!("ajudante: quadro inválido ({e:?})"));
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            _ = tick.tick() => h.follow_desktop(),
+        }
+    }
+    h.finish();
     let _ = writer.await;
 }
 
-fn send(ctl: &Option<std::sync::mpsc::Sender<Ctl>>, c: Ctl) {
-    if let Some(s) = ctl {
-        let _ = s.send(c);
+fn send(video: &Option<Running>, c: Ctl) {
+    if let Some(v) = video {
+        let _ = v.ctl.send(c);
     }
 }
 
@@ -102,13 +223,14 @@ async fn forward(
     view: Arc<Mutex<View>>,
     out: mpsc::UnboundedSender<Vec<u8>>,
     epoch: u32,
+    alive: Arc<AtomicBool>,
 ) {
     let mut sent_view: Option<View> = None;
     while let Some(b) = batches.recv().await {
         let mut buf = Vec::new();
         let v = lock(&view).clone();
         if sent_view.as_ref() != Some(&v) {
-            buf.extend(FromHelper::View(encode_view(&v.layout, v.monitor)).encode());
+            buf.extend(FromHelper::View(encode_view(&v.layout, v.monitor, v.secure)).encode());
             sent_view = Some(v);
         }
         for item in b.items {
@@ -133,6 +255,9 @@ async fn forward(
             buf.extend(m.encode());
         }
         buf.extend(FromHelper::BatchEnd { epoch }.encode());
+        if !alive.load(Ordering::SeqCst) {
+            return;
+        }
         if out.send(buf).is_err() {
             return;
         }

@@ -465,7 +465,12 @@ impl Conn {
             }
             ClientMsg::Wheel { dx, dy } => self.inj.send(&wheel(dx, dy)),
             ClientMsg::Key(ev) => {
-                let e = events(&self.pressed.key(classify(&ev, KeyMode::Mixed)));
+                let mode = if lock(view).secure {
+                    KeyMode::PositionOnly
+                } else {
+                    KeyMode::Mixed
+                };
+                let e = events(&self.pressed.key(classify(&ev, mode)));
                 self.inj.send(&e);
             }
             ClientMsg::Text { s } => self.inj.send(&events(&[Inject::Text(s)])),
@@ -970,6 +975,7 @@ mod tests {
             "Senha incorreta.",
             "Muitas tentativas. Tente de novo em ",
             "Sem contato com o desktop.",
+            "Tela de senha: o teclado é o do desktop.",
             "Outro aparelho assumiu a conexão.",
             "Monitor ",
             "Ctrl+Alt+Del",
@@ -1139,6 +1145,34 @@ mod tests {
             evs,
             vec![ctrl(false), ctrl(true)],
             "apertou e soltou o Ctrl"
+        );
+    }
+
+    #[tokio::test]
+    async fn na_tela_segura_a_letra_vai_pela_posicao() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        *desk.desktop.lock().unwrap() = Some("Winlogon".into());
+        let (st, host, origin) = serve_dev("segura", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        let hello = wait_text(&mut ws, "hello").await;
+        assert_eq!(hello["screen"], "secure");
+        assert_eq!(hello["position_only"], true);
+        let key = r#"{"t":"key","code":"KeyA","key":"a","down":true,"ctrl":false,"alt":false,"meta":false,"altgr":false}"#;
+        ws.send(Message::text(key)).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let evs = desk.events.lock().unwrap().clone();
+        assert_eq!(
+            evs,
+            vec![Ev::Key {
+                code: 0x1E,
+                extended: false,
+                up: false
+            }],
+            "a letra foi como tecla (posição), não como texto"
         );
     }
 
