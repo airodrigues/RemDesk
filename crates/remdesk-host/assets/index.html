@@ -69,6 +69,7 @@
   #faixa { position: absolute; left: 50%; top: 3.25rem; transform: translateX(-50%); z-index: 4; padding: .5rem 1rem; border-radius: 6px; background: var(--barra); border: 1px solid var(--linha); max-width: calc(100% - 2rem); }
   #faixa.aviso { border-color: var(--aviso); }
   #faixa.erro { border-color: var(--erro); }
+  #faixa.info { border-color: var(--foco); }
   #faixa button { margin-left: .75rem; background: var(--foco); color: #0b1a26; border: 0; border-radius: 5px; padding: .2rem .7rem; font-weight: 600; cursor: pointer; }
   #ponteiro { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 1; }
 
@@ -126,6 +127,9 @@
     <button role="menuitemcheckbox" id="m-diag">Diagnóstico</button>
     <button role="menuitem" id="m-prtsc">Print Screen no desktop</button>
     <button role="menuitem" id="m-teclado">Abrir o teclado</button>
+    <hr>
+    <button role="menuitem" id="m-colar">Colar no desktop</button>
+    <button role="menuitem" id="m-copiar">Copiar do desktop</button>
   </div>
   <div id="tela">
     <canvas id="video" width="16" height="9"></canvas>
@@ -291,7 +295,15 @@ function abrir() {
   };
 }
 const enviados = {};
+// Enquanto a página lê a área de transferência do aparelho (antes de um Ctrl+V), o que for
+// enviado espera nesta fila e sai na ordem, depois do texto.
+let lendoClip = false;
+const filaClip = [];
 function enviar(m) {
+  if (lendoClip) { filaClip.push(m); return; }
+  enviarJa(m);
+}
+function enviarJa(m) {
   if (!ws || ws.readyState !== 1) return;
   // o desktop descarta o clique se ele mirar um monitor que não é o que está sendo mostrado
   if (m.t === "mouse_move" || m.t === "mouse_button") m = { ...m, m: monitor };
@@ -348,6 +360,9 @@ function texto(m) {
     case "taken_over":
       assumida = true;
       break;
+    case "clip_too_big":
+      avisoClip(grande(m.bytes), "aviso");
+      break;
   }
 }
 function listaMonitores() {
@@ -400,6 +415,8 @@ function binario(d) {
       if (us >= ultimoDesenhado && img.width === tela.width && img.height === tela.height) ctx.drawImage(img, 0, 0);
       img.close();
     }, () => {});
+  } else if (tipo === 4) {
+    recebeClip(new TextDecoder().decode(new Uint8Array(d.buffer, 10)));
   } else if (tipo === 3) {
     const w = d.getUint16(6, true), h = d.getUint16(8, true);
     desenhoPonteiro = { hx: d.getUint16(2, true), hy: d.getUint16(4, true), w, h, rgba: new Uint8ClampedArray(d.buffer, 10, w * h * 4) };
@@ -615,6 +632,8 @@ document.addEventListener("keydown", (ev) => {
     altPendente = null;
   }
   ev.preventDefault();
+  // antes do Ctrl+V (ou Shift+Insert), o texto do aparelho vai ao desktop; as teclas esperam
+  if (!tocavel && ((ev.ctrlKey && ev.code === "KeyV" && !ev.getModifierState("AltGraph")) || (ev.shiftKey && ev.code === "Insert"))) sincronizaDoAparelho();
   tecla(ev, true);
 });
 document.addEventListener("keyup", (ev) => {
@@ -656,6 +675,80 @@ campo.addEventListener("focus", zeraCampo);
 function largou() { morta = false; altPendente = null; enviar({ t: "blur" }); }
 addEventListener("blur", largou);
 document.addEventListener("visibilitychange", () => { if (document.hidden) largou(); });
+
+// ---------- área de transferência (só texto) ----------
+const MAX_CLIP = 1 << 20;
+let ultimoClip = null;   // o último texto que passou, em qualquer direção (sem eco)
+let pendenteClip = null; // veio do desktop com a página sem foco: escreve quando ela voltar
+let doDesktop = null;    // o último texto vindo do desktop ("Copiar do desktop")
+let avisouPermissao = false;
+let timerClip = 0;
+function avisoClip(t, tipo) {
+  faixa(t, tipo === "aviso" ? "info" : tipo);
+  clearTimeout(timerClip);
+  timerClip = setTimeout(() => { if ($("faixa").textContent === t) faixa(""); }, 8000);
+}
+function grande(n) {
+  return "Texto grande demais para passar: " + (n / 1048576).toFixed(1).replace(".", ",") + " MB (o limite é 1 MB).";
+}
+function mandaClip(t) {
+  const b = new TextEncoder().encode(t);
+  if (b.length > MAX_CLIP) { avisoClip(grande(b.length), "aviso"); return false; }
+  if (!ws || ws.readyState !== 1) return false;
+  const f = new Uint8Array(10 + b.length);
+  f[0] = 4;
+  f.set(b, 10);
+  ws.send(f);
+  ultimoClip = t;
+  enviados.clip = (enviados.clip || 0) + 1;
+  return true;
+}
+function escreveNoAparelho(t) {
+  navigator.clipboard.writeText(t).then(() => { if (pendenteClip === t) pendenteClip = null; }, () => { pendenteClip = t; });
+}
+function recebeClip(t) {
+  doDesktop = t;
+  ultimoClip = t;
+  if (document.hasFocus()) escreveNoAparelho(t);
+  else pendenteClip = t;
+}
+async function leClip() {
+  try {
+    return await navigator.clipboard.readText();
+  } catch (e) {
+    if (!avisouPermissao) {
+      avisouPermissao = true;
+      avisoClip("O navegador não deixou ler a área de transferência: libere em Permissões do site → Área de transferência.", "aviso");
+    }
+    return null;
+  }
+}
+// Ao voltar à página e antes de um Ctrl+V: o que o dono copiou no aparelho vai ao desktop.
+// Se os dois lados mudaram com o dono fora, o aparelho ganha.
+async function sincronizaDoAparelho() {
+  if (lendoClip || !codigo || !ws) return;
+  lendoClip = true;
+  try {
+    const t = await leClip();
+    if (t !== null && t !== "" && t !== ultimoClip) {
+      if (mandaClip(t)) pendenteClip = null;
+    } else if (pendenteClip !== null) {
+      escreveNoAparelho(pendenteClip);
+    }
+  } finally {
+    lendoClip = false;
+    for (const m of filaClip.splice(0)) enviarJa(m);
+  }
+}
+addEventListener("focus", () => { if (!tocavel) sincronizaDoAparelho(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !tocavel) sincronizaDoAparelho(); });
+function ctrlV() {
+  const c = { key: "Control", code: "ControlLeft", alt: false, meta: false, altgr: false };
+  enviar({ t: "key", ...c, ctrl: true, down: true });
+  enviar({ t: "key", code: "KeyV", key: "v", ctrl: true, alt: false, meta: false, altgr: false, down: true });
+  enviar({ t: "key", code: "KeyV", key: "v", ctrl: true, alt: false, meta: false, altgr: false, down: false });
+  enviar({ t: "key", ...c, ctrl: false, down: false });
+}
 
 // ---------- barra e menu ----------
 $("bloquear").addEventListener("click", () => { enviar({ t: "action", a: "lock" }); devolveFoco(); });
@@ -706,6 +799,17 @@ $("m-teclado").addEventListener("click", () => {
   zeraCampo();
 });
 $("m-teclado").hidden = !tocavel;
+$("m-colar").addEventListener("click", async () => {
+  fechaMenu();
+  const t = await leClip();
+  if (t) mandaClip(t);
+  ctrlV();
+});
+$("m-copiar").addEventListener("click", () => {
+  fechaMenu();
+  if (doDesktop === null) avisoClip("Nada copiado no desktop desde que a conexão abriu.", "aviso");
+  else escreveNoAparelho(doDesktop);
+});
 $("m-diag").setAttribute("aria-checked", "false");
 $("m-diag").addEventListener("click", () => {
   const liga = $("diag").hidden;

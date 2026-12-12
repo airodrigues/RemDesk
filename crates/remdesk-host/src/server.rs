@@ -1174,6 +1174,12 @@ mod tests {
             "Ampliar 150%",
             "Diagnóstico",
             "Abrir o teclado",
+            "Colar no desktop",
+            "Copiar do desktop",
+            "Texto grande demais para passar: ",
+            " (o limite é 1 MB).",
+            "O navegador não deixou ler a área de transferência: libere em Permissões do site → Área de transferência.",
+            "Nada copiado no desktop desde que a conexão abriu.",
         ] {
             assert!(page.contains(t), "falta na página: {t}");
         }
