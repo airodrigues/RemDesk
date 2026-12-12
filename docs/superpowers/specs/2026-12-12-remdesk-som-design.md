@@ -1,6 +1,6 @@
 # RemDesk: som do desktop no aparelho que controla — design curto
 
-Data: 2026-12-12. Situação: aguardando a aprovação do dono.
+Data: 2026-12-12. Situação: **aprovado pelo dono em 2026-12-12** ("Aprovo"). A aprovação não autoriza instalar nada: reinstalar o serviço é pedido na hora.
 
 ## Por que
 
