@@ -22,6 +22,7 @@ mod server;
 mod service;
 mod tailscale;
 mod tls;
+mod userfiles;
 mod winnet;
 
 use std::future::Future;
@@ -365,6 +366,11 @@ async fn serve(
     kind: DeskKind,
     shutdown: Shutdown,
 ) -> Result<(), String> {
+    // os arquivos: o programa comum e o modo dividido já são o dono; o serviço se passa por ele
+    let files: Arc<dyn userfiles::UserFiles> = match kind {
+        DeskKind::Service => Arc::new(userfiles::DiskFiles::session_user()),
+        DeskKind::Local | DeskKind::Split => Arc::new(userfiles::DiskFiles::plain()),
+    };
     let (desk, stop): (Arc<dyn pipeline::Desk>, _) = match kind {
         DeskKind::Local => (Arc::new(pipeline::RealDesk), None),
         DeskKind::Split => {
@@ -378,7 +384,7 @@ async fn serve(
         }
     };
     let r = until_stopped(
-        |graceful| serve_with(cfg, dev, dir, desk, graceful),
+        |graceful| serve_with(cfg, dev, dir, desk, files, graceful),
         shutdown,
         STOP_GRACE,
     )
@@ -439,6 +445,7 @@ async fn serve_with(
     dev: bool,
     dir: PathBuf,
     desk: Arc<dyn pipeline::Desk>,
+    files: Arc<dyn userfiles::UserFiles>,
     shutdown: Shutdown,
 ) -> Result<(), String> {
     let tailnet: Arc<dyn Tailnet> = Arc::new(CliTailnet);
@@ -448,7 +455,7 @@ async fn serve_with(
             return Err("modo de desenvolvimento sem endereço".into());
         };
         let own = tailnet.own_addrs().await;
-        let state = AppState::new(cfg, tailnet, dir, own, true, site, desk);
+        let state = AppState::new(cfg, tailnet, dir, own, true, site, desk, files);
         let tcp = TcpListener::bind(addr)
             .await
             .map_err(|e| format!("não consegui escutar em {addr}: {e}"))?;
@@ -512,7 +519,16 @@ async fn serve_with(
     };
 
     let own = server::own_with_bound(tailnet.own_addrs().await, addr.ip());
-    let state = AppState::new(cfg.clone(), tailnet.clone(), dir, own, false, site, desk);
+    let state = AppState::new(
+        cfg.clone(),
+        tailnet.clone(),
+        dir,
+        own,
+        false,
+        site,
+        desk,
+        files,
+    );
     let listener = tls::TlsListener::start(tcp, tls::acceptor(store.clone())?, state.clone())
         .map_err(|e| format!("não consegui escutar em {addr}: {e}"))?;
     {

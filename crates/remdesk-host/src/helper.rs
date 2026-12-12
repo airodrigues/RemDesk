@@ -132,8 +132,18 @@ impl Helper {
                 }
             },
             ToHelper::Lock => self.inj.lock(),
-            // ligado na Tarefa 4 do plano de arquivos
-            ToHelper::ClipFiles(_) => {}
+            ToHelper::ClipFiles(v) => {
+                // nas telas de senha não há onde colar: descarta, como o texto
+                if crate::desktop::is_secure(self.desk.input_desktop().as_deref()) {
+                    crate::log(&format!(
+                        "área de transferência: {} arquivo(s) descartados (tela segura)",
+                        v.len()
+                    ));
+                } else {
+                    self.inj
+                        .set_clipboard_files(v.into_iter().map(std::path::PathBuf::from).collect());
+                }
+            }
             ToHelper::Awake(on) => {
                 self.awake = if on { self.desk.awake() } else { None };
             }

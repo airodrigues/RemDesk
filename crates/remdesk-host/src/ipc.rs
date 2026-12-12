@@ -416,6 +416,13 @@ impl Injector for RemoteInjector {
     fn set_clipboard(&mut self, text: String) {
         self.0.send(&ToHelper::Clip(text));
     }
+    fn set_clipboard_files(&mut self, paths: Vec<std::path::PathBuf>) {
+        let v = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        self.0.send(&ToHelper::ClipFiles(v));
+    }
 }
 
 struct AwakeGuard(Arc<Hub>);

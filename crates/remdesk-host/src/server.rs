@@ -111,6 +111,20 @@ struct Inner {
     /// por aparelho a cada poucos segundos, e não um por conexão e por pedido. O cadeado fica
     /// preso durante a pergunta: perguntas ao mesmo tempo esperam a primeira.
     whois_cache: tokio::sync::Mutex<HashMap<IpAddr, (Instant, Option<WhoIs>)>>,
+    /// Ler e gravar arquivos com a conta do dono.
+    files: Arc<dyn crate::userfiles::UserFiles>,
+    /// Os arquivos que a sessão atual mandou (id → caminho); esvazia a cada login.
+    uploads: Mutex<Uploads>,
+    /// O maior arquivo aceito (`MAX_FILE`; os testes diminuem).
+    max_file: std::sync::atomic::AtomicU64,
+    /// O que a conexão de trabalho atual mostra (para saber se a tela de senha está à vista).
+    view: Mutex<Option<Arc<Mutex<View>>>>,
+}
+
+#[derive(Default)]
+struct Uploads {
+    next: u32,
+    paths: HashMap<u32, PathBuf>,
 }
 
 const WHOIS_TTL: Duration = Duration::from_secs(5);
@@ -120,6 +134,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl AppState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: HostConfig,
         tailnet: Arc<dyn Tailnet>,
@@ -128,6 +143,7 @@ impl AppState {
         dev: bool,
         site: Site,
         desk: Arc<dyn crate::pipeline::Desk>,
+        files: Arc<dyn crate::userfiles::UserFiles>,
     ) -> AppState {
         let policy = IdentityPolicy {
             owner_login: config.owner_login.clone(),
@@ -148,7 +164,38 @@ impl AppState {
             log_lock: Mutex::new(()),
             login_turn: tokio::sync::Mutex::new(()),
             whois_cache: tokio::sync::Mutex::new(HashMap::new()),
+            files,
+            uploads: Mutex::new(Uploads::default()),
+            max_file: std::sync::atomic::AtomicU64::new(remdesk_host_core::files::MAX_FILE),
+            view: Mutex::new(None),
         }))
+    }
+
+    #[cfg(test)]
+    pub fn set_max_file(&self, n: u64) {
+        self.0.max_file.store(n, Ordering::Relaxed);
+    }
+
+    fn session_ok(&self, token: &str, dev: &DeviceId) -> bool {
+        lock(&self.0.sessions).accepts(token, dev, Instant::now())
+    }
+
+    /// A tela de senha está à vista na conexão atual.
+    fn secure_now(&self) -> bool {
+        lock(&self.0.view).as_ref().is_some_and(|v| lock(v).secure)
+    }
+
+    fn add_upload(&self, path: PathBuf) -> u32 {
+        let mut u = lock(&self.0.uploads);
+        u.next = u.next.wrapping_add(1);
+        let id = u.next;
+        u.paths.insert(id, path);
+        id
+    }
+
+    fn upload_paths(&self, ids: &[u32]) -> Vec<PathBuf> {
+        let u = lock(&self.0.uploads);
+        ids.iter().filter_map(|i| u.paths.get(i).cloned()).collect()
     }
 
     #[cfg(test)]
@@ -270,6 +317,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/login", post(login))
         .route("/api/session", get(session))
         .route("/api/session/check", post(session_check))
+        .route(
+            "/api/files",
+            post(upload).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .fallback(|| async { error(StatusCode::NOT_FOUND, "não encontrado") })
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -408,6 +459,7 @@ async fn login(
             lock(&st.0.limiter).on_success(&dev);
             let token = new_token();
             lock(&st.0.sessions).open(dev, token.clone(), Instant::now());
+            *lock(&st.0.uploads) = Uploads::default();
             // a sessão anterior cai de verdade: a conexão dela recebe `taken_over` e fecha
             st.0.current.send_replace(None);
             Json(serde_json::json!({ "token": token })).into_response()
@@ -448,6 +500,131 @@ async fn session_check(
     } else {
         error(StatusCode::UNAUTHORIZED, "Sessão inválida.")
     }
+}
+
+/// `%XX` de volta a bytes (o nome do arquivo vem com `encodeURIComponent`).
+fn pct_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn mb(n: u64) -> u64 {
+    n.div_ceil(1024 * 1024)
+}
+
+fn file_error(e: &crate::userfiles::FileError) -> Response {
+    use crate::userfiles::FileError;
+    let status = match e {
+        FileError::NoUser => StatusCode::CONFLICT,
+        FileError::Gone => StatusCode::GONE,
+        FileError::NotFolder | FileError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    if let FileError::Io(detail) = e {
+        crate::log(&format!("arquivos: erro de disco: {detail}"));
+    }
+    error(status, e.message())
+}
+
+/// `POST /api/files`: um arquivo da página para `Downloads\RemDesk`, com a conta do dono. O
+/// corpo é o arquivo puro; o código da sessão e o nome vão em cabeçalhos.
+async fn upload(
+    State(st): State<AppState>,
+    Extension(dev): Extension<DeviceId>,
+    headers: HeaderMap,
+    body: axum::body::Body,
+) -> Response {
+    let text = |n: &str| headers.get(n).and_then(|v| v.to_str().ok());
+    let Some(token) = text("x-remdesk-token").map(str::to_string) else {
+        return error(StatusCode::UNAUTHORIZED, "Sessão inválida.");
+    };
+    if !st.session_ok(&token, &dev) {
+        return error(StatusCode::UNAUTHORIZED, "Sessão inválida.");
+    }
+    let Some(raw) = text("x-remdesk-name").and_then(pct_decode) else {
+        return error(StatusCode::BAD_REQUEST, "Pedido inválido.");
+    };
+    let name = remdesk_host_core::files::sanitize_name(&raw);
+    if st.secure_now() {
+        return error(
+            StatusCode::CONFLICT,
+            "Desbloqueie o desktop para passar arquivos.",
+        );
+    }
+    let max = st.0.max_file.load(Ordering::Relaxed);
+    let too_big = |n: u64| {
+        error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &format!("{name} tem {} MB; o limite é 100 MB.", mb(n)),
+        )
+    };
+    if let Some(len) = text("content-length").and_then(|v| v.parse::<u64>().ok()) {
+        if len > max {
+            return too_big(len);
+        }
+    }
+    let (files, n2) = (st.0.files.clone(), name.clone());
+    let mut sink = match tokio::task::spawn_blocking(move || files.create_upload(&n2)).await {
+        Ok(Ok(s)) => Some(s),
+        Ok(Err(e)) => return file_error(&e),
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Erro interno."),
+    };
+    let mut total = 0u64;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            crate::log(&format!(
+                "arquivos: envio interrompido depois de {total} bytes"
+            ));
+            return error(StatusCode::BAD_REQUEST, "O envio foi interrompido.");
+        };
+        total += chunk.len() as u64;
+        if total > max {
+            return too_big(total);
+        }
+        if !st.session_ok(&token, &dev) {
+            crate::log("arquivos: envio interrompido (a sessão mudou)");
+            return error(
+                StatusCode::CONFLICT,
+                "Outro aparelho assumiu a conexão; o envio parou.",
+            );
+        }
+        let s = sink.take().expect("o arquivo está aberto");
+        match tokio::task::spawn_blocking(move || {
+            let mut s = s;
+            s.write(&chunk).map(|_| s)
+        })
+        .await
+        {
+            Ok(Ok(s)) => sink = Some(s),
+            Ok(Err(e)) => return file_error(&e),
+            Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Erro interno."),
+        }
+    }
+    let s = sink.take().expect("o arquivo está aberto");
+    let path = match tokio::task::spawn_blocking(move || s.finish()).await {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => return file_error(&e),
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Erro interno."),
+    };
+    let saved = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let id = st.add_upload(path);
+    crate::log(&format!("arquivos: recebido da página, {total} bytes"));
+    Json(serde_json::json!({ "id": id, "name": saved })).into_response()
 }
 
 /// O código da sessão, que a página manda como subprotocolo `t.<código>`.
@@ -564,7 +741,7 @@ impl Conn {
             ClientMsg::Monitor { id } => {
                 let _ = self.ctl.send(Ctl::Select(id));
             }
-            // ligados nas Tarefas 4 e 5 do plano de arquivos
+            // `files_copy` é atendido na conexão (precisa do estado); `file_get` na Tarefa 5
             ClientMsg::FileGet { .. } | ClientMsg::FilesCopy { .. } => {}
             ClientMsg::Keyframe => {
                 let _ = self.ctl.send(Ctl::Keyframe);
@@ -678,6 +855,7 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
         _awake: desk.awake(),
     };
     let view = session.view;
+    *lock(&st.0.view) = Some(view.clone());
     let quiet = Duration::from_millis(st.0.quiet_ms.load(Ordering::Relaxed));
     let mut current = st.0.current.subscribe();
     loop {
@@ -699,6 +877,14 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
             r = tokio::time::timeout(quiet, stream.next()) => match r {
                 Err(_) => break,
                 Ok(Some(Ok(Message::Text(t)))) => match parse_client(t.as_str()) {
+                    Ok(ClientMsg::FilesCopy { ids }) => {
+                        let paths = st.upload_paths(&ids);
+                        let copied = !paths.is_empty() && !lock(&view).secure;
+                        if copied {
+                            c.inj.set_clipboard_files(paths);
+                        }
+                        let _ = small_tx.try_send(server_text(&ServerMsg::FilesCopied { copied }));
+                    }
                     Ok(m) => c.handle(m, &view, &small_tx),
                     Err(ProtoError::Malformed) => {}
                     Err(ProtoError::TooBig) => break,
@@ -717,6 +903,12 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr) {
         }
     }
     writer.abort();
+    {
+        let mut v = lock(&st.0.view);
+        if v.as_ref().is_some_and(|x| Arc::ptr_eq(x, &view)) {
+            *v = None;
+        }
+    }
     drop(c);
     lock(&st.0.sessions).detach(conn, Instant::now());
     st.log(AccessEvent::Disconnect {
@@ -824,6 +1016,7 @@ mod tests {
         .unwrap();
         let site = site.unwrap_or_else(|| Site::for_config(&cfg, dev));
         let desk = desk.unwrap_or_else(|| Arc::new(FakeDesk::new(10)));
+        let files = Arc::new(crate::userfiles::DiskFiles::with_root(dir.join("dl")));
         AppState::new(
             cfg,
             Arc::new(FakeTailnet {
@@ -835,6 +1028,7 @@ mod tests {
             dev,
             site,
             desk,
+            files,
         )
     }
 
@@ -1028,6 +1222,9 @@ mod tests {
             false,
             Site::for_config(&cfg, false),
             Arc::new(FakeDesk::new(10)),
+            Arc::new(crate::userfiles::DiskFiles::with_root(temp_dir(
+                "whois-uma-vez-dl",
+            ))),
         );
         let peer = SocketAddr::new(ip(7), 50000);
         let tries: Vec<_> = (0..10)
@@ -1464,6 +1661,263 @@ mod tests {
             2,
             "Ctrl e V chegaram depois"
         );
+    }
+
+    fn files_root(st: &AppState) -> PathBuf {
+        st.data_dir().join("dl").join(crate::userfiles::FOLDER)
+    }
+
+    fn upload_req(
+        host: &str,
+        origin: Option<&str>,
+        peer: IpAddr,
+        token: &str,
+        name: &str,
+        body: Body,
+    ) -> Request<Body> {
+        let mut r = req("POST", "/api/files", peer, host, origin, None);
+        *r.body_mut() = body;
+        let h = r.headers_mut();
+        h.insert("x-remdesk-token", token.parse().unwrap());
+        h.insert("x-remdesk-name", name.parse().unwrap());
+        r
+    }
+
+    async fn login_owner(st: &AppState) -> String {
+        send(st, login_req(ip(7), PW)).await.1["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// Um corpo que chega aos pedaços, mandados pelo teste.
+    fn chunked() -> (
+        tokio::sync::mpsc::Sender<Result<Vec<u8>, std::io::Error>>,
+        Body,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(4);
+        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        (tx, Body::from_stream(stream))
+    }
+
+    fn parts_left(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .map(|d| {
+                d.filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .ends_with(crate::userfiles::PART)
+                })
+                .count()
+            })
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn envio_grava_em_remdesk_com_o_nome_limpo() {
+        let st = setup("envio", Some(PW));
+        let token = login_owner(&st).await;
+        let r = upload_req(
+            NAME,
+            Some(ORIGIN),
+            ip(7),
+            &token,
+            "a%3Ab.txt",
+            Body::from("abc"),
+        );
+        let (status, v) = send(&st, r).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["name"], "a_b.txt");
+        assert_eq!(
+            std::fs::read(files_root(&st).join("a_b.txt")).unwrap(),
+            b"abc"
+        );
+    }
+
+    #[tokio::test]
+    async fn envio_repetido_ganha_numero() {
+        let st = setup("envio-rep", Some(PW));
+        let token = login_owner(&st).await;
+        for _ in 0..2 {
+            let r = upload_req(NAME, Some(ORIGIN), ip(7), &token, "a.txt", Body::from("x"));
+            assert_eq!(send(&st, r).await.0, StatusCode::OK);
+        }
+        assert!(files_root(&st).join("a.txt").exists());
+        assert!(files_root(&st).join("a (2).txt").exists());
+    }
+
+    #[tokio::test]
+    async fn envio_sem_sessao_valida_e_401() {
+        let st = setup("envio-401", Some(PW));
+        login_owner(&st).await;
+        let r = upload_req(
+            NAME,
+            Some(ORIGIN),
+            ip(7),
+            "errado",
+            "a.txt",
+            Body::from("x"),
+        );
+        assert_eq!(send(&st, r).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(parts_left(&files_root(&st)), 0);
+    }
+
+    #[tokio::test]
+    async fn envio_sem_origin_e_403() {
+        let st = setup("envio-403", Some(PW));
+        let token = login_owner(&st).await;
+        let r = upload_req(NAME, None, ip(7), &token, "a.txt", Body::from("x"));
+        assert_eq!(send(&st, r).await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn envio_acima_do_limite_e_413_e_nao_sobra_parte() {
+        let st = setup("envio-413", Some(PW));
+        let token = login_owner(&st).await;
+        // o tamanho declarado já passa: recusa sem ler
+        let mut r = upload_req(NAME, Some(ORIGIN), ip(7), &token, "g.zip", Body::empty());
+        r.headers_mut().insert(
+            "content-length",
+            (remdesk_host_core::files::MAX_FILE + 1)
+                .to_string()
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(send(&st, r).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+        // sem tamanho declarado, o corpo passa do limite no meio
+        st.set_max_file(5);
+        let (tx, body) = chunked();
+        tx.send(Ok(b"1234".to_vec())).await.unwrap();
+        tx.send(Ok(b"5678".to_vec())).await.unwrap();
+        drop(tx);
+        let r = upload_req(NAME, Some(ORIGIN), ip(7), &token, "g.zip", body);
+        assert_eq!(send(&st, r).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(parts_left(&files_root(&st)), 0);
+        assert!(!files_root(&st).join("g.zip").exists());
+    }
+
+    #[tokio::test]
+    async fn envio_interrompido_nao_deixa_parte() {
+        let st = setup("envio-cai", Some(PW));
+        let token = login_owner(&st).await;
+        let (tx, body) = chunked();
+        tx.send(Ok(b"123".to_vec())).await.unwrap();
+        tx.send(Err(std::io::Error::other("a aba fechou")))
+            .await
+            .unwrap();
+        drop(tx);
+        let r = upload_req(NAME, Some(ORIGIN), ip(7), &token, "c.txt", body);
+        assert_ne!(send(&st, r).await.0, StatusCode::OK);
+        assert_eq!(parts_left(&files_root(&st)), 0);
+        assert!(!files_root(&st).join("c.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn outro_aparelho_assume_e_o_envio_para() {
+        let st = setup("envio-assume", Some(PW));
+        let token = login_owner(&st).await;
+        let (tx, body) = chunked();
+        let r = upload_req(NAME, Some(ORIGIN), ip(7), &token, "d.txt", body);
+        let st2 = st.clone();
+        let task = tokio::spawn(async move { send(&st2, r).await.0 });
+        tx.send(Ok(b"123".to_vec())).await.unwrap();
+        // espera o provisório existir
+        for _ in 0..100 {
+            if parts_left(&files_root(&st)) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(parts_left(&files_root(&st)), 1);
+        // outro aparelho do dono entra
+        assert_eq!(send(&st, login_req(ip(8), PW)).await.0, StatusCode::OK);
+        tx.send(Ok(b"456".to_vec())).await.unwrap();
+        drop(tx);
+        assert_eq!(task.await.unwrap(), StatusCode::CONFLICT);
+        assert_eq!(parts_left(&files_root(&st)), 0);
+        assert!(!files_root(&st).join("d.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn files_copy_poe_na_area_de_transferencia() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("copia-arq", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        let r = upload_req(
+            &host,
+            Some(&origin),
+            loopback(),
+            &token,
+            "p.png",
+            Body::from("png"),
+        );
+        let (status, v) = send(&st, r).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let id = v["id"].as_u64().unwrap();
+        ws.send(Message::text(format!(
+            r#"{{"t":"files_copy","ids":[{id},999]}}"#
+        )))
+        .await
+        .unwrap();
+        let m = wait_text(&mut ws, "files_copied").await;
+        assert_eq!(m["copied"], true);
+        let got = desk.files.lock().unwrap().clone();
+        assert_eq!(got, vec![vec![files_root(&st).join("p.png")]]);
+    }
+
+    #[tokio::test]
+    async fn files_copy_na_tela_de_senha_nao_copia() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("copia-senha", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        let r = upload_req(
+            &host,
+            Some(&origin),
+            loopback(),
+            &token,
+            "q.txt",
+            Body::from("q"),
+        );
+        let id = send(&st, r).await.1["id"].as_u64().unwrap();
+        ws.close(None).await.unwrap();
+        drop(ws);
+        // o desktop bloqueou; a página reconecta
+        *desk.desktop.lock().unwrap() = Some("Winlogon".into());
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        // com a tela de senha à vista, enviar é recusado
+        let r = upload_req(
+            &host,
+            Some(&origin),
+            loopback(),
+            &token,
+            "r.txt",
+            Body::from("r"),
+        );
+        assert_eq!(send(&st, r).await.0, StatusCode::CONFLICT);
+        ws.send(Message::text(format!(
+            r#"{{"t":"files_copy","ids":[{id}]}}"#
+        )))
+        .await
+        .unwrap();
+        let m = wait_text(&mut ws, "files_copied").await;
+        assert_eq!(m["copied"], false);
+        assert!(desk.files.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

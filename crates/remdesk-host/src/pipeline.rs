@@ -487,6 +487,8 @@ pub trait Injector: Send {
     /// Põe na área de transferência do desktop o texto que veio da página, na mesma fila das
     /// teclas (chega antes do Ctrl+V que vem depois).
     fn set_clipboard(&mut self, _text: String) {}
+    /// Põe na área de transferência do desktop os arquivos que a página acabou de mandar.
+    fn set_clipboard_files(&mut self, _paths: Vec<std::path::PathBuf>) {}
 }
 
 pub struct Session {
@@ -554,6 +556,11 @@ impl Injector for RealInjector {
             // SAFETY: sem argumentos; o Windows bloqueia a sessão.
             let _ = unsafe { windows::Win32::System::Shutdown::LockWorkStation() };
         });
+    }
+
+    fn set_clipboard_files(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.0
+            .run(move || crate::clipboard::set_files_from_page(&paths));
     }
 
     fn set_clipboard(&mut self, text: String) {
@@ -782,6 +789,8 @@ pub mod fake {
         pub desktop: Arc<Mutex<Option<String>>>,
         /// Textos postos na área de transferência, com quantos eventos já tinham chegado.
         pub clips: Arc<Mutex<Vec<(usize, String)>>>,
+        /// Listas de arquivos postas na área de transferência.
+        pub files: Arc<Mutex<Vec<Vec<std::path::PathBuf>>>>,
     }
 
     impl FakeDesk {
@@ -793,6 +802,7 @@ pub mod fake {
                 locks: Arc::default(),
                 desktop: Arc::new(Mutex::new(Some("Default".into()))),
                 clips: Arc::default(),
+                files: Arc::default(),
             }
         }
     }
@@ -801,6 +811,7 @@ pub mod fake {
         Arc<Mutex<Vec<crate::inject::Ev>>>,
         Arc<AtomicU64>,
         Arc<Mutex<Vec<(usize, String)>>>,
+        Arc<Mutex<Vec<Vec<std::path::PathBuf>>>>,
     );
 
     impl Injector for FakeInjector {
@@ -813,6 +824,9 @@ pub mod fake {
         fn set_clipboard(&mut self, text: String) {
             let n = self.0.lock().unwrap().len();
             self.2.lock().unwrap().push((n, text));
+        }
+        fn set_clipboard_files(&mut self, paths: Vec<std::path::PathBuf>) {
+            self.3.lock().unwrap().push(paths);
         }
     }
 
@@ -833,6 +847,7 @@ pub mod fake {
                 self.events.clone(),
                 self.locks.clone(),
                 self.clips.clone(),
+                self.files.clone(),
             ))
         }
         fn input_desktop(&self) -> Option<String> {
