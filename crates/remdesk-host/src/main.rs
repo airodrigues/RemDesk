@@ -106,11 +106,15 @@ fn parse_args(v: &[String]) -> Result<Args, String> {
             i += 1;
             continue;
         }
-        if cmd == "diag-input" {
+        if cmd == "diag-input" || cmd == "diag-clip" {
             let m = v[i]
                 .strip_prefix("--")
                 .ok_or_else(|| format!("opção desconhecida: {}\n{USAGE}", v[i]))?;
-            mode = Some(m.to_string());
+            // o diag-clip aceita mais de uma (`--arquivos --deixar`)
+            mode = Some(match mode {
+                Some(old) => format!("{old},{m}"),
+                None => m.to_string(),
+            });
             i += 1;
             continue;
         }
@@ -200,7 +204,7 @@ fn main() -> ExitCode {
         "uninstall" => install::uninstall(),
         "diag-video" => diag::run(a.monitor, a.seconds),
         "diag-input" => diag::input::run(a.mode.as_deref().unwrap_or("")),
-        "diag-clip" => diag::clip(),
+        "diag-clip" => diag::clip(a.mode.as_deref().unwrap_or("")),
         _ => Err(USAGE.to_string()),
     });
     match result {

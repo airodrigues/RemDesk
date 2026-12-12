@@ -482,7 +482,18 @@ pub mod input {
 
 /// `remdesk diag-clip`: confere a área de transferência do Windows sem mostrar o que o dono
 /// tinha copiado: guarda, grava textos de teste, lê de volta e devolve o original.
-pub fn clip() -> Result<(), String> {
+pub fn clip(mode: &str) -> Result<(), String> {
+    let modes: Vec<&str> = mode.split(',').filter(|m| !m.is_empty()).collect();
+    if modes.contains(&"arquivos") {
+        let keep = if modes.contains(&"imagem") {
+            Keep::Image
+        } else if modes.contains(&"deixar") {
+            Keep::Both
+        } else {
+            Keep::Nothing
+        };
+        return clip_files(keep);
+    }
     use crate::clipboard::{read_text, sequence, write_text};
     let original = read_text();
     log(&format!(
@@ -516,5 +527,77 @@ pub fn clip() -> Result<(), String> {
         "devolvido como estava: {}",
         read_text() == original
     ));
+    Ok(())
+}
+
+#[derive(PartialEq)]
+enum Keep {
+    Nothing,
+    Both,
+    Image,
+}
+
+/// `remdesk diag-clip --arquivos [--deixar | --imagem]`: grava na área de transferência dois
+/// arquivos de teste (um texto e uma imagem PNG gerada) e confere a lista lida de volta. Sem
+/// opção, devolve o que estava lá (texto ou arquivos); `--deixar` deixa os dois copiados e
+/// `--imagem` só a imagem (lista e imagem), para o dono colar.
+fn clip_files(keep: Keep) -> Result<(), String> {
+    use crate::clipboard::{read_files, read_text, write_files, write_text};
+    let dir = std::env::temp_dir().join("remdesk-diag-arquivos");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let txt = dir.join("teste RemDesk ação.txt");
+    std::fs::write(&txt, "RemDesk: arquivo de teste\r\n").map_err(|e| e.to_string())?;
+    let png = dir.join("teste RemDesk.png");
+    let mut img = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut img, 64, 64);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().map_err(|e| e.to_string())?;
+        let px: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 4) as u8, 160])
+            .collect();
+        w.write_image_data(&px).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&png, &img).map_err(|e| e.to_string())?;
+    let (old_files, old_text) = (read_files(), read_text());
+    log(&format!(
+        "antes: {}",
+        match (&old_files, &old_text) {
+            (Some(f), _) => format!("{} arquivo(s)", f.len()),
+            (None, Some(t)) => format!("texto de {} bytes", t.len()),
+            _ => "vazio".into(),
+        }
+    ));
+    let both = vec![txt.clone(), png.clone()];
+    write_files(&both, None)?;
+    log(&format!(
+        "dois arquivos: lista igual: {}",
+        read_files().as_deref() == Some(both.as_slice())
+    ));
+    let one = vec![png.clone()];
+    write_files(&one, Some(&img))?;
+    log(&format!(
+        "imagem: lista igual: {}",
+        read_files().as_deref() == Some(one.as_slice())
+    ));
+    match keep {
+        Keep::Both => {
+            write_files(&both, None)?;
+            log("deixei os dois arquivos copiados: cole no Explorer");
+            return Ok(());
+        }
+        Keep::Image => {
+            log("deixei a imagem copiada: cole no Claude do desktop");
+            return Ok(());
+        }
+        Keep::Nothing => {}
+    }
+    match (old_files, old_text) {
+        (Some(f), _) => write_files(&f, None)?,
+        (None, Some(t)) => write_text(&t)?,
+        _ => crate::clipboard::clear()?,
+    }
+    log("devolvido como estava");
     Ok(())
 }

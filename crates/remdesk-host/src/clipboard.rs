@@ -1,6 +1,7 @@
 //! A área de transferência do Windows: ler e gravar texto. O registro nunca recebe o conteúdo,
 //! só o tamanho.
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -9,12 +10,13 @@ use windows::core::w;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
-    SetClipboardData,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
@@ -166,5 +168,141 @@ pub fn set_from_page(text: &str) {
             "área de transferência: não consegui pôr o texto de {} bytes: {e}",
             text.len()
         )),
+    }
+}
+
+/// A maior imagem PNG que também vai como imagem (além de arquivo).
+const MAX_PNG_AS_IMAGE: u64 = 20 * 1024 * 1024;
+
+/// O bloco `CF_HDROP`: o cabeçalho `DROPFILES` (20 bytes, nomes em UTF-16) e os caminhos,
+/// cada um terminado por 0, com um 0 a mais no fim.
+fn dropfiles_bytes(paths: &[PathBuf]) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend(20u32.to_le_bytes()); // pFiles
+    b.extend([0u8; 8]); // pt
+    b.extend(0u32.to_le_bytes()); // fNC
+    b.extend(1u32.to_le_bytes()); // fWide
+    for p in paths {
+        for u in p.as_os_str().to_string_lossy().encode_utf16() {
+            b.extend(u.to_le_bytes());
+        }
+        b.extend([0, 0]);
+    }
+    b.extend([0, 0]);
+    b
+}
+
+/// Os arquivos copiados no Explorer (`CF_HDROP`); `None` se não há arquivos.
+pub fn read_files() -> Option<Vec<PathBuf>> {
+    let _open = Open::new(None).ok()?;
+    // SAFETY: a área de transferência está aberta; o `HDROP` é dela e só é lido.
+    unsafe {
+        let h = GetClipboardData(CF_HDROP.0 as u32).ok()?;
+        let drop = HDROP(h.0);
+        let n = DragQueryFileW(drop, u32::MAX, None);
+        let mut out = Vec::new();
+        for i in 0..n {
+            let len = DragQueryFileW(drop, i, None) as usize;
+            let mut buf = vec![0u16; len + 1];
+            let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+            out.push(PathBuf::from(String::from_utf16_lossy(&buf[..got])));
+        }
+        (!out.is_empty()).then_some(out)
+    }
+}
+
+/// Copia `bytes` para um bloco do Windows e o entrega à área de transferência (aberta).
+///
+/// # Safety
+/// A área de transferência tem de estar aberta e esvaziada por este processo.
+unsafe fn put(format: u32, bytes: &[u8]) -> Result<(), String> {
+    let g = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)).map_err(|e| e.to_string())?;
+    let p = GlobalLock(g) as *mut u8;
+    if p.is_null() {
+        let _ = GlobalFree(Some(g));
+        return Err("não consegui preparar a área de transferência".into());
+    }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+    let _ = GlobalUnlock(g);
+    if let Err(e) = SetClipboardData(format, Some(HANDLE(g.0))) {
+        let _ = GlobalFree(Some(g));
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+/// Põe os arquivos na área de transferência como o Explorer faz no Ctrl+C (lista, "copiar")
+/// e, se vier, a imagem PNG também como imagem.
+pub fn write_files(paths: &[PathBuf], png: Option<&[u8]>) -> Result<(), String> {
+    let owner = Owner::new();
+    let _open = Open::new(owner.as_ref().map(|o| o.0))?;
+    // SAFETY: a área de transferência está aberta e é nossa depois do `EmptyClipboard`.
+    unsafe {
+        EmptyClipboard().map_err(|e| e.to_string())?;
+        put(CF_HDROP.0 as u32, &dropfiles_bytes(paths))?;
+        let effect = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+        if effect != 0 {
+            put(effect, &1u32.to_le_bytes())?; // DROPEFFECT_COPY
+        }
+        if let Some(png) = png {
+            let f = RegisterClipboardFormatW(w!("PNG"));
+            if f != 0 {
+                put(f, png)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn png_bytes(paths: &[PathBuf]) -> Option<Vec<u8>> {
+    let [p] = paths else { return None };
+    let is_png = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    let small = std::fs::metadata(p).is_ok_and(|m| m.len() <= MAX_PNG_AS_IMAGE);
+    (is_png && small).then(|| std::fs::read(p).ok()).flatten()
+}
+
+/// Põe no desktop os arquivos que a página mandou: anotados na memória (para não voltarem à
+/// página) e gravados. Só a quantidade vai ao registro.
+pub fn set_files_from_page(paths: &[PathBuf]) {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    memory().from_page_files(&names);
+    let png = png_bytes(paths);
+    match write_files(paths, png.as_deref()) {
+        Ok(()) => crate::log(&format!(
+            "área de transferência: {} arquivo(s) da página copiados{}",
+            paths.len(),
+            if png.is_some() { " (com a imagem)" } else { "" }
+        )),
+        Err(e) => crate::log(&format!(
+            "área de transferência: não consegui copiar {} arquivo(s): {e}",
+            paths.len()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn dropfiles_monta_a_lista_com_dois_zeros() {
+        let b = dropfiles_bytes(&[PathBuf::from(r"C:\a"), PathBuf::from(r"D:\ç")]);
+        // cabeçalho: pFiles = 20, ponto (0, 0), fNC = 0, fWide = 1
+        assert_eq!(&b[0..4], &20u32.to_le_bytes());
+        assert_eq!(&b[4..16], &[0u8; 12]);
+        assert_eq!(&b[16..20], &1u32.to_le_bytes());
+        let wide: Vec<u16> = b[20..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let mut esperado: Vec<u16> = r"C:\a".encode_utf16().collect();
+        esperado.push(0);
+        esperado.extend(r"D:\ç".encode_utf16());
+        esperado.extend([0, 0]);
+        assert_eq!(wide, esperado);
     }
 }
