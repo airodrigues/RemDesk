@@ -4,6 +4,7 @@
 pub mod accesslog;
 pub mod clip;
 pub mod config;
+pub mod files;
 pub mod geometry;
 pub mod identity;
 pub mod ipc;
