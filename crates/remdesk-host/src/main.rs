@@ -11,6 +11,7 @@ mod encode;
 mod h264;
 mod helper;
 mod inject;
+mod install;
 mod ipc;
 mod pipeline;
 mod pointer;
@@ -42,6 +43,8 @@ use tailscale::{CliTailnet, Tailnet};
 const USAGE: &str = "Uso:
   remdesk run --config <arquivo.json> [--data-dir <pasta>] [--split]
   remdesk set-password [--data-dir <pasta>]
+  remdesk install          (como administrador: instala e inicia o serviço)
+  remdesk uninstall        (como administrador: apaga o serviço e as pastas dele)
   remdesk service          (só o Windows chama: o serviço instalado)
   remdesk helper --pipe <nome> --server-pid <n> [--log <arquivo>]   (só o serviço chama)
   remdesk diag-video [--monitor <n>] [--seconds <s>]
@@ -178,6 +181,8 @@ fn main() -> ExitCode {
         "service" => service::run_dispatcher(),
         "helper" => helper(a),
         "set-password" => set_password(&a.data_dir),
+        "install" => install::install(),
+        "uninstall" => install::uninstall(),
         "diag-video" => diag::run(a.monitor, a.seconds),
         "diag-input" => diag::input::run(a.mode.as_deref().unwrap_or("")),
         _ => Err(USAGE.to_string()),
