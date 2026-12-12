@@ -649,13 +649,16 @@ document.addEventListener("keyup", (ev) => {
   if (ev.code === "PrintScreen") tecla(ev, true);
   tecla(ev, false);
 });
-// O campo escondido guarda sempre "x ": assim o Apagar do teclado do celular tem o que
-// apagar (sem isso ele não avisa nada), o texto novo é o que veio depois, e o teclado vê o
-// meio de uma frase (com o campo "vazio" ele punha maiúscula em toda palavra).
+// O campo escondido começa com "x ": assim o Apagar do teclado do celular tem o que apagar
+// (sem isso ele não avisa nada) e o teclado vê o meio de uma frase. A página não depende da
+// ordem nem do número de avisos do teclado (o do Samsung repete): ela compara o campo com o
+// que já mandou e envia só a diferença (Apagar para o que sumiu, texto para o que entrou).
 const BASE = "x ";
+let enviadoCampo = BASE;
 function zeraCampo() {
   campo.value = BASE;
   campo.setSelectionRange(BASE.length, BASE.length);
+  enviadoCampo = BASE;
 }
 zeraCampo();
 function apagar(n) {
@@ -665,20 +668,21 @@ function apagar(n) {
     enviar({ t: "key", ...k, down: false });
   }
 }
+function sincronizaCampo() {
+  const v = campo.value;
+  let p = 0;
+  while (p < v.length && p < enviadoCampo.length && v[p] === enviadoCampo[p]) p++;
+  if (enviadoCampo.length > p) apagar(enviadoCampo.length - p);
+  if (v.length > p) enviar({ t: "text", s: v.slice(p) });
+  enviadoCampo = v;
+  // o campo não cresce sem limite, e volta ao começo se o Apagar comeu o "x "
+  if (v.length < BASE.length || v.length > 200) zeraCampo();
+}
 campo.addEventListener("input", (ev) => {
   if (ev.isComposing) return; // o teclado do celular ainda está montando a palavra
-  const v = campo.value;
-  if (v.length < BASE.length) apagar(BASE.length - v.length);
-  else if (v.startsWith(BASE) && v.length > BASE.length) enviar({ t: "text", s: v.slice(BASE.length) });
-  zeraCampo();
+  sincronizaCampo();
 });
-// O teclado do celular pode avisar a palavra pronta duas vezes (input e compositionend, em
-// qualquer ordem): vale o que ainda está no campo, e o primeiro que mandar zera o campo.
-campo.addEventListener("compositionend", () => {
-  const v = campo.value;
-  if (v.startsWith(BASE) && v.length > BASE.length) enviar({ t: "text", s: v.slice(BASE.length) });
-  zeraCampo();
-});
+campo.addEventListener("compositionend", sincronizaCampo);
 campo.addEventListener("focus", zeraCampo);
 function largou() { morta = false; altPendente = null; enviar({ t: "blur" }); }
 addEventListener("blur", largou);
