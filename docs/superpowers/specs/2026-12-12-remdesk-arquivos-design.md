@@ -1,6 +1,6 @@
 # RemDesk: passar arquivos entre o aparelho que controla e o desktop — design
 
-Data: 2026-12-12. Situação: revisto depois do leitor independente; aguardando a aprovação do dono.
+Data: 2026-12-12. Situação: **aprovado pelo dono em 2026-12-12** ("Aprovo"), depois do leitor independente. A aprovação não autoriza instalar nada: reinstalar o serviço é pedido na hora.
 
 Complementa o design da fase 2 (`2026-12-10-remdesk-fase2-controle-remoto-design.md`) e o do copiar e colar texto (`2026-12-12-remdesk-area-de-transferencia-design.md`), cujas regras de segurança continuam valendo aqui.
 
