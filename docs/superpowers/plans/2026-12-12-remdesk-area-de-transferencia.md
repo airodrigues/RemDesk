@@ -50,7 +50,7 @@
   - `clip::ClipMemory` com `new() -> Self`, `fn from_page(&mut self, text: &str)` (anota o que foi posto no desktop) e `fn desktop_changed(&mut self, text: &str) -> bool` (true = mandar à página; anota).
   - `ipc::ToHelper::Clip(String)`, tipo `0x09`, carga = UTF-8.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Em `proto.rs`:
 ```rust
@@ -102,20 +102,20 @@ fn o_mesmo_texto_do_desktop_vai_uma_vez_so() {
 ```
 Em `ipc.rs`: teste de ida e volta de `ToHelper::Clip("ação 😀".into())` (encode → leitor de quadros → decode) e `0x09` com UTF-8 inválido → `Malformed`.
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `cargo test -p remdesk-host-core`
 Expected: erro de compilação (nomes novos não existem).
 
-- [ ] **Step 3: Implement the interfaces above**
+- [x] **Step 3: Implement the interfaces above**
 
 `ClipMemory` guarda `last: Option<String>`; `desktop_changed` devolve `last != Some(text)` e então anota.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p remdesk-host-core` → todos passam; `cargo clippy -p remdesk-host-core --all-targets -- -D warnings` limpo.
 
-- [ ] **Step 5: Commit** — `feat(clip): mensagens, limite de 1 MB e memoria contra eco`
+- [x] **Step 5: Commit** — `feat(clip): mensagens, limite de 1 MB e memoria contra eco`
 
 ### Task 2: A área de transferência do Windows
 
@@ -132,20 +132,20 @@ Run: `cargo test -p remdesk-host-core` → todos passam; `cargo clippy -p remdes
   - `clipboard::set_from_page(text: &str)` — converte com `to_windows_newlines`, anota em `MEMORY.from_page`, chama `write_text`; erro vai ao registro só com o tamanho.
 - `OpenClipboard` que falha é tentado de novo até 10 vezes, com 10 ms entre elas.
 
-- [ ] **Step 1: Write `remdesk diag-clip`** (em `diag.rs`): guarda o texto atual (`read_text`), escreve `"RemDesk ação 😀\r\nlinha 2"`, lê de volta e compara, confere que `sequence()` mudou, escreve ~900 KB e lê de volta, devolve o texto original (ou esvazia, se não havia texto). Imprime só "igual: true/false" e tamanhos, nunca o conteúdo do dono.
+- [x] **Step 1: Write `remdesk diag-clip`** (em `diag.rs`): guarda o texto atual (`read_text`), escreve `"RemDesk ação 😀\r\nlinha 2"`, lê de volta e compara, confere que `sequence()` mudou, escreve ~900 KB e lê de volta, devolve o texto original (ou esvazia, se não havia texto). Imprime só "igual: true/false" e tamanhos, nunca o conteúdo do dono.
 
-- [ ] **Step 2: Run it before the implementation**
+- [x] **Step 2: Run it before the implementation**
 
 Run: `cargo build -p remdesk-host` → erro de compilação (o módulo não existe).
 
-- [ ] **Step 3: Implement `clipboard.rs`**
+- [x] **Step 3: Implement `clipboard.rs`**
 
-- [ ] **Step 4: Run the diagnostic on the desktop**
+- [x] **Step 4: Run the diagnostic on the desktop**
 
 Run: `./target/debug/remdesk.exe diag-clip`
 Expected: as duas comparações "igual: true", a sequência mudou, e no fim a área de transferência do dono está como antes (conferir com `Get-Clipboard` antes e depois, comparando só o tamanho).
 
-- [ ] **Step 5: Commit** — `feat(clip): area de transferencia do Windows e diagnostico`
+- [x] **Step 5: Commit** — `feat(clip): area de transferencia do Windows e diagnostico`
 
 ### Task 3: Desktop → página (o vigia na thread de vídeo)
 
@@ -159,7 +159,7 @@ Expected: as duas comparações "igual: true", a sequência mudou, e no fim a á
   - `Video::with_clip(self, c: Box<dyn ClipSource>) -> Self` (sem vigia por padrão).
 - Regra: guarda a sequência ao nascer (nada vai ao conectar); a cada `CLIP_POLL` = 250 ms, se a tela não é segura e a sequência mudou, lê; texto com até `MAX_CLIP` bytes e `changed` = true → `Out::Binary(clip_frame(..))` no próximo lote; maior → `ServerMsg::ClipTooBig { bytes }` (uma vez por mudança). O registro anota "área de transferência: texto de N bytes".
 
-- [ ] **Step 1: Write the failing tests** (no módulo de testes do `pipeline.rs`, com `FakeSource`/`FakeClip`):
+- [x] **Step 1: Write the failing tests** (no módulo de testes do `pipeline.rs`, com `FakeSource`/`FakeClip`):
   - `area_de_transferencia_nao_vai_ao_conectar`: o falso já tem texto e sequência 5 antes do `Video` nascer; depois de vários lotes, nenhum item é `clip_frame`.
   - `texto_novo_do_desktop_vai_no_lote`: muda para sequência 6, texto "oi"; após 250 ms simulados, um lote traz `clip_frame("oi")`.
   - `mesmo_texto_regravado_vai_uma_vez`: sequência muda duas vezes com o mesmo "oi"; só um `clip_frame`.
@@ -167,13 +167,13 @@ Expected: as duas comparações "igual: true", a sequência mudou, e no fim a á
   - `tela_segura_nao_le`: `View::secure` = true, sequência muda; nenhum item e `read` não foi chamado.
   - `texto_grande_demais_vira_aviso`: texto com `MAX_CLIP + 1` bytes → `{"t":"clip_too_big","bytes":1048577}` e nenhum `clip_frame`.
 
-- [ ] **Step 2: Run to verify they fail** — `cargo test -p remdesk-host --bin remdesk area_de_transferencia` → erro de compilação.
+- [x] **Step 2: Run to verify they fail** — `cargo test -p remdesk-host --bin remdesk area_de_transferencia` → erro de compilação.
 
-- [ ] **Step 3: Implement** `ClipSource`, `with_clip`, a verificação dentro de `Video::poll`/`ready` respeitando a porta do lote (o texto espera o lote anterior sair, como o resto), e `RealDesk::start` e o vídeo do ajudante usando `with_clip(Box::new(RealClip))`.
+- [x] **Step 3: Implement** `ClipSource`, `with_clip`, a verificação dentro de `Video::poll`/`ready` respeitando a porta do lote (o texto espera o lote anterior sair, como o resto), e `RealDesk::start` e o vídeo do ajudante usando `with_clip(Box::new(RealClip))`.
 
-- [ ] **Step 4: Run** — `cargo test -p remdesk-host -p remdesk-host-core` passa; clippy limpo.
+- [x] **Step 4: Run** — `cargo test -p remdesk-host -p remdesk-host-core` passa; clippy limpo.
 
-- [ ] **Step 5: Commit** — `feat(clip): desktop manda o texto novo a pagina`
+- [x] **Step 5: Commit** — `feat(clip): desktop manda o texto novo a pagina`
 
 ### Task 4: Página → desktop (servidor, injetor e ajudante)
 
@@ -185,18 +185,18 @@ Expected: as duas comparações "igual: true", a sequência mudou, e no fim a á
 - Produces: `Injector::set_clipboard(&mut self, text: String)` com corpo padrão vazio. `RealInjector` roda `clipboard::set_from_page` na mesma thread presa ao ambiente à vista, na fila das teclas. O injetor remoto manda `ToHelper::Clip(text)` pelo mesmo canal das teclas. O ajudante, ao receber `ToHelper::Clip`, descarta se a tela à vista é segura e senão chama o `set_clipboard` do seu injetor de verdade.
 - Servidor: `Message::Binary` → `parse_client_binary`; `Clip(t)` → `c.inj.set_clipboard(t)`; `TooBig` e `Malformed` são **ignorados** (não derrubam a conexão: o dono pode ter copiado algo enorme por engano).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `server.rs`: `texto_colado_chega_antes_do_ctrl_v`: pela conexão de teste (`serve_dev`/`open_ws`), manda o binário `clip_frame("ação")` e depois as teclas Ctrl e V; o `FakeInjector` (que passa a registrar `set_clipboard` na mesma lista, como um item marcado) mostra o texto antes do primeiro evento de tecla do V.
   - `server.rs`: `texto_grande_demais_da_pagina_e_ignorado`: binário de `MAX_CLIP + 1` bytes; a conexão continua aberta (um `ping` depois recebe `pong`) e nada chega ao injetor.
   - `helper.rs` (ou `ipc.rs`, onde houver o teste do injetor remoto): `ToHelper::Clip` sai pelo mesmo canal e na ordem certa em relação a `ToHelper::Inject`.
 
-- [ ] **Step 2: Run to verify they fail** — `cargo test -p remdesk-host --bin remdesk texto_` → erro de compilação ou falha.
+- [x] **Step 2: Run to verify they fail** — `cargo test -p remdesk-host --bin remdesk texto_` → erro de compilação ou falha.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
-- [ ] **Step 4: Run** — `cargo test -p remdesk-host -p remdesk-host-core` passa; clippy e fmt limpos.
+- [x] **Step 4: Run** — `cargo test -p remdesk-host -p remdesk-host-core` passa; clippy e fmt limpos.
 
-- [ ] **Step 5: Commit** — `feat(clip): pagina manda o texto ao desktop antes do Ctrl+V`
+- [x] **Step 5: Commit** — `feat(clip): pagina manda o texto ao desktop antes do Ctrl+V`
 
 ### Task 5: A página
 
@@ -213,14 +213,14 @@ Expected: as duas comparações "igual: true", a sequência mudou, e no fim a á
 - Menu ⋯: **"Colar no desktop"** (lê, manda e em seguida Ctrl+V pelo caminho normal de teclas) e **"Copiar do desktop"** (escreve no aparelho o último texto vindo do desktop; sem nenhum, a linha "Nada copiado no desktop desde que a conexão abriu.").
 - Nunca mostrar o conteúdo copiado no diagnóstico; no máximo "último texto: N bytes".
 
-- [ ] **Step 1: Add the new texts to the test that checks the page texts** → falha.
-- [ ] **Step 2: Implement** → o teste passa; `node --check` no script extraído não acusa erro.
-- [ ] **Step 3: Check in the built-in browser** (modo de desenvolvimento, senha de teste em pasta temporária): o menu ⋯ tem os dois itens; um `clip_frame` vindo do falso chega sem erro no console. (A leitura real da área de transferência depende do dono, Tarefa 6.)
-- [ ] **Step 4: Commit** — `feat(clip): pagina copia e cola nas duas direcoes`
+- [x] **Step 1: Add the new texts to the test that checks the page texts** → falha.
+- [x] **Step 2: Implement** → o teste passa; `node --check` no script extraído não acusa erro.
+- [x] **Step 3: Check in the built-in browser** (modo de desenvolvimento, senha de teste em pasta temporária): o menu ⋯ tem os dois itens; um `clip_frame` vindo do falso chega sem erro no console. (A leitura real da área de transferência depende do dono, Tarefa 6.)
+- [x] **Step 4: Commit** — `feat(clip): pagina copia e cola nas duas direcoes`
 
 ### Task 6: Aceite com o dono e entrega
 
-- [ ] **Step 1:** `cargo test -p remdesk-host -p remdesk-host-core`, clippy e fmt limpos; `cargo tree` sem GPL/AGPL.
-- [ ] **Step 2: [AUTORIZAÇÃO]** reinstalar o serviço com a versão nova (`remdesk install` elevado; o dono clica "Sim").
-- [ ] **Step 3:** O dono faz, pelo notebook e um por vez, os aceites 1 a 8 do design; anotar cada resultado.
-- [ ] **Step 4:** Atualizar `AGENTS.md` (estado, decisões, onde ficam as coisas: `clip.rs`, `clipboard.rs`) e commitar; perguntar ao dono antes de avançar o `main`.
+- [x] **Step 1:** `cargo test -p remdesk-host -p remdesk-host-core`, clippy e fmt limpos; `cargo tree` sem GPL/AGPL.
+- [x] **Step 2: [AUTORIZAÇÃO]** reinstalar o serviço com a versão nova (`remdesk install` elevado; o dono clica "Sim").
+- [x] **Step 3:** O dono faz, pelo notebook e um por vez, os aceites 1 a 8 do design; anotar cada resultado.
+- [x] **Step 4:** Atualizar `AGENTS.md` (estado, decisões, onde ficam as coisas: `clip.rs`, `clipboard.rs`) e commitar; perguntar ao dono antes de avançar o `main`.
