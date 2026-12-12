@@ -1555,9 +1555,12 @@ Textos exatos (seção 7): título `RemDesk · {nome}`; `Senha`; botão `Conecta
 - [x] O ajudante olha o ambiente à vista a cada 250 ms; quando ele muda (área de trabalho, tela de login ou de bloqueio com o PIN, UAC), o vídeo recomeça no ambiente novo, na mesma rodada, e a página recebe um `hello` novo com `screen` e `position_only`. A captura e o compressor nascem numa thread posta no ambiente à vista (`SetThreadDesktop`, como no G7). Teste: `troca_de_ambiente_recomeca_o_video_e_avisa_a_pagina` (o `hello` seguro chega em menos de 3 s; falhou sem a troca).
 - [x] Mouse e teclado saem por uma thread presa ao ambiente à vista (`DesktopThread`), que se muda antes de cada envio; o "acordar a tela" também. Teste: `esta_conta_ve_a_area_de_trabalho_comum`.
 - [x] Nas telas seguras, `position_only` vai `true`: as teclas vão pela posição (vale o layout do desktop, Estados Unidos Internacional, o mesmo do notebook) e a barra da página mostra "Tela de senha: o teclado é o do desktop.". Texto pronto (teclado do celular, acentos) continua indo como texto: no G7 os números do PIN chegaram dos dois jeitos. Teste: `na_tela_segura_a_letra_vai_pela_posicao` (falhou sem a mudança).
+- [x] **Revisão (advisor), com correções:** na troca de ambiente, a confirmação de um lote do vídeo antigo liberava um lote a mais no vídeo novo (dois na rede para o resto da conexão); agora o ajudante conta os lotes devidos pelo vídeo trocado e engole essas confirmações (`confirmacao_do_video_antigo_nao_vale_para_o_video_novo_do_ambiente`, falhou antes). O "Bloquear" sai pela mesma fila das teclas, depois do "soltar". O `diag-input --cantos` e `--soltar` passaram a usar o caminho novo: conferido neste desktop, 0 posições diferentes três vezes nos dois monitores e o Ctrl solto.
 - [ ] **Não provado (precisa do serviço instalado, Tarefa 17):** a captura e o mouse de verdade na tela de login, no PIN e na UAC pelo produto (o caminho foi provado pelo protótipo no G7 e no G8). A "cortina" do relógio se levanta com um clique ou uma tecla vindos da página; não há código especial para ela.
 
 **Conferido à mão em 2026-12-11** no modo dividido (`run --split`), só com imagem: a captura nasceu no ambiente `Default`, a imagem chegou e o aviso de tela segura ficou escondido.
+
+> **Para a Tarefa 17 conferir:** quanto tempo a imagem leva para voltar depois de um Win+L (no G7 o `Winlogon` apareceu por 0,6 s e sumiu: com a leitura a cada 250 ms, isso pode dar dois recomeços seguidos), e o `LockWorkStation` a partir do ajudante da conta do sistema.
 
 ### Task 16: Ctrl+Alt+Del e "Bloquear"
 

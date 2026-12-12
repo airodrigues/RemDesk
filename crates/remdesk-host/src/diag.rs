@@ -273,6 +273,16 @@ pub mod input {
         std::thread::sleep(Duration::from_millis(30));
     }
 
+    /// Manda pelo mesmo caminho do programa (a thread presa ao ambiente à vista) e espera os
+    /// eventos saírem; devolve quantos o Windows aceitou e quantos foram mandados.
+    fn via_desktop(t: &crate::desktop::DesktopThread, evs: Vec<crate::inject::Ev>) -> (u32, u32) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        t.run(move || {
+            let _ = tx.send(send(&evs));
+        });
+        rx.recv_timeout(Duration::from_secs(3)).unwrap_or((0, 0))
+    }
+
     fn countdown() {
         for i in (1..=10).rev() {
             log(&format!("{i}…"));
@@ -354,16 +364,14 @@ pub mod input {
                 Ok(())
             }
             "soltar" => {
+                let th = crate::desktop::DesktopThread::new();
                 let mut p = Pressed::new();
-                let mut t = (0, 0);
-                page(
-                    &mut p,
-                    key("ControlLeft", "Control", true, true, false, false),
-                    &mut t,
-                );
+                let ev = key("ControlLeft", "Control", true, true, false, false);
+                via_desktop(&th, events(&p.key(classify(&ev, KeyMode::Mixed))));
+                std::thread::sleep(Duration::from_millis(30));
                 let during = held(VK_CONTROL.0);
                 // a conexão cai: solta tudo
-                let (ok, sent) = send(&events(&p.release_all()));
+                let (ok, sent) = via_desktop(&th, events(&p.release_all()));
                 std::thread::sleep(Duration::from_millis(100));
                 let after = held(VK_CONTROL.0);
                 log(&format!(
@@ -397,6 +405,7 @@ pub mod input {
 
     fn corners() -> Result<(), String> {
         let layout = DxgiSource::new().map_err(|e| e.to_string())?.layout();
+        let th = crate::desktop::DesktopThread::new();
         let start = cursor();
         let mut wrong = 0;
         for m in &layout.monitors {
@@ -410,7 +419,7 @@ pub mod input {
                 let Some(ev) = mouse_to(&layout, m.id, nx, ny) else {
                     continue;
                 };
-                send(&[ev]);
+                via_desktop(&th, vec![ev]);
                 std::thread::sleep(Duration::from_millis(60));
                 let got = cursor();
                 let want = layout.to_pixel(m.id, nx, ny).ok_or("monitor sumiu")?;

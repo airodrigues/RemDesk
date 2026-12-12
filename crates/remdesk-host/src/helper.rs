@@ -1,7 +1,7 @@
 //! O ajudante: roda dentro da sessão que está na tela e faz o que precisa dela (captura,
 //! compressor, mouse e teclado). Recebe os pedidos do serviço pelo canal e devolve os lotes.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,20 +16,34 @@ use crate::pipeline::{Batch, Ctl, Desk, Out, Stats, View};
 /// De quanto em quanto tempo o ajudante olha qual ambiente está na tela.
 const DESKTOP_POLL: Duration = Duration::from_millis(250);
 
+/// Quantos lotes um vídeo mandou ao serviço, e se ele ainda pode mandar.
+struct Sent {
+    alive: bool,
+    batches: u32,
+}
+
 /// O vídeo que está rodando agora.
 struct Running {
     ctl: std::sync::mpsc::Sender<Ctl>,
     view: Arc<Mutex<View>>,
     /// Desligado quando o vídeo é trocado: o envio pendente dele é jogado fora.
-    alive: Arc<AtomicBool>,
+    sent: Arc<Mutex<Sent>>,
+    /// Confirmações que já chegaram para este vídeo.
+    acked: u32,
     epoch: u32,
     desktop: Option<String>,
 }
 
 impl Running {
-    fn stop(self) {
-        self.alive.store(false, Ordering::SeqCst);
+    /// Para o vídeo; devolve quantos lotes dele ainda estão na página sem confirmação.
+    fn stop(self) -> u32 {
+        let owed = {
+            let mut s = lock(&self.sent);
+            s.alive = false;
+            s.batches.saturating_sub(self.acked)
+        };
         let _ = self.ctl.send(Ctl::Stop);
+        owed
     }
 }
 
@@ -44,19 +58,23 @@ fn start_video(
     if monitor != 0 {
         let _ = s.ctl.send(Ctl::Select(monitor));
     }
-    let alive = Arc::new(AtomicBool::new(true));
+    let sent = Arc::new(Mutex::new(Sent {
+        alive: true,
+        batches: 0,
+    }));
     tokio::spawn(forward(
         s.batches,
         s.stats,
         s.view.clone(),
         out.clone(),
         epoch,
-        alive.clone(),
+        sent.clone(),
     ));
     Running {
         ctl: s.ctl,
         view: s.view,
-        alive,
+        sent,
+        acked: 0,
         epoch,
         desktop,
     }
@@ -69,6 +87,9 @@ struct Helper {
     downs: Downs,
     awake: Option<Box<dyn Send>>,
     video: Option<Running>,
+    /// Confirmações que ainda vão chegar para lotes de um vídeo trocado pelo próprio ajudante
+    /// (troca de ambiente): elas não valem para o vídeo novo.
+    owed: u32,
     out: mpsc::UnboundedSender<Vec<u8>>,
 }
 
@@ -77,18 +98,28 @@ impl Helper {
     fn handle(&mut self, m: ToHelper) -> bool {
         match m {
             ToHelper::Start { monitor, epoch } => {
+                // rodada nova do serviço: ele mesmo descarta as confirmações da anterior
                 if let Some(v) = self.video.take() {
                     v.stop();
                 }
+                self.owed = 0;
                 self.video = Some(start_video(&self.desk, monitor, epoch, &self.out));
             }
             ToHelper::Select(m) => send(&self.video, Ctl::Select(m)),
             ToHelper::Keyframe => send(&self.video, Ctl::Keyframe),
-            ToHelper::Drained => send(&self.video, Ctl::Drained { at: Instant::now() }),
+            ToHelper::Drained => {
+                if self.owed > 0 {
+                    self.owed -= 1;
+                } else if let Some(v) = &mut self.video {
+                    v.acked += 1;
+                    let _ = v.ctl.send(Ctl::Drained { at: Instant::now() });
+                }
+            }
             ToHelper::Stop => {
                 if let Some(v) = self.video.take() {
                     v.stop();
                 }
+                self.owed = 0;
             }
             ToHelper::Inject(b) => match decode_evs(&b) {
                 Some(evs) => {
@@ -120,7 +151,7 @@ impl Helper {
         let v = self.video.take().expect("havia vídeo");
         let monitor = lock(&v.view).monitor;
         let epoch = v.epoch;
-        v.stop();
+        self.owed += v.stop();
         let n = start_video(&self.desk, monitor, epoch, &self.out);
         crate::log(&format!(
             "ajudante: o ambiente à vista mudou para {}; vídeo recomeçado",
@@ -161,6 +192,7 @@ pub async fn serve_helper<IO: AsyncRead + AsyncWrite + Send + 'static>(
         downs: Downs::default(),
         awake: None,
         video: None,
+        owed: 0,
         out: out.clone(),
     };
     drop(out);
@@ -223,7 +255,7 @@ async fn forward(
     view: Arc<Mutex<View>>,
     out: mpsc::UnboundedSender<Vec<u8>>,
     epoch: u32,
-    alive: Arc<AtomicBool>,
+    sent: Arc<Mutex<Sent>>,
 ) {
     let mut sent_view: Option<View> = None;
     while let Some(b) = batches.recv().await {
@@ -255,11 +287,11 @@ async fn forward(
             buf.extend(m.encode());
         }
         buf.extend(FromHelper::BatchEnd { epoch }.encode());
-        if !alive.load(Ordering::SeqCst) {
+        // conferir, mandar e contar num passo só: a troca de vídeo lê a conta certa
+        let mut s = lock(&sent);
+        if !s.alive || out.send(buf).is_err() {
             return;
         }
-        if out.send(buf).is_err() {
-            return;
-        }
+        s.batches += 1;
     }
 }

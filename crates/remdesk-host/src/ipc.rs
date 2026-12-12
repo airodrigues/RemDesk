@@ -877,6 +877,95 @@ mod tests {
         }
         assert!(s.view.lock().unwrap().secure);
         assert!(t0.elapsed() < Duration::from_secs(3));
+        // o vídeo novo continua com um lote por confirmação, nem mais um
+        for _ in 0..3 {
+            let extra = tokio::time::timeout(Duration::from_millis(300), s.batches.recv()).await;
+            assert!(
+                extra.is_err(),
+                "lote sem confirmação depois da troca de ambiente"
+            );
+            s.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
+            next_batch(&mut s).await;
+        }
+    }
+
+    /// Lê do ajudante até um `BatchEnd`; devolve os tipos de texto do lote.
+    async fn raw_batch<R: tokio::io::AsyncRead + Unpin>(
+        r: &mut R,
+        fr: &mut remdesk_host_core::ipc::FrameReader,
+        wait: Duration,
+    ) -> Option<Vec<String>> {
+        use remdesk_host_core::ipc::FromHelper;
+        use tokio::io::AsyncReadExt;
+        let mut kinds = Vec::new();
+        let mut buf = vec![0u8; 1 << 16];
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            while let Ok(Some((k, p))) = fr.next() {
+                match FromHelper::decode(k, &p).unwrap() {
+                    FromHelper::Text(t) => kinds.push(
+                        serde_json::from_str::<serde_json::Value>(&t).unwrap()["t"]
+                            .as_str()
+                            .unwrap()
+                            .to_string(),
+                    ),
+                    FromHelper::Binary(_) => kinds.push("bin".into()),
+                    FromHelper::BatchEnd { .. } => return Some(kinds),
+                    _ => {}
+                }
+            }
+            let n = tokio::time::timeout_at(deadline, r.read(&mut buf))
+                .await
+                .ok()?
+                .ok()?;
+            if n == 0 {
+                return None;
+            }
+            fr.push(&buf[..n]);
+        }
+    }
+
+    #[tokio::test]
+    async fn confirmacao_do_video_antigo_nao_vale_para_o_video_novo_do_ambiente() {
+        use tokio::io::AsyncWriteExt;
+        let fake = Arc::new(FakeDesk::new(50));
+        let (a, b) = tokio::io::duplex(1 << 20);
+        let f2 = fake.clone();
+        tokio::spawn(async move { serve_helper(b, f2, 7).await });
+        let (mut r, mut w) = tokio::io::split(a);
+        let mut fr = remdesk_host_core::ipc::FrameReader::default();
+        w.write_all(
+            &ToHelper::Start {
+                monitor: 0,
+                epoch: 1,
+            }
+            .encode(),
+        )
+        .await
+        .unwrap();
+        // primeiro lote do vídeo antigo: fica "na página", sem confirmação
+        let first = raw_batch(&mut r, &mut fr, Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(first[0], "hello");
+        // o ambiente muda; o vídeo novo manda o hello dele
+        *fake.desktop.lock().unwrap() = Some("Winlogon".into());
+        let hello = raw_batch(&mut r, &mut fr, Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(hello[0], "hello");
+        // agora chega a confirmação do lote ANTIGO: não pode liberar o segundo lote do novo
+        w.write_all(&ToHelper::Drained.encode()).await.unwrap();
+        let extra = raw_batch(&mut r, &mut fr, Duration::from_millis(400)).await;
+        assert!(
+            extra.is_none(),
+            "o vídeo novo mandou um lote sem confirmação"
+        );
+        // a confirmação do hello do vídeo novo libera o próximo
+        w.write_all(&ToHelper::Drained.encode()).await.unwrap();
+        assert!(raw_batch(&mut r, &mut fr, Duration::from_secs(3))
+            .await
+            .is_some());
     }
 
     #[tokio::test]

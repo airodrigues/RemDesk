@@ -459,8 +459,11 @@ impl Injector for RealInjector {
     }
 
     fn lock(&mut self) {
-        // SAFETY: sem argumentos; o Windows bloqueia a sessão desta conta.
-        let _ = unsafe { windows::Win32::System::Shutdown::LockWorkStation() };
+        // pela mesma fila: as teclas soltas logo antes saem primeiro
+        self.0.run(|| {
+            // SAFETY: sem argumentos; o Windows bloqueia a sessão.
+            let _ = unsafe { windows::Win32::System::Shutdown::LockWorkStation() };
+        });
     }
 }
 
