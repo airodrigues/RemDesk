@@ -1,13 +1,11 @@
 # Sprint atual
 
-Atualizado em 2026-12-12. Ramo `fase2-controle`, à frente do `main` (`b727caf`); ver `git log main..fase2-controle`.
+Atualizado em 2026-12-13. Ramo `fase2-controle`, à frente do `main` (`b727caf`); ver `git log main..fase2-controle`.
 
-## Em andamento: escala do notebook (aceite)
+## Em andamento: escala do notebook (fechamento)
 
-- **Feito:** tarefas 1 a 6, revisão final, emenda do aceite e aceites 1 a 4. Detalhes: `docs/fase2-extras.md`, seção "Escala do notebook".
-- **Falta:**
-  1. Aceite 5: com o notebook conectado (monitor 1 em 150%), reiniciar o desktop pela página, entrar com o PIN e conferir que o monitor 1 voltou a 100% (`target\debug\remdesk.exe display-scale list`: `cur_rel` 0 e −4). O dono ainda não respondeu se faz agora ou depois. Se ficar para depois, registrar como não provado.
-  2. Perguntar ao dono se avança o `main` (`git fetch . fase2-controle:main`, só com o ok dele).
+- **Feito:** tarefas 1 a 6, revisão final, emenda do aceite e aceites 1 a 5 (o 5, reinício com a escala aplicada, passou em 2026-12-13). Detalhes: `docs/fase2-extras.md`, seção "Escala do notebook".
+- **Falta:** perguntar ao dono se avança o `main` (`git fetch . fase2-controle:main`, só com o ok dele).
 
 ## Pendências com data
 
