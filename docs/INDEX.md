@@ -14,6 +14,7 @@ Ler este índice primeiro e abrir só os arquivos que a tarefa pede. Atualizar o
 | `docs/fase2-portao0.md` | Fase 2: conversa de design e Portão 0 (histórico dos riscos R1 a R11) |
 | `docs/fase2-etapas.md` | Fase 2: programa `remdesk` (tarefas 1 a 18, serviço, instalação, aceites) |
 | `docs/fase2-extras.md` | Área de transferência, arquivos, som, mover janela, teclado do celular, escala do notebook |
+| `docs/instalar-em-outro-pc.md` | Passo a passo para instalar o RemDesk em mais um PC com Windows (sem instalador de clicar) |
 | `docs/superpowers/specs/` | Documentos de design aprovados, um por funcionalidade |
 | `docs/superpowers/plans/` | Planos de implementação |
 
