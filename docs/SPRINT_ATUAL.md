@@ -1,6 +1,6 @@
 # Sprint atual
 
-Atualizado em 2026-12-12. Ramo `fase2-controle`, 14 commits à frente do `main` (`b727caf`).
+Atualizado em 2026-12-12. Ramo `fase2-controle`, à frente do `main` (`b727caf`); ver `git log main..fase2-controle`.
 
 ## Em andamento: escala do notebook (aceite)
 
