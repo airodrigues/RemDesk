@@ -1,0 +1,205 @@
+# Fase 2 — programa do desktop (etapas 1 e 2)
+
+O programa `remdesk` (programa comum e serviço do Windows): tarefas 1 a 18, instalação, aceites.
+
+## Situação (da antiga tabela de fases)
+
+**Design aprovado pelo dono em 2026-12-10**: `docs/superpowers/specs/2026-12-10-remdesk-fase2-controle-remoto-design.md`, no ramo `fase2-controle`. **Plano de implementação escrito em 2026-12-10**: `docs/superpowers/plans/2026-12-10-remdesk-fase2-controle-remoto.md`; **confirmado pelo dono em 2026-12-10** (a confirmação não autoriza instalar nem configurar nada). **O Portão 0 (validar os riscos) começou em 2026-12-10:** os itens G1 (vídeo neste desktop), G2 (menos o notebook) e G3 (certificado, escuta e identidade) estão feitos. R5 passou; R6 (parte do agente) passou com uma ressalva que pede decisão; R8 falhou com os monitores dormindo (a captura para), mas o programa consegue acordar a tela sozinho em 0,3 s; o caso dos monitores desligados no botão não foi testado (o dono estava fora de casa); o dono decidiu que o programa acorda a tela. **O G4 passou na noite de 2026-12-10 para 2026-12-11: o R7 passou inteiro** (a rede de casa não alcança o programa, nem se passando por um aparelho do Tailscale). **O G5 passou em 2026-12-11, menos o monitor 2:** o dono julgou a nitidez no notebook (prefere "tamanho real" e pediu também "ampliar 125%" e "150%") e o R9 passou (em tela cheia, só o Ctrl+Alt+Del não chega à página); o teste das teclas achou um caso que a Tarefa 5 precisa resolver antes de implementar. **O G6, o G7 e o G8 passaram em 2026-12-11** (R10, R1, R2, R3 e R4). **O Portão 0 fechou em 2026-12-11 e o dono confirmou o começo da etapa 1.** **Etapa 1: as Tarefas 1 a 7 (lógica pura) foram concluídas em 2026-12-11, e a 8 (programa, HTTPS e login), a 9 (peças de vídeo), a 10 (mouse, teclado e energia) e a 11 (conexão de trabalho) também**, no pacote `crates/remdesk-host-core`. **A 12 (a página) passou no S25 pelo 5G (46 ms); faltam os testes no notebook. O código da 14 (serviço e ajudante) e da 15 (troca de ambiente), da etapa 2, foi adiantado a pedido do dono e conferido no modo dividido; falta instalar o serviço (Tarefa 17).** **Etapa 2: o serviço foi instalado em 2026-12-11 e passou nos aceites 13 a 17; a revisão final foi feita e as correções estão no ar. Faltam o aceite 18 (três dias de uso normal, até 2026-12-14 à noite) e o 19 (desinstalar). O ramo `fase2-controle` foi juntado ao `main` em 2026-12-12, por decisão do dono.** O protótipo do Portão 0 foi apagado
+
+## Tarefas
+
+  - **Etapa 1, Tarefa 1 (senha e limite de tentativas): concluída em 2026-12-11.** Primeiro código de produto da fase 2, no pacote novo `crates/remdesk-host-core` (lógica pura, sem Windows nem rede; entra no `cargo test --workspace`).
+    - `password.rs`: o resumo da senha é Argon2id no formato de texto `$argon2id$...`, com sal aleatório e os parâmetros padrão da biblioteca. Senha nova com no mínimo 10 letras (contadas como letras, não bytes) e no máximo 1024 bytes; acima disso é recusada sem calcular nada. `verify_password` devolve `Ok`, `Wrong`, `NotSet` (nenhuma senha definida) ou `Corrupt` (resumo ilegível): os dois últimos nunca deixam entrar.
+    - `limiter.rs`: por aparelho (`DeviceId`, o identificador estável do Tailscale), erros 1 a 4 não bloqueiam, o 5º bloqueia 60 s e cada erro seguinte dobra o bloqueio até 900 s; o tempo de espera é arredondado para cima. A senha certa zera só o contador daquele aparelho. Fica só na memória. Quem chama consulta o bloqueio **antes** de conferir a senha (vale para a Tarefa 8).
+    - **Biblioteca nova:** `argon2` 0.6.0 (escolhida pelo `cargo add`), com `password-hash`, `blake2`, `getrandom` e outras pequenas; a árvore inteira é MIT ou Apache-2.0. Não pediu ferramenta nova.
+    - **Testes:** 8 no pacote novo; `cargo test --workspace` passa com 90, 5, 13 e 8. `cargo clippy -p remdesk-host-core --all-targets -- -D warnings` e `cargo fmt --check` limpos nesse pacote.
+  - **Etapa 1, Tarefa 2 (identidade e origem): concluída em 2026-12-11.** No mesmo pacote.
+    - `identity.rs`: lê a resposta do `tailscale whois --json` (identificador estável, nome sem o ponto final, login e se tem tag; qualquer resposta fora do formato vira "aparelho desconhecido"). A regra de entrada, nesta ordem: endereço local (`127.0.0.1`, `::1`) só no modo de desenvolvimento; o endereço do próprio desktop é recusado antes de olhar o whois (porque o whois do desktop responde); sem whois, com tag ou de outro login (sem diferenciar maiúsculas), recusa. O aparelho admitido é identificado pelo identificador estável do Tailscale.
+    - `origin.rs`: o cabeçalho `Host` só vale com o nome exato da máquina, com ou sem a porta certa (nunca o IP); o `Origin` ausente só vale onde não é obrigatório, e o valor `null` é sempre recusado.
+    - **Escolhas do agente, não previstas no plano:** o `Origin` também é comparado sem diferenciar maiúsculas; uma chave `Tags` do whois que não seja uma lista conta como "tem tag" (recusa).
+    - **Biblioteca nova:** `serde_json` 1.0.157 (a mesma da fase 1); licenças MIT, Apache-2.0 ou Unlicense/MIT.
+    - **Testes:** 16 no pacote; `cargo test --workspace` passa com 90, 5, 13 e 16; clippy e fmt limpos no pacote.
+  - **Etapa 1, Tarefa 3 (sessão e uma conexão por vez): concluída em 2026-12-11.** `session.rs`, no mesmo pacote.
+    - Existe no máximo uma sessão. Ela nasce com a senha certa e recebe a conexão da página pelo código da sessão (sorteado pela Tarefa 8, guardado só na memória da página), comparado sem vazar tempo.
+    - Sem conexão, o código vale por até 300 s, contados da abertura ou da última queda; com a conexão aberta, não vence. Uma segunda conexão com o mesmo código substitui a primeira.
+    - Uma sessão nova (outro aparelho, ou o mesmo com a senha de novo) derruba a anterior, e **a anterior não volta sozinha**. O fechamento atrasado de uma conexão antiga não mexe na nova.
+    - **Escolha do agente:** uma sessão vencida é apagada na primeira tentativa recusada.
+    - **Biblioteca nova:** `subtle` 2.6.1 (BSD-3-Clause, sem dependências).
+    - **Testes:** 21 no pacote; `cargo test --workspace` passa com 90, 5, 13 e 21; clippy e fmt limpos no pacote.
+  - **Etapa 1, Tarefa 4 (monitores e posição do mouse): concluída em 2026-12-11.** `geometry.rs`, no mesmo pacote.
+    - A página manda a posição como fração do monitor mostrado (0 a 65535); o programa converte em pixel físico do desktop e, para o Windows, em posição absoluta na área que junta os dois monitores (que começa em x = −1920, por causa do monitor 2 à esquerda). Contas em 64 bits, com arredondamento.
+    - Monitor pedido que sumiu: vale o principal. Posição num monitor que não existe é descartada (nunca clica fora do lugar). Monitor de 1 pixel não divide por zero.
+    - **Escolha do agente:** sem monitor marcado como principal, vale o primeiro da lista.
+    - **Biblioteca nova:** `serde` 1.0.230 (a mesma da fase 1). A árvore ganhou a licença Unicode-3.0 do `unicode-ident`, que é permissiva (o pacote já vinha na fase 1).
+    - **Testes:** 26 no pacote; `cargo test --workspace` passa com 90, 5, 13 e 26; clippy e fmt limpos no pacote.
+  - **Etapa 1, Tarefa 5 (teclas, AltGr e nenhuma tecla presa): concluída em 2026-12-11.** `keys.rs` e `pressed.rs`, no mesmo pacote.
+    - `keys.rs`: tabela com as 107 teclas de um teclado comum (o americano mais as três do ABNT2), do nome que o navegador dá (`KeyA`, `ArrowUp`) para o código que o Windows recebe. Regra: tecla morta (acento) é ignorada; um caractere sem Ctrl, Alt nem Windows, ou com AltGr, vai como texto (só ao apertar); o resto vai como tecla, pela posição. No modo "pela posição" (telas seguras) tudo vai como tecla.
+    - `pressed.rs`: guarda o que a conexão deixou apertado no desktop. Soltar o que não está apertado não gera nada; "soltar tudo" (foco perdido, conexão caída, troca de sessão) solta cada tecla e botão uma vez só. Um caractere de AltGr solta antes o Alt e depois o Ctrl, para o Windows não tomar o texto como atalho nem abrir a barra de menus.
+    - **Escolhas do agente:** a lista das 107 teclas virou teste concreto, que confere também que nenhum código se repete; `Pause` e `NumLock` seguem a convenção do Windows (mesmo código, o NumLock com o prefixo estendido), a conferir à mão na Tarefa 10; "soltar tudo" solta do último apertado para o primeiro. **Aviso para a Tarefa 12:** depois de um acento, a página manda o texto do evento `input` e não manda o caractere da tecla seguinte, senão ele sairia duas vezes.
+    - **Testes:** 37 no pacote; `cargo test --workspace` passa com 90, 5, 13 e 37; clippy e fmt limpos no pacote. Nenhuma biblioteca nova.
+  - **Etapa 1, Tarefa 6 (nada de fila, qualidade e tela parada): concluída em 2026-12-11.** `pacing.rs`, no mesmo pacote.
+    - A captura guarda só a imagem mais nova (as trocadas são contadas); nada novo é comprimido enquanto o quadro anterior não saiu pela rede. Se um quadro levou mais que um intervalo para sair, a taxa cai 30% (piso de 1.000 kbit/s); 30 quadros rápidos seguidos (até meio intervalo) sobem a taxa 10% (teto de 30.000 kbit/s); começa em 8.000 kbit/s.
+    - Com a tela parada há 300 ms, vai uma imagem exata, uma vez por parada; depois, um sinal de vida a cada 1 s.
+    - **Escolha do agente:** o envio da imagem exata também conta como sinal de vida.
+    - **Testes:** 43 no pacote; `cargo test --workspace` passa com 90, 5, 13 e 43; clippy e fmt limpos. Nenhuma biblioteca nova.
+  - **Etapa 1, Tarefa 7 (mensagens, configuração, registro de acessos e espera pela rede): concluída em 2026-12-11.** Com ela, **a lógica pura da etapa 1 (Tarefas 1 a 7) está pronta.**
+    - `proto.rs`: as mensagens entre a página e o desktop. Controle em texto (JSON com o campo `t`: mouse, botão, roda, tecla, texto pronto, foco perdido, monitor, quadro completo, Ctrl+Alt+Del e Bloquear, ping); vídeo, imagem exata e desenho do ponteiro em binário, com um cabeçalho de 10 bytes. Mensagem maior que 16 KB, fora do formato ou com texto de mais de 256 letras é erro, nunca derruba o programa.
+    - `config.rs`: a configuração (nome da máquina, login do dono, porta 443 por padrão, modo de desenvolvimento); nome ou dono vazios são recusados; o serviço nunca aceita o modo de desenvolvimento.
+    - `accesslog.rs`: o registro de acessos, uma linha por evento, e o resumo da tela de senha (último acesso e senhas erradas desde então; linha estragada é pulada).
+    - `listen.rs`: quando e onde escutar: espera o Tailscale ter endereço (tenta de 2 em 2 s, sem desistir), depois o certificado, e só então escuta no endereço do Tailscale; no modo de desenvolvimento, só em `127.0.0.1:8770`. Nunca devolve outro endereço.
+    - **Escolhas do agente:** a hora do registro é em segundos desde 1970; sem nenhum acesso registrado, a tela conta todas as senhas erradas.
+    - **Testes:** 53 no pacote; `cargo test --workspace` passa com 90, 5, 13 e 53; clippy e fmt limpos. Nenhuma biblioteca nova.
+  - **Etapa 1, Tarefa 8 (o programa, o HTTPS e o login): concluída em 2026-12-11.** Pacote novo `crates/remdesk-host`, programa `remdesk`. O detalhamento ficou no plano, no começo da Tarefa 8.
+    - **Uso:** `remdesk run --config <arquivo.json> [--data-dir <pasta>]` e `remdesk set-password [--data-dir <pasta>]`. A pasta padrão é `%LOCALAPPDATA%\RemDesk`, com `senha.txt` (só o resumo), `acessos.log` e `cert\`. A senha é lida duas vezes, sem eco num console; com a entrada redirecionada, lê duas linhas. Nunca vai pela linha de comando.
+    - **Como funciona:**
+      - O HTTPS é feito pelo próprio programa, com o mesmo desenho do protótipo (sem `axum-server`). Cada conexão é aceita à parte e o Tailscale é consultado **antes do HTTPS**.
+      - O roteador confere de novo, em toda rota, a identidade, o `Host` e o `Origin`.
+      - Login: `POST /api/login`. O código da sessão vai como subprotocolo `t.<código>` na abertura do WebSocket (`/api/session`), e a recusa acontece antes de a conexão existir.
+      - Um login novo derruba a conexão anterior de verdade (`taken_over`).
+      - O certificado é conferido de novo a cada 12 h.
+      - Ao iniciar, um aviso se alguma placa estiver com `WeakHostReceive` ligado (lido pela API do Windows; hoje nenhuma está).
+      - Nesta tarefa a conexão de trabalho só faz ping e pong; a tela vem na Tarefa 9.
+    - **Bibliotecas novas:** `rustls` e `tokio-rustls` com `ring` (o `aws-lc` não entrou), `async-trait`, `getrandom` e `windows`; nos testes, `tokio-tungstenite`, `futures-util` e `tower`. Licenças MIT, Apache, ISC ou BSD; nada GPL; nenhuma ferramenta nova.
+    - **Duas falhas achadas na revisão do próprio agente e corrigidas, com teste que falhou antes:** (1) 20 senhas erradas mandadas ao mesmo tempo pelo mesmo aparelho eram todas conferidas antes de o primeiro erro contar; agora um login espera o outro (conferir o limite, a senha e anotar o erro é um passo só), e só 5 são conferidas. (2) Se o Tailscale não informasse os endereços do desktop, o próprio desktop seria aceito (o whois dele responde com o login do dono); agora o endereço onde o programa escuta sempre conta como o do próprio desktop.
+    - **Testes:** 15 no pacote, mais 1 no núcleo (`SessionManager::accepts`, que confere o código sem mexer na sessão). `cargo test --workspace` passa com 90, 5, 13, 15 e 54; clippy e fmt limpos.
+    - **Conferido à mão no modo de desenvolvimento**, no navegador embutido, com pasta e senha de teste aleatória na pasta temporária da sessão:
+      - escuta só em `127.0.0.1:8770`;
+      - senha errada: "Senha incorreta.";
+      - senha certa: conectou;
+      - segunda aba: derrubou a primeira ("Outro aparelho assumiu a conexão.");
+      - "Último acesso" e "senhas erradas desde então" certos.
+    - **Achado e corrigido:** com o Tailscale desligado, `tailscale ip -4` devolve o endereço antigo e o programa desistia (erro 10049 ao escutar). Agora o endereço vem do `tailscale status --json`, só com o Tailscale conectado, e a escuta que falha vira espera (conferido: 12 s esperando, sem sair).
+    - **O Tailscale do desktop estava desligado de novo às 18:29** (`WantRunning: false`, como às 13:15). Ninguém sabe quem desliga. O agente o religou às 18:34, com o "pode religar" do dono.
+    - **Modo de verdade conferido às 18:34:**
+      - escuta só em `100.111.150.85:443`;
+      - certificado pronto em 1 s;
+      - aberta deste desktop, a página foi recusada antes do HTTPS (`OwnMachine`);
+      - **no S25 a página abriu por HTTPS sem aviso**, com "RemDesk · DESKTOP-AIR" (print do dono).
+      O programa foi encerrado e a pasta de teste foi apagada.
+    - **Para a Tarefa 9:** uma conexão que morre calada nunca se desliga; o sinal de vida tem de fechar a conexão cuja página ficou muda.
+    - **Escolhas do agente:** sem `axum-server`; o registro grava `connect` e `disconnect` na abertura e no fechamento da conexão de trabalho; no modo de desenvolvimento a página só vale por `127.0.0.1:8770`; o modo de verdade exige o Tailscale `Running`.
+  - **Etapa 1, Tarefa 9 (captura, compressor, imagem exata e ponteiro): concluída em 2026-12-11**, com uma conferência faltando (ver o fim do item). Só as peças; a ligação com a conexão é a Tarefa 11 e a página é a 12.
+    - **Código** em `crates/remdesk-host`:
+      - `capture.rs`: a captura (Desktop Duplication); cada monitor é identificado pelo nome do Windows.
+      - `encode.rs`: o H.264 da placa pelo Media Foundation, com a conversão de cor na placa.
+      - `refine.rs`: a imagem exata em PNG.
+      - `pointer.rs`: o desenho do ponteiro; os pontos de "inverter" viram pretos com contorno branco.
+      - `h264.rs`: lê o quadro completo e o codec.
+      - `diag.rs`: o comando `remdesk diag-video [--monitor N] [--seconds S]`, que confere tudo só na memória.
+      O programa se declara ciente da escala de cada monitor.
+    - **Medido:**
+      - monitor 2 em (−1920, −164); os dois monitores em SDR;
+      - compressão em 5,7 ms (monitor 1) e 4,2 ms (monitor 2);
+      - **a taxa muda com o compressor rodando** (quadro completo de 94 KB a 8000 kbit/s e de 19 KB a 2000 kbit/s);
+      - a imagem exata volta idêntica do PNG;
+      - o ponteiro tem a ponta sempre dentro do monitor, e todos os desenhos deste desktop são coloridos de 41x39 (provável ponteiro aumentado nas configurações do Windows).
+    - **Testes:** 25 no pacote; clippy limpo. Biblioteca nova: `png` (MIT ou Apache).
+    - **Mudar a resolução com o programa rodando: passou** (com o dono, às 19:05): a captura do monitor 2 caiu e se refez em menos de 1 s, já em 1920x1080, e depois de volta em 1920x1200; o compressor foi recriado com o tamanho novo, sem falha.
+    - **Sem conferir:** vídeo protegido. A imagem exata com a tela parada não aconteceu naturalmente, porque os monitores nunca param enquanto o agente trabalha (indicador do Claude no 1; algo se mexe no 2).
+  - **Etapa 1, Tarefa 10 (mouse, teclado e acordar a tela): concluída em 2026-12-11.** Só as peças; a ligação com a conexão é a Tarefa 11.
+    - **Código** em `crates/remdesk-host`:
+      - `inject.rs`: traduz o que a página pede em eventos do Windows e os manda por `SendInput`. Tecla pelo código de varredura, texto como caractere, mouse em posição absoluta na área dos dois monitores, botões e roda.
+      - `power.rs`: enquanto alguém está conectado, pede sistema e tela acordados, e devolve ao desconectar; não muda configuração de energia. Também acorda a tela com o ponteiro andando 1 ponto e voltando (decisão do R8).
+      - `remdesk diag-input --cantos | --texto | --altgr | --soltar | --roda | --acordar` (conferência à mão).
+    - **Unidade da roda, escolha do agente:** a página manda em unidades do Windows (120 por dente), com o sentido do navegador; o programa limita a 10 dentes por mensagem.
+    - **Conferido:**
+      - o ponteiro cai no pixel certo nos cantos e no centro dos dois monitores;
+      - a frase com acentos e o `Teste` com Shift chegaram certos no Bloco de Notas;
+      - o AltGr+e deu `é` sem marcar a barra de menus;
+      - o Ctrl apertado é solto quando a conexão cai;
+      - a roda chega à janela sob o ponteiro.
+    - **Testes:** 31 no pacote; clippy limpo; nenhuma biblioteca nova.
+    - **Não conferido:** outra escala de tela, monitores de fato dormindo e programa aberto como administrador (só com o serviço).
+  - **Etapa 1, Tarefa 11 (a conexão de trabalho): concluída em 2026-12-11.** As peças das Tarefas 9 e 10 estão ligadas à conexão; falta a página que desenha a tela (Tarefa 12).
+    - **Como funciona:**
+      - **Thread de vídeo própria** (`pipeline.rs`):
+        - comprime só quando o lote anterior já saiu pela rede, no máximo 60 quadros por segundo, e guarda só a imagem mais nova;
+        - manda `Hello`, `VideoConfig` antes do primeiro quadro de cada compressor, o ponteiro, a imagem exata com a tela parada (PNG feito fora da thread) e o sinal de vida.
+      - **Conexão dividida em leitura e escrita** (`server.rs`):
+        - o mouse e o teclado entram em ordem, por um caminho só;
+        - um Ping do WebSocket a cada 5 s; fecha se nada chegar em 15 s ou se um envio não sair em 20 s;
+        - ao sair por qualquer caminho, solta o que a conexão apertou e devolve o pedido de tela acordada; ao conectar, acorda a tela.
+      - **Testes sem mexer no desktop:** o programa usa um `Desk` (captura, compressor, injetor, energia); os testes usam um falso.
+    - **Escolhas do agente:** os botões Ctrl+Alt+Del e Bloquear ainda não fazem nada (Tarefas 15 e 16); o tempo de saída da imagem exata não conta para a taxa.
+    - **Limite conhecido, para a Tarefa 13:** "o envio saiu" quer dizer que o Windows aceitou os bytes, não que chegaram ao navegador.
+    - **Revisão do agente, com correções e testes:** o tempo de compressão contava como rede lenta; o mouse não seguia quando o monitor mostrado sumia; e a conexão nova podia ficar sem vídeo se a antiga ainda segurasse a captura. Os três foram corrigidos, e a conexão calada ganhou teste.
+    - **Para a Tarefa 12:** a página manda também o próprio ping a cada poucos segundos, porque numa rede lenta o Pong do WebSocket fica atrás das imagens.
+    - **Testes:** 46 no pacote; clippy limpo; suíte inteira verde. Biblioteca nova: `futures-util` (MIT ou Apache).
+    - **Conferido à mão no modo de desenvolvimento, com o desktop de verdade** (só contando mensagens, sem mouse nem teclado): mensagens na ordem certa; troca para o monitor 2 e pedido de quadro completo funcionando; a conexão ficou aberta 24 s com a página calada; cerca de 30 quadros por segundo a uns 8.800 kbit/s. Com um segundo login, a primeira conexão recebeu `taken_over` e a segunda recebeu o primeiro quadro em 127 ms.
+  - **Etapa 1, Tarefa 12 (a página): código pronto em 2026-12-11; faltam os testes no notebook.** Arquivo `crates/remdesk-host/assets/index.html`, que substitui a página mínima da Tarefa 8.
+    - **O que a página faz:**
+      - mostra a tela por WebCodecs e põe a imagem exata por cima;
+      - barra com Monitor, Bloquear, Tela cheia e `⋯`, que se esconde em tela cheia e volta com o ponteiro no alto;
+      - tamanhos ajustado, real, 125% e 150%, e pinça no celular;
+      - ponteiro com o desenho do desktop;
+      - teclado com a regra da tecla morta, e o teclado do celular;
+      - toque: clique, toque longo para o botão direito, dois dedos para a roda e um dedo para arrastar a vista;
+      - reconexão sozinha por até 300 s; quando o programa reinicia, pede a senha;
+      - painel de diagnóstico.
+      O botão **Bloquear** funciona (`LockWorkStation`).
+    - **Conferido no navegador embutido** (sem mouse nem teclado): senha, imagem, troca de monitor, tamanhos, "Sem contato com o desktop.", reconexão, senha depois de reiniciar o programa e troca de aparelho.
+    - **Conferido pelo dono no S25, pelo 5G, em 2026-12-11 às 20:00**, com o programa de verdade e uma **senha temporária que o próprio dono pediu** (ficou numa pasta à parte e foi apagada às 20:20):
+      - a imagem apareceu "na hora";
+      - toque, toque longo, pinça e teclado do celular funcionaram (estes dois depois de uma correção);
+      - **atraso de 46 ms (comando 12 + imagem 35), 30 quadros por segundo e 8,2 Mbit/s.** O dono: "já dá pra jogar um fps".
+    - **Conferido pelo dono no notebook em 2026-12-11, à noite** (Chrome e Edge, mesmo Wi-Fi, pelo Tailscale, senha temporária apagada no fim): clique no lugar em 150%, roda pelo touchpad, desenho do ponteiro, Ctrl não fica preso, Alt+Tab em tela cheia, teclas mortas (á, 'f, ã, ç, ü), e o diagnóstico com 9 ms e 38 quadros por segundo. O dono: "tudo funcionando perfeitamente".
+    - **Corrigido nesse teste:** o Print Screen não chegava ao desktop (o Windows só avisa o navegador quando a tecla é solta); agora a página manda apertar e soltar, e o menu ⋯ tem "Print Screen no desktop".
+    - **Visto uma vez e não repetido:** mudar a escala do monitor 1 para 125% com a conexão aberta fez o dono "perder o controle" por um momento; na segunda vez funcionou, e o registro não mostra erro.
+    - **Falta:** a roda com dois dedos no celular.
+    - **Não usar o "Bloquear" antes do serviço (etapa 2):** o programa comum não mostra a tela de bloqueio, e não daria para desbloquear de longe.
+    - **Pedia a senha toda vez que o dono voltava ao navegador do celular** (relato do dono, 2026-12-11): o Chrome do Android recarrega a aba em segundo plano, e a página guardava o código da sessão só na memória. **Mudado com o "pode mudar" do dono:** o código fica também na memória da aba (`sessionStorage`); se a aba recarregar, ela volta sozinha. Continua pedindo a senha: aba nova, outro aparelho, mais de 5 minutos depois da queda, programa reiniciado e troca de aparelho. Conferido no navegador embutido: recarregar a página voltou direto para a tela, com imagem. Ainda não conferido no S25.
+  - **Etapa 1, Tarefa 13 (aceite da etapa 1): começou em 2026-12-11, às 22:00.**
+    - **Feito pelo agente:** testes do projeto inteiro verdes (90, 5, 13, 69 e 61); clippy dos pacotes da fase 2 limpo (o do projeto inteiro só acusa o aviso antigo de `wol.rs:32`). Aceite 3: pela rede de casa (`192.168.31.200:443`) e por `127.0.0.1:443` a conexão é recusada, e aberta do próprio desktop pelo nome é recusada antes do HTTPS. Aceite 4: coberto pelo teste do roteador (5ª errada bloqueia, a certa do mesmo aparelho é recusada, outro aparelho entra). Aceites 5, 7, 9 e 10 já conferidos na Tarefa 12.
+    - **Já feitos pelo dono na Tarefa 12:** 1 (notebook no Wi-Fi, 9 ms), 8 (acentos) e 11 (S25 pelo 5G, 46 ms).
+    - **Regra de firewall do produto: não criada** (ajuste 6 do G9.3, confirmado pelo dono).
+    - **Feito com o dono, das 22:06 às 22:20:** ele definiu a senha definitiva do RemDesk no terminal dele (o agente não viu; a configuração fica em `%LOCALAPPDATA%\RemDesk\config.json`). Aceite 3 (Tailscale desligado no aparelho: não abre). Aceite 6 (cronômetro continuou com a aba fechada). **Aceite 2 e R11 passaram:** notebook pelo 5G do S25, caminho direto do Tailscale (29 ms), **atraso de 55 ms** (comando 27 + imagem 28), e o dono: "nem dá pra sentir diferença do wifi".
+    - **Todos os aceites da etapa 1 passaram.** Falta o dono confirmar o começo da etapa 2 (instalar o serviço, Tarefa 17, é ponto de autorização).
+  - **Etapa 2, Tarefa 17 (instalar e desinstalar): o serviço foi instalado em 2026-12-11, às 22:35, com o "pode instalar" do dono.**
+    - `remdesk install` e `remdesk uninstall` (`install.rs`), rodados como administrador. Instalar copia o programa para `C:\Program Files\RemDesk\remdesk.exe`, cria `C:\ProgramData\RemDesk` só para o sistema e os administradores (o agente não consegue ler: os registros do serviço, `remdesk.log` e `ajudante.log`, só se leem elevado), mostra o nome e o login do Tailscale para o dono confirmar, copia o resumo da senha do programa comum e cria o serviço `RemDesk` (conta do sistema, início automático, reinício em 5, 10 e 60 s, também depois de erro). Sem regra de firewall. Reinstalar troca só o programa e mantém a configuração, a senha e o certificado.
+    - **Conferido de fora:** `ImagePath` = `"C:\Program Files\RemDesk\remdesk.exe" service` (entre aspas), `LocalSystem`, início automático; dois `remdesk.exe` (o serviço na sessão 0 e o ajudante na sessão 1); escuta só em `100.111.150.85:443`.
+    - **A primeira tentativa não instalou:** a janela passava a saída por outro programa e a pergunta do dono não leu a resposta; e a pasta de dados era criada antes da pergunta. Corrigido (a pergunta vem antes de tudo; a instalação nova recria a pasta) e instalado na segunda.
+    - **Para desinstalar:** num PowerShell de administrador, `& "C:\Program Files\RemDesk\remdesk.exe" uninstall` (apaga o serviço e as duas pastas). O aceite 19 ainda não foi feito.
+    - **Aceites da etapa 2 feitos pelo dono no notebook, em 2026-12-11 à noite:** pelo serviço, a tela e o vídeo do monitor 2 com 10 ms e 41 quadros por segundo; **15 (Bloquear e desbloquear de longe com o PIN): passou; 14 (janela de permissão aparece na página e dá para responder): passou** (ele respondeu "Sim" e o Bloco de Notas abriu como administrador). **16 (sair da conta): passou** (a página mostrou a tela de login em uns 2 a 3 s, sem pedir de novo a senha do RemDesk, e o dono entrou na conta pela página). **17 (reiniciar): passou** (o dono reiniciou pela página às 22:48, sem tocar no desktop; o Windows ligou às 22:48:30, o serviço e o ajudante subiram 25 s depois, escutando só no endereço do Tailscale; a página voltou, pediu a senha do RemDesk e mostrou o PIN do Windows, e o dono entrou pela página). **13 (ligar de longe e entrar pela tela de login): passou** (o dono desligou pela página com `shutdown /s /t 0` e ligou pela página do S22; a página do S22 mostrou "ligado" em uns 40 s; o Windows ligou às 22:57:28, o serviço e o ajudante subiram às 22:57:50, escutando só no endereço do Tailscale; a página do RemDesk ficou alguns segundos carregando e depois mostrou a tela de login, e o dono entrou pela página, sem tocar no desktop). **18 (três dias de uso normal): começou em 2026-12-11, 22:57:50.** Por decisão do dono (ele desliga o desktop toda noite), o aceite passou de "três dias seguidos ligado" para "três dias de uso normal, desligando à noite". No fim (a partir de 2026-12-14 à noite), conferir sem elevar no registro do Windows (`System`, origem `Service Control Manager`): nenhum evento 7031 ou 7034 do serviço `RemDesk` desde 2026-12-11 22:57, e o serviço subindo a cada início do Windows (eventos 7036 "RemDesk … em execução" depois de cada evento 6005 do `EventLog`). O `remdesk.log` em `C:\ProgramData\RemDesk` só se lê elevado. Falta 19 (desinstalar).
+  - **Etapa 2, Tarefa 14 (serviço e ajudante): código adiantado em 2026-12-11, a pedido do dono ("pode adiantar"), antes do aceite da etapa 1. Nada foi instalado.**
+    - **Como ficou:** o serviço (conta do sistema) guarda a rede, a senha e a conexão com a página; o ajudante (`remdesk helper`, o mesmo programa) roda na sessão que está na tela e faz captura, vídeo, mouse e teclado. Os dois conversam por um named pipe que só a conta do sistema abre; o serviço só aceita o processo que o vigia ligou, e o ajudante confere quem está do outro lado.
+    - **O vigia** liga outro ajudante se ele morrer ou a sessão mudar; a conexão com a página não cai, e as teclas que o anterior deixou apertadas são soltas.
+    - **O relógio** passou a ser o do Windows (`QueryPerformanceCounter`), o mesmo nos dois processos, para o atraso da página continuar certo.
+    - **Modo dividido para testar sem serviço:** `remdesk run --config <arquivo> --split` (o ajudante é um processo comum da mesma conta; o canal só aceita essa conta).
+    - **Conferido no modo dividido**, com o desktop de verdade e senha de teste apagada depois: imagem pelo canal, 8 ms de atraso e 41 quadros por segundo; ajudante morto → outro em cerca de 1 s, mesma conexão; programa principal morto → o ajudante saiu sozinho.
+    - **Não provado (precisa do serviço instalado, Tarefa 17, com autorização do dono):** a entrada do serviço, o lançamento do ajudante na sessão da tela com a conta do sistema e a troca de sessão. O registro do serviço vai para `C:\ProgramData\RemDesk\remdesk.log` e o do ajudante para `ajudante.log`, na mesma pasta.
+    - **Bibliotecas novas:** `windows-service` 0.8.1 e `widestring` 1.2.1 (MIT ou Apache-2.0). **Testes:** 61 no núcleo e 60 no programa; clippy e fmt limpos nos dois pacotes.
+    - **Achado e corrigido com teste:** o número de cada ajudante voltava a 1 quando o anterior se desligava, e a confirmação de um lote antigo abria o portão do novo.
+    - **Revisão do revisor (advisor), com correções e testes que falharam antes:** (1) numa troca de aparelho, um lote da conexão antiga podia chegar à nova antes do `hello` dela; agora cada "começar" tem um número de rodada que volta no fim de cada lote, e lote de rodada velha é descartado; cada lote sai do ajudante num pedaço só. (2) O "Parar" do Windows só valia com o programa já escutando; agora vale em qualquer ponto (inclusive esperando o Tailscale), com 5 s para as conexões fecharem. (3) O canal desistia se não conseguisse abrir uma ponta; agora tenta de novo. (4) Um ajudante que morre logo ao ligar era religado a cada 0,5 s; agora o vigia espera 2, 4, 8… até 30 s.
+    - **Conferido também no modo dividido:** segundo login com o primeiro vendo a tela: a primeira aba mostrou "Outro aparelho assumiu a conexão." e a segunda recebeu a tela com os 2 monitores.
+    - **Não provado, além do serviço instalado:** o "Parar" do Windows de verdade (só com o serviço).
+  - **Etapa 2, Tarefa 15 (troca de ambiente: login, bloqueio, UAC): código e testes em 2026-12-11, a pedido do dono ("pode seguir"). Nada foi instalado.**
+    - O ajudante olha o ambiente à vista a cada 250 ms e, quando ele muda, recomeça o vídeo nele; a página recebe um `hello` novo. Mouse, teclado e o "acordar a tela" saem por uma thread presa ao ambiente à vista (`desktop.rs`).
+    - Nas telas seguras as teclas vão pela posição, e a barra da página mostra "Tela de senha: o teclado é o do desktop.". Texto pronto (teclado do celular) continua indo como texto.
+    - **Testes:** 68 no programa e 61 no núcleo; dois testes novos que falham sem a mudança. Conferido no modo dividido só com imagem (captura no ambiente `Default`).
+    - **Revisão (advisor):** na troca de ambiente, uma confirmação do vídeo antigo liberava um lote a mais no novo; corrigido com teste que falhou antes. O "Bloquear" passou a sair pela mesma fila das teclas. O diagnóstico de mouse e Ctrl usa o caminho novo e foi conferido neste desktop: 0 posições diferentes nos dois monitores (três vezes) e o Ctrl solto.
+    - **Não provado:** tudo isso nas telas seguras de verdade, que só o serviço instalado alcança (Tarefa 17). As Tarefas 14 e 15 são duas camadas de código que só o serviço instalado prova.
+    - **Para quem rodar testes:** `cargo test -p remdesk-host -p remdesk-host-core` roda só os da fase 2. O `cargo test --workspace` roda também os da fase 1, que escutam em `0.0.0.0` e fazem o Windows mostrar o aviso do firewall; se ele aparecer, responder **Cancelar**.
+  - **Etapa 2, Tarefa 18 (revisão e entrega): em curso em 2026-12-11, à noite.**
+    - **Feito:** o protótipo do Portão 0 foi apagado (do repositório e a pasta de compilação, 1,4 GB) e o `exclude` saiu do `Cargo.toml` (commit `fa2b534`).
+    - **Revisão independente do ramo inteiro (a única da fase 2), feita por um segundo leitor de IA:** veredito "pronto para juntar, com correções". Sólidos: a recusa de quem não é o dono antes do HTTPS, a senha, a sessão, o canal com o ajudante e as teclas presas. Corrigido no commit `02832df`, cada um com teste que falhou antes:
+      1. **Crítico: o instalador copiava para o serviço (conta do sistema) um programa que outra conta deste Windows podia ter trocado.** A pasta `D:\` dá "Usuários autenticados: Modificar" por herança a `D:\IA\RemDesk` e ao `target\release`, e existem outras contas locais (`CodexSandboxOffline` e `CodexSandboxOnline`). Agora o `install` abre o programa sem deixar ninguém escrever, confere o dono e a lista de permissões no próprio arquivo aberto e lê o conteúdo por esse mesmo acesso; se outra conta puder alterá-lo, recusa sem mudar nada. O `icacls` (chamado pelo nome) saiu.
+      2. **A pasta de dados podia ser criada por outra conta no meio da instalação** (e o dono de uma pasta sempre consegue mudar as permissões dela). Agora ela nasce já trancada, numa chamada só (dono: administradores; acesso: só o sistema e os administradores), a instalação recusa se outra conta a criou antes, e na reinstalação a pasta mantida é conferida antes de ser usada.
+      3. **Desinstalar parava antes de apagar os dados** (o programa que roda o `uninstall` não se apaga a si mesmo). Agora apaga primeiro `C:\ProgramData\RemDesk` e, se `C:\Program Files\RemDesk` não sair, marca para sair no próximo reinício.
+      4. **O serviço avisava "parado" antes de o ajudante sair**, e uma reinstalação logo depois podia falhar e deixar o serviço parado. Agora ele espera o ajudante sair; a instalação tenta copiar por até 30 s e, se falhar, liga de novo o serviço antigo.
+      5. **O Espaço ia como texto**, e botões, caixas de marcar e players reagem à tecla. Agora vai como tecla.
+    - **Reinstalado com as correções em 2026-12-11, às 23:50, com o "pode reinstalar" do dono:** o instalador novo aceitou o programa compilado (depois de a pasta do projeto ser fechada), conferiu e manteve a pasta de dados, parou o serviço antigo, copiou e iniciou o novo, sem erro. Conferido: o programa em `C:\Program Files\RemDesk` é igual ao compilado; serviço (PID 15412, sessão 0) e ajudante (PID 39176, sessão 1) desde 23:50:14; escuta só em `100.111.150.85:443`. **Ainda não provados:** criar a pasta trancada do zero (só numa instalação nova) e a desinstalação nova (aceite 19). O aceite 18 segue contando: uma parada pedida não é queda. **Conferido pelo dono no notebook logo depois:** a página voltou e o Espaço marcou e desmarcou uma caixa de marcar no desktop.
+    - **Consequência para o dono:** com as permissões de hoje, **o instalador recusa o programa compilado em `D:\IA\RemDesk\target\release`**. Antes da próxima reinstalação é preciso tirar "Usuários autenticados" da pasta `D:\IA\RemDesk` (o dono da pasta é a conta `airod`) ou instalar de uma pasta só dos administradores. **Atenção:** se o Codex usa as contas `CodexSandbox…` para escrever no projeto, isso pode impedir o Codex de escrever aqui. **Feito em 2026-12-11, com o "pode tirar" do dono:** a pasta `D:\IA\RemDesk` deixou de herdar as permissões de `D:\` e ficou com administradores, sistema e `airod` (total) e "Usuários" (só ler); "Usuários autenticados" saiu. Conferido: nenhum dos 27.060 arquivos do projeto dá permissão a "Usuários autenticados", e o `target\release\remdesk.exe` tem dono `airod`, que o instalador aceita. As contas `CodexSandboxOffline` e `CodexSandboxOnline` continuam ativas e agora só leem o projeto: **se o Codex não conseguir mais escrever aqui, é por isso** (para devolver: `icacls D:\IA\RemDesk /inheritance:e`, o que também reabre a falha). O serviço já instalado não foi afetado (está em `C:\Program Files`, que só os administradores alteram).
+    - **Achados menores, anotados e não corrigidos** (lista completa no registro do plano, `.superpowers/sdd/…/progress.md`): uma abertura de conexão que falha deixa a sessão sem vencer; soltar uma tecla com o menu ⋯ aberto; fora da tela cheia, Win ou Alt+Tab do notebook ainda tocam o Win ou o Alt no desktop; o clique durante a troca de monitor; `set-password` comum não muda a senha do serviço; um `tailscale.exe` por conexão; o aviso do `WeakHostReceive` só no programa comum; o `acessos.log` cresce sem limite; uma recusa passageira pede a senha de novo; Pause e NumLock sem conferir; o ajudante com todos os poderes da conta do sistema.
+    - **Os 11 achados menores foram tratados em 2026-12-12, a pedido do dono** (commits `ece7b9b`, `44bda0e` e `d45a64f`; testes 91 no programa e 63 no núcleo; clippy limpo):
+      - M1: se a abertura da conexão falhar, a sessão fica solta e volta a contar o prazo de 5 minutos. O teste não conseguiu provocar a falha (uma conexão que cai na hora abre e fecha normalmente); fica como garantia.
+      - M2: soltar uma tecla vale mesmo com o menu ⋯ aberto.
+      - M3: fora da tela cheia, a tecla Windows do notebook não vai ao desktop, e o Alt sozinho espera a tecla seguinte (no Alt+Tab ela nunca chega). Não testado no navegador.
+      - M4: cada mensagem de mouse leva o monitor que a página mostra; se não for o monitor mostrado pelo desktop, é descartada (soltar o botão vale sempre).
+      - M5: `remdesk set-password` com o serviço instalado pede administrador e troca a senha do serviço e a do programa comum; sem administrador, só avisa. Com `--data-dir`, só naquela pasta.
+      - M6: a resposta do Tailscale sobre cada endereço fica guardada por 5 s; dez conexões ao mesmo tempo do mesmo aparelho fazem uma pergunta só.
+      - M7: o aviso do `WeakHostReceive` também sai no serviço.
+      - M8: o registro de acessos passa a `acessos.1.log` acima de 1 MB; a tela de senha lê só o fim do anterior. A gravação de cada linha continua na hora (é uma linha só).
+      - M9: depois de uma conexão recusada, a página pergunta ao desktop (`POST /api/session/check`) se o código ainda vale; só "não vale mais" pede a senha de novo.
+      - **M10: a Pause e o NumLock estavam trocados**, e a Pause não chegava por código de varredura nenhum. Conferido no desktop com `remdesk diag-input --numlock`: agora o NumLock vai pelo código 0x45 e a Pause pelo código virtual do Windows (`VK_PAUSE`), e o Windows viu cada uma como a tecla certa. A primeira rodada do diagnóstico deixou o NumLock do desktop invertido; foi desfeito em seguida.
+      - M11: o ajudante continua com a conta do sistema, mas sem os poderes especiais dela (`CreateRestrictedToken` com `DISABLE_MAX_PRIVILEGE`); se o Windows recusar, ele vai com todos e o registro avisa. O registro do ajudante anota quantos poderes ele tem. A conferência pelo número do processo no canal ficou como está: o vigia segura o processo aberto, e o Windows não reaproveita o número enquanto isso.
+      - **Reinstalado em 2026-12-12, às 00:27, com o "pode reinstalar" do dono, e conferido:** o registro do ajudante mostra 1 poder especial só (o de atravessar pastas). Pelo notebook, o dono bloqueou e desbloqueou de longe, respondeu "Não" a uma janela de permissão pela página (o Bloco de Notas não abriu) e, fora da tela cheia, a tecla Windows abriu o menu Iniciar só no notebook. Não conferidos no navegador: o Alt+Tab fora da tela cheia, soltar tecla com o menu aberto, o clique durante a troca de monitor e a recusa passageira.
