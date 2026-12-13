@@ -1,11 +1,10 @@
 # Sprint atual
 
-Atualizado em 2026-12-13. Ramo `fase2-controle`, à frente do `main` (`b727caf`); ver `git log main..fase2-controle`.
+Atualizado em 2026-12-13. Ramo `fase2-controle`; o `main` está igual a ele desde 2026-12-13 (`336aeab`).
 
-## Em andamento: escala do notebook (fechamento)
+## Em andamento
 
-- **Feito:** tarefas 1 a 6, revisão final, emenda do aceite e aceites 1 a 5 (o 5, reinício com a escala aplicada, passou em 2026-12-13). Detalhes: `docs/fase2-extras.md`, seção "Escala do notebook".
-- **Falta:** perguntar ao dono se avança o `main` (`git fetch . fase2-controle:main`, só com o ok dele).
+Nada. A escala do notebook foi concluída e aceita em 2026-12-13, e o `main` avançou até ela (`336aeab`).
 
 ## Pendências com data
 
