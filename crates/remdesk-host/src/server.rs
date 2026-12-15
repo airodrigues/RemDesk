@@ -993,7 +993,8 @@ impl Conn {
             ClientMsg::FileGet { .. }
             | ClientMsg::FilesCopy { .. }
             | ClientMsg::Audio { .. }
-            | ClientMsg::Scale { .. } => {}
+            | ClientMsg::Scale { .. }
+            | ClientMsg::Stats { .. } => {}
             ClientMsg::Keyframe => {
                 let _ = self.ctl.send(Ctl::Keyframe);
             }

@@ -109,6 +109,7 @@ impl Helper {
             }
             ToHelper::Select(m) => send(&self.video, Ctl::Select(m)),
             ToHelper::Keyframe => send(&self.video, Ctl::Keyframe),
+            ToHelper::Stats(_) => {} // ligado na Tarefa 3
             ToHelper::Drained => {
                 if self.owed > 0 {
                     self.owed -= 1;

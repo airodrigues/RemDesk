@@ -18,6 +18,7 @@ pub mod pressed;
 pub mod proto;
 pub mod scale;
 pub mod session;
+pub mod stats;
 
 /// Identificador estável de um aparelho no Tailscale (o `StableID` do whois).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]

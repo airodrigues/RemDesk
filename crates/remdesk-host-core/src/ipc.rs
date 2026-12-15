@@ -51,6 +51,8 @@ pub enum ToHelper {
     },
     /// Liga ou desliga a captura do som.
     Audio(bool),
+    /// Liga ou desliga o resumo por segundo da janela "Estatísticas".
+    Stats(bool),
 }
 
 /// Do ajudante para o serviço.
@@ -137,6 +139,7 @@ impl ToHelper {
                 frame(0x0A, &p)
             }
             ToHelper::Audio(on) => frame(0x0B, &[*on as u8]),
+            ToHelper::Stats(on) => frame(0x0C, &[*on as u8]),
         }
     }
 
@@ -170,6 +173,11 @@ impl ToHelper {
             0x0B => match p {
                 [0] => ToHelper::Audio(false),
                 [1] => ToHelper::Audio(true),
+                _ => return Err(IpcError::Malformed),
+            },
+            0x0C => match p {
+                [0] => ToHelper::Stats(false),
+                [1] => ToHelper::Stats(true),
                 _ => return Err(IpcError::Malformed),
             },
             k => return Err(IpcError::UnknownKind(k)),
@@ -317,6 +325,15 @@ pub fn decode_view(p: &[u8]) -> Result<(Layout, u32, bool), IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_ida_e_volta() {
+        assert_eq!(ToHelper::decode(0x0C, &[1]), Ok(ToHelper::Stats(true)));
+        assert_eq!(ToHelper::decode(0x0C, &[0]), Ok(ToHelper::Stats(false)));
+        assert_eq!(ToHelper::decode(0x0C, &[2]), Err(IpcError::Malformed));
+        let f = ToHelper::Stats(true).encode();
+        assert_eq!(ToHelper::decode(f[0], &f[5..]), Ok(ToHelper::Stats(true)));
+    }
     use crate::geometry::{Layout, Monitor};
 
     fn all_to_helper() -> Vec<ToHelper> {

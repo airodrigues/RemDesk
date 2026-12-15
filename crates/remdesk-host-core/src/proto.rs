@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::geometry::Monitor;
 use crate::keys::KeyEvent;
 use crate::pressed::Button;
+use crate::stats::KeyReason;
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -70,6 +71,10 @@ pub enum ClientMsg {
         /// A largura da tela da página em pixels físicos (0: não disse).
         #[serde(default)]
         w: u32,
+    },
+    /// Liga ou desliga a janela "Estatísticas" (com ela fechada nada é medido para a página).
+    Stats {
+        on: bool,
     },
 }
 
@@ -156,6 +161,30 @@ pub enum ServerMsg {
     ScaleState {
         pct: Option<u32>,
         failed: bool,
+    },
+    /// O último segundo da thread de vídeo (só com a janela "Estatísticas" aberta).
+    VideoStats {
+        captured: u32,
+        encoded: u32,
+        skipped: u32,
+        enc_avg_ms: f64,
+        enc_max_ms: f64,
+        kbps: u32,
+        keys: u32,
+        last_key: Option<KeyReason>,
+        /// O intervalo entre quadros completos que a placa diz usar (`None`: não disse).
+        gop: Option<u32>,
+        encoder: String,
+        w: u32,
+        h: u32,
+    },
+    /// O último segundo da conexão: atraso no desktop (captura → escrito na conexão) e bytes
+    /// de arquivo subindo e descendo.
+    LinkStats {
+        desk_avg_ms: f64,
+        desk_max_ms: f64,
+        up_bytes: u64,
+        down_bytes: u64,
     },
 }
 
@@ -258,6 +287,53 @@ pub fn cursor_shape(hot_x: u16, hot_y: u16, w: u16, h: u16, rgba: &[u8]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_da_pagina() {
+        assert_eq!(
+            parse_client(r#"{"t":"stats","on":true}"#),
+            Ok(ClientMsg::Stats { on: true })
+        );
+    }
+
+    fn video_stats(last_key: Option<KeyReason>) -> String {
+        serde_json::to_string(&ServerMsg::VideoStats {
+            captured: 1,
+            encoded: 1,
+            skipped: 0,
+            enc_avg_ms: 1.5,
+            enc_max_ms: 2.0,
+            kbps: 8000,
+            keys: 1,
+            last_key,
+            gop: Some(3600),
+            encoder: "x".into(),
+            w: 10,
+            h: 20,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn video_stats_em_json() {
+        let s = video_stats(Some(KeyReason::Monitor));
+        assert!(s.contains(r#""t":"video_stats""#), "{s}");
+        assert!(s.contains(r#""last_key":"monitor""#), "{s}");
+        assert!(video_stats(None).contains(r#""last_key":null"#));
+    }
+
+    #[test]
+    fn link_stats_em_json() {
+        let s = serde_json::to_string(&ServerMsg::LinkStats {
+            desk_avg_ms: 1.0,
+            desk_max_ms: 2.0,
+            up_bytes: 5,
+            down_bytes: 0,
+        })
+        .unwrap();
+        assert!(s.contains(r#""t":"link_stats""#), "{s}");
+        assert!(s.contains(r#""up_bytes":5"#), "{s}");
+    }
 
     #[test]
     fn quadro_de_som_tem_cabecalho_tipo_5() {
