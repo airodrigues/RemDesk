@@ -1,6 +1,6 @@
 # Funcionalidades depois da fase 2
 
-Área de transferência, arquivos, som, mover janela, teclado do celular e escala do notebook.
+Área de transferência, arquivos, som, mover janela, teclado do celular, escala do notebook e janela de estatísticas.
 
 ## Situação (da antiga tabela de fases)
 
@@ -33,3 +33,15 @@ Design `docs/superpowers/specs/2026-12-12-remdesk-escala-do-notebook-design.md` 
 - **Aceite com o dono no notebook (2026-12-12):** 1 conectar → monitor 1 em 150% e monitor 2 intacto preenchendo a tela ("ficou ótimo"); 2 Bloquear + "Encerrar sessão" → voltou a 100% na hora, com o desktop bloqueado; 3 entrar com o desktop bloqueado → aplicou, sem aviso falso; 4 o S25 assumiu → voltou a 100%, item escondido no celular. 5 (2026-12-13) monitor 1 em 150% pelo notebook, desktop reiniciado pela página, entrada pelo S25 → voltou a 0 e −4 pelo arquivo do antes. **Aceite da escala concluído em 2026-12-13.**
 - **Achados menores adiados (revisão final):** `release()` tem janela entre soltar a trava e o laço gravar `retry_at`; sem trava de "parou", uma conexão que sobreviveu à parada pode reaplicar (o arquivo garante a volta no próximo início); a parada pode passar de 30 s com filhos travando, e a reinstalação então falha sem religar o serviço antigo; `uninstall` apaga `escala-antes.json` mesmo se a volta falhou; arquivo ilegível → aplica usando a escala atual como "antes", e a gravação não usa `sync_all`; `OwnerOps` pede o token 3 vezes por passo; rótulo "ligada (150%)" mesmo sem trocar nada; a espera de 30 s depois de falha também segura o "desligar"; o laço consulta o token a cada 2 s sem nada a fazer; o `ScaleState` inicial por `try_send` pode se perder, e o pedido de uma conexão que já não é a atual ainda é atendido.
 - **Escolhas do agente sem teste que falhou antes:** `displayscale.rs` (depende do hardware); `on_failed_upgrade` chama `conn_gone` (a falha de abertura não é provocável nos testes); `ScaleState` por `try_send`.
+
+## Janela de estatísticas (2026-12-15)
+
+Design `docs/superpowers/specs/2026-12-15-remdesk-estatisticas-design.md` (aprovado: "Aprovo"); plano `docs/superpowers/plans/2026-12-15-remdesk-estatisticas.md` (confirmado: "Confirmo"). Commits `f04b8d5` a `687a7c2`.
+
+- **Como funciona:** o item "Diagnóstico" do menu ⋯ virou "Estatísticas". Abrir manda `{"t":"stats","on":true}` (de novo a cada `hello`); fechar, `on:false`. A thread de vídeo (no ajudante) manda `video_stats` dentro dos lotes, no máximo uma vez por segundo: quadros capturados, comprimidos e descartados, compressão média e pior, taxa pedida, quadros completos e o motivo do último (`conexao`, `monitor`, `captura`, `pagina`, `incompleto`, `compressor`, `intervalo`), o intervalo lido da placa, o nome do compressor e a resolução. A escrita da conexão (no serviço) manda `link_stats`: atraso no desktop (escrito na conexão − hora da captura do cabeçalho do quadro) e bytes de arquivo subindo e descendo. A página junta: fila = desktop − compressão; rede+tela = imagem − desktop (aprox.). Dois gráficos de 60 pontos (atraso e internet) desenhados à mão num `canvas`. Com a janela fechada nada circula (testado nos dois lados).
+- **Pedido no canal:** `ToHelper::Stats` (tipo `0x0C`). O serviço lembra o pedido e manda de novo depois de cada `Start`; o ajudante não lembra (a thread nova começa desligada), para o pedido de uma conexão antiga não passar para a nova.
+- **Placa (lido em 2026-12-15):** o compressor `NVIDIA H.264 Encoder MFT` aceitou o intervalo de 3.600 quadros entre quadros completos (lido de volta com `GetValue`) e recusou só "sem quadro B". O registro ganhou a linha "compressor …: ajustes recusados: …".
+- **Testes:** 180 no programa e 114 no núcleo; clippy limpo. Sem revisão independente (mudança média).
+- **Conferido no navegador embutido (modo de desenvolvimento):** fechada nada chega; motivo "troca de monitor" e 1920×1200 depois de trocar; arquivo de 60 MB "subindo"; celular simulado passava 12 px da borda (corrigido: quebra de linha em tela estreita). Os tempos no navegador embutido não valem como medida (ele desenha 2560×1440 devagar).
+- **Aceite com o dono (2026-12-15):** serviço reinstalado com o "pode reinstalar" dele (a primeira tentativa recusou porque o Tailscale do desktop estava desligado; ver `docs/SPRINT_ATUAL.md`); no notebook, "funcionando perfeitamente com diagnóstico novo". Não foram feitos no aceite: troca de monitor e arquivo grande com a janela aberta.
+- **Observado:** `video_stats` sai junto com os lotes de vídeo, então com a rede travada ele também atrasa (mesmo caminho do vídeo; aceito).

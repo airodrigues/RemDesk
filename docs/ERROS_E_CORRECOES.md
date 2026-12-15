@@ -13,3 +13,4 @@ Consultar antes de tarefas sensíveis ou recorrentes. Formato: erro → causa �
 9. **Instruções confusas no G7.** A primeira rodada não valeu. **Regra:** um teste por vez, uma instrução curta de cada vez, contagens de 10 s.
 10. **`tailscale ip -4` devolvia endereço antigo com o Tailscale desligado.** **Regra:** ler o endereço de `tailscale status --json`, só com o estado `Running`.
 11. **Toque pelo `adb` logo depois de acender a tela se perdia.** **Regra:** `sleep 1` entre `KEYCODE_WAKEUP` e o toque; conferir lendo a tela de novo.
+12. **Commit feito com teste falhando (2026-12-15).** O comando juntava `cargo test …; echo exit $?; …; git commit …` sem condicionar o commit ao resultado; o teste `pagina_tem_os_textos_da_secao_7` (procurava "Diagnóstico") falhou e o commit saiu assim mesmo (`49e4d4d`, corrigido em `687a7c2`). **Regra:** ligar o commit ao teste com `cargo test … && git commit …` (ou `{ …; } || { …; }`), nunca com `;`.

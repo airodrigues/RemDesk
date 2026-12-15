@@ -1,10 +1,16 @@
 # Sprint atual
 
-Atualizado em 2026-12-13. Ramo `fase2-controle`; o `main` está igual a ele desde 2026-12-13 (`336aeab`).
+Atualizado em 2026-12-15. Ramo `fase2-controle`; o `main` está igual a ele desde 2026-12-13 (`336aeab`).
 
 ## Em andamento
 
-Nada. A escala do notebook foi concluída e aceita em 2026-12-13, e o `main` avançou até ela (`336aeab`).
+Nada. A janela de estatísticas foi concluída e aceita em 2026-12-15 (`docs/fase2-extras.md`). Falta perguntar ao dono se avança o `main` (`git fetch . fase2-controle:main`, só com o ok dele).
+
+## Ocorrências de 2026-12-15 (fora do código)
+
+- **Tailscale do S22 caiu em 2026-12-13 às 17:30** (o dono viu uma mensagem de erro no aparelho; texto não registrado) e ficou fora até 2026-12-15 à tarde, quando o dono religou. O aparelho e o agente seguiram de pé (ping e porta 8765 responderam pela rede de casa). Nesse intervalo não dava para acordar o desktop de fora. Pedido ao dono: no S22, "VPN sempre ativa" do Tailscale ligada e bateria do Tailscale "Sem restrições" (não confirmado). Pesa no aceite 6 da fase 1. O S25 também aparecia fora desde 2026-12-13 20:37.
+- **Tailscale do desktop amanheceu desligado** ("Tailscale is stopped"; o serviço dele estava rodando, em início automático e com `ForceDaemon`). Causa não achada (os registros do cliente estavam vazios). O dono religou; o instalador do RemDesk tinha recusado por isso, sem mudar nada.
+- **O desktop foi desligado pelo menu Iniciar** em 2026-12-14 00:39 e 2026-12-15 02:25 (conta do dono; ele acha que pode ter sido engano). Desligamento normal não conta como queda no aceite 18.
 
 ## Pendências com data
 
