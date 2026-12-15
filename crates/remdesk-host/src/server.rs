@@ -130,6 +130,15 @@ struct Inner {
     probe_turn: tokio::sync::Mutex<()>,
     /// A escala do desktop ajustada à tela de quem controla.
     scale: Arc<crate::scalekeeper::ScaleKeeper>,
+    /// Bytes de arquivo subindo e descendo (para a janela "Estatísticas").
+    traffic: Arc<Traffic>,
+}
+
+/// Bytes de arquivo desde que o programa começou.
+#[derive(Default)]
+pub struct Traffic {
+    pub up: std::sync::atomic::AtomicU64,
+    pub down: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default)]
@@ -195,6 +204,7 @@ impl AppState {
             offers: Mutex::new(remdesk_host_core::files::Offers::new()),
             clip_echo: Mutex::new(remdesk_host_core::clip::ClipMemory::new()),
             probe_turn: tokio::sync::Mutex::new(()),
+            traffic: Arc::new(Traffic::default()),
             scale,
         }))
     }
@@ -679,6 +689,7 @@ async fn upload(
             return error(StatusCode::BAD_REQUEST, "O envio foi interrompido.");
         };
         total += chunk.len() as u64;
+        st.0.traffic.up.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         if total > max {
             return too_big(total);
         }
@@ -835,7 +846,10 @@ async fn download(
             .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
             match r {
                 Ok((_, buf)) if buf.is_empty() => None,
-                Ok((f, buf)) => Some((Ok(axum::body::Bytes::from(buf)), (Some(f), st, sess, dev))),
+                Ok((f, buf)) => {
+                    st.0.traffic.down.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                    Some((Ok(axum::body::Bytes::from(buf)), (Some(f), st, sess, dev)))
+                }
                 Err(e) => Some((Err(e), (None, st, sess, dev))),
             }
         },
@@ -940,6 +954,8 @@ struct Conn {
     _awake: Option<Box<dyn Send>>,
     /// A captura do som, enquanto a página quiser.
     audio: Option<Box<dyn Send>>,
+    /// A janela "Estatísticas" da página está aberta (a escrita lê).
+    stats_on: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Conn {
@@ -993,8 +1009,11 @@ impl Conn {
             ClientMsg::FileGet { .. }
             | ClientMsg::FilesCopy { .. }
             | ClientMsg::Audio { .. }
-            | ClientMsg::Scale { .. }
-            | ClientMsg::Stats { .. } => {}
+            | ClientMsg::Scale { .. } => {}
+            ClientMsg::Stats { on } => {
+                self.stats_on.store(on, Ordering::Relaxed);
+                let _ = self.ctl.send(Ctl::Stats(on));
+            }
             ClientMsg::Keyframe => {
                 let _ = self.ctl.send(Ctl::Keyframe);
             }
@@ -1029,6 +1048,9 @@ async fn put(sink: &mut SplitSink<WebSocket, Message>, m: Message) -> bool {
 }
 
 /// A escrita: os lotes da thread de vídeo (um por vez) e as respostas pequenas.
+// cada argumento é um canal ou um contador partilhado com a conexão; juntar num tipo só
+// esconderia de onde vem cada um
+#[allow(clippy::too_many_arguments)]
 async fn write_loop(
     mut sink: SplitSink<WebSocket, Message>,
     mut batches: mpsc::Receiver<Batch>,
@@ -1037,8 +1059,16 @@ async fn write_loop(
     stats: Arc<Stats>,
     files: mpsc::Sender<FileEvent>,
     audio: Arc<crate::pipeline::AudioQueue>,
+    stats_on: Arc<std::sync::atomic::AtomicBool>,
+    traffic: Arc<Traffic>,
 ) {
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    // janela "Estatísticas": atraso no desktop (captura → escrito aqui) e arquivos, por segundo
+    let second = Duration::from_secs(1);
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + second, second);
+    let mut desk = remdesk_host_core::stats::Spread::default();
+    let mut up0 = traffic.up.load(Ordering::Relaxed);
+    let mut down0 = traffic.down.load(Ordering::Relaxed);
     let mut video_on = true;
     loop {
         tokio::select! {
@@ -1063,6 +1093,12 @@ async fn write_loop(
                 None => video_on = false,
                 Some(b) => {
                     for item in b.items {
+                        let video_capture = match &item {
+                            Out::Binary(v) if v.len() >= 10 && v[0] == 1 => {
+                                Some(u64::from_le_bytes(v[2..10].try_into().unwrap_or_default()))
+                            }
+                            _ => None,
+                        };
                         let m = match item {
                             Out::Text(t) => Message::Text(t.into()),
                             Out::Binary(v) => Message::Binary(v.into()),
@@ -1089,6 +1125,11 @@ async fn write_loop(
                         if !put(&mut sink, m).await {
                             return;
                         }
+                        if let Some(c) = video_capture {
+                            if stats_on.load(Ordering::Relaxed) {
+                                desk.add(now_us().saturating_sub(c));
+                            }
+                        }
                     }
                     let _ = ctl.send(Ctl::Drained { at: Instant::now() });
                 }
@@ -1097,6 +1138,22 @@ async fn write_loop(
                 if !put(&mut sink, Message::Ping(Default::default())).await {
                     return;
                 }
+            }
+            _ = tick.tick() => {
+                let (up, down) = (traffic.up.load(Ordering::Relaxed), traffic.down.load(Ordering::Relaxed));
+                let d = desk.take();
+                if stats_on.load(Ordering::Relaxed) {
+                    let m = server_text(&ServerMsg::LinkStats {
+                        desk_avg_ms: d.avg_ms(),
+                        desk_max_ms: d.max_ms(),
+                        up_bytes: up.saturating_sub(up0),
+                        down_bytes: down.saturating_sub(down0),
+                    });
+                    if !put(&mut sink, m).await {
+                        return;
+                    }
+                }
+                (up0, down0) = (up, down);
             }
         }
     }
@@ -1114,6 +1171,7 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
     let (files_tx, mut files_rx) = mpsc::channel::<FileEvent>(4);
     let audio_q = Arc::new(crate::pipeline::AudioQueue::default());
     let (sink, mut stream) = socket.split();
+    let stats_on = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut writer = tokio::spawn(write_loop(
         sink,
         session.batches,
@@ -1122,6 +1180,8 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
         session.stats.clone(),
         files_tx,
         audio_q.clone(),
+        stats_on.clone(),
+        st.0.traffic.clone(),
     ));
     let mut c = Conn {
         pressed: Pressed::new(),
@@ -1129,6 +1189,7 @@ async fn work(st: AppState, conn: ConnId, socket: WebSocket, peer: SocketAddr, t
         ctl: session.ctl,
         _awake: desk.awake(),
         audio: None,
+        stats_on,
     };
     let view = session.view;
     *lock(&st.0.view) = Some(view.clone());
@@ -3060,6 +3121,83 @@ mod tests {
             })
         );
         drop(ws);
+    }
+
+    /// Lê a conexão por `ms` e diz se chegou alguma mensagem de texto do tipo `t`.
+    async fn text_within(ws: &mut Ws, t: &str, ms: u64) -> bool {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let end = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while let Ok(Some(Ok(m))) = tokio::time::timeout_at(end, ws.next()).await {
+            if let Message::Text(s) = m {
+                let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+                if v["t"] == t {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn envio_e_download_contam_no_trafego() {
+        let st = setup("trafego", Some(PW));
+        let token = login_owner(&st).await;
+        let r = upload_req(NAME, Some(ORIGIN), ip(7), &token, "a.txt", Body::from("abc"));
+        assert_eq!(send(&st, r).await.0, StatusCode::OK);
+        assert_eq!(st.0.traffic.up.load(Ordering::SeqCst), 3);
+        let f = st.data_dir().join("b.csv");
+        std::fs::write(&f, b"1;2;3").unwrap();
+        let t = ticket_for(&st, &f, &token);
+        let (status, _, body) = get_bytes(&st, get(&format!("/api/files/{t}"), ip(7))).await;
+        assert_eq!((status, body.len()), (StatusCode::OK, 5));
+        assert_eq!(st.0.traffic.down.load(Ordering::SeqCst), 5);
+    }
+
+    #[tokio::test]
+    async fn estatisticas_so_com_a_janela_aberta() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("estat", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        assert!(!text_within(&mut ws, "link_stats", 2500).await, "fechada: nada");
+        ws.send(Message::text(r#"{"t":"stats","on":true}"#)).await.unwrap();
+        let v = wait_text(&mut ws, "link_stats").await;
+        assert!(v["desk_avg_ms"].as_f64().unwrap() >= 0.0, "{v}");
+        wait_text(&mut ws, "video_stats").await;
+        ws.send(Message::text(r#"{"t":"stats","on":false}"#)).await.unwrap();
+        // o que já estava no caminho pode chegar; depois, nada
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        assert!(!text_within(&mut ws, "link_stats", 2500).await, "fechou: para");
+        assert!(!text_within(&mut ws, "video_stats", 100).await);
+        drop(st);
+    }
+
+    #[tokio::test]
+    async fn estatistica_da_conexao_conta_os_arquivos() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let desk = Arc::new(FakeDesk::new(10));
+        let (st, host, origin) = serve_dev("estat-arq", desk.clone()).await;
+        let token = login_dev(&st, &host, &origin).await;
+        let mut ws = open_ws(&host, &origin, &token).await;
+        wait_text(&mut ws, "hello").await;
+        ws.send(Message::text(r#"{"t":"stats","on":true}"#)).await.unwrap();
+        wait_text(&mut ws, "link_stats").await;
+        st.0.traffic.up.fetch_add(5000, Ordering::SeqCst);
+        st.0.traffic.down.fetch_add(7, Ordering::SeqCst);
+        let (mut up, mut down) = (0, 0);
+        while up < 5000 || down < 7 {
+            let v = wait_text(&mut ws, "link_stats").await;
+            up += v["up_bytes"].as_u64().unwrap();
+            down += v["down_bytes"].as_u64().unwrap();
+        }
+        assert_eq!((up, down), (5000, 7));
     }
 
     #[tokio::test]
