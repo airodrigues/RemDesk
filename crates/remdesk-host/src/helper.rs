@@ -109,7 +109,8 @@ impl Helper {
             }
             ToHelper::Select(m) => send(&self.video, Ctl::Select(m)),
             ToHelper::Keyframe => send(&self.video, Ctl::Keyframe),
-            ToHelper::Stats(_) => {} // ligado na Tarefa 3
+            // a thread de vídeo nova começa desligada; o serviço manda de novo depois do `Start`
+            ToHelper::Stats(on) => send(&self.video, Ctl::Stats(on)),
             ToHelper::Drained => {
                 if self.owed > 0 {
                     self.owed -= 1;

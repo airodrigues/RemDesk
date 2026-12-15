@@ -550,6 +550,8 @@ async fn pump(
     let mut epoch = 0u32;
     let mut items: Vec<Out> = Vec::new();
     let mut pending_view: Option<View> = None;
+    // a janela "Estatísticas" da página: vale também para o ajudante que entrar depois
+    let mut stats_on = false;
     // de qual ajudante é cada lote que foi para a página e ainda não foi confirmado
     let mut in_page: VecDeque<u64> = VecDeque::new();
     loop {
@@ -562,6 +564,9 @@ async fn pump(
                 epoch = hub.next_epoch();
                 if !hub.send_for(id, &ToHelper::Start { monitor, epoch }) {
                     return;
+                }
+                if stats_on {
+                    hub.send_for(id, &ToHelper::Stats(true));
                 }
             }
         }
@@ -578,7 +583,10 @@ async fn pump(
                 Some(Ctl::Keyframe) => {
                     hub.send_for(id, &ToHelper::Keyframe);
                 }
-                Some(Ctl::Stats(_)) => {} // ligado na Tarefa 3
+                Some(Ctl::Stats(on)) => {
+                    stats_on = on;
+                    hub.send_for(id, &ToHelper::Stats(on));
+                }
                 Some(Ctl::Drained { .. }) => {
                     // a confirmação de um lote do ajudante anterior não abre o portão do novo
                     if in_page.pop_front() == Some(link) && link != 0 {
@@ -833,6 +841,48 @@ mod tests {
         inj.send(&[CTRL]);
         until(|| fake.events.lock().unwrap().len() == 2).await;
         assert_eq!(fake.clips.lock().unwrap().len(), 1);
+    }
+
+    /// Confirma lotes por até `secs` segundos e diz se algum trouxe `video_stats`.
+    async fn stats_within(s: &mut crate::pipeline::Session, secs: u64) -> bool {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            let b = next_batch(s).await;
+            let found = kinds(&b).iter().any(|k| k == "video_stats");
+            s.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
+            if found {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn estatistica_vai_ao_ajudante_e_volta_no_lote() {
+        let hub = Hub::new();
+        let fake = Arc::new(FakeDesk::new(50));
+        let _h = helper(&hub, fake.clone());
+        let desk = RemoteDesk::new(hub.clone());
+        let mut s = desk.start();
+        assert!(!stats_within(&mut s, 2).await, "sem pedido, nada");
+        s.ctl.send(Ctl::Stats(true)).unwrap();
+        assert!(stats_within(&mut s, 2).await, "com pedido, o resumo vem nos lotes");
+    }
+
+    #[tokio::test]
+    async fn estatistica_continua_com_ajudante_novo() {
+        let hub = Hub::new();
+        let h1 = helper(&hub, Arc::new(FakeDesk::new(50)));
+        let desk = RemoteDesk::new(hub.clone());
+        let mut s = desk.start();
+        next_batch(&mut s).await;
+        s.ctl.send(Ctl::Stats(true)).unwrap();
+        h1.abort();
+        let _ = h1.await;
+        until(|| !hub.connected()).await;
+        let _h2 = helper(&hub, Arc::new(FakeDesk::new(50)));
+        s.ctl.send(Ctl::Drained { at: Instant::now() }).unwrap();
+        assert!(stats_within(&mut s, 3).await, "o ajudante novo também manda");
     }
 
     #[tokio::test]
