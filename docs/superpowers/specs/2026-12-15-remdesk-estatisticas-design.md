@@ -1,6 +1,6 @@
 # RemDesk — janela de estatísticas (design curto)
 
-Data: 2026-12-15. Situação: **rascunho, aguardando aprovação do dono**.
+Data: 2026-12-15. Situação: **aprovado pelo dono em 2026-12-15 ("Aprovo")**.
 
 ## Intenção
 
