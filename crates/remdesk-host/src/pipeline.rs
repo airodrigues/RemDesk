@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use remdesk_host_core::geometry::Layout;
 use remdesk_host_core::pacing::{IdleStep, IdleTracker, LatestSlot, RateController, SendGate};
 use remdesk_host_core::proto::{self, ScreenKind, ServerMsg};
+use remdesk_host_core::stats::{KeyReason, Spread};
 
 use crate::capture::{Captured, Frame, PointerShape, PointerTip, PointerUpdate, ScreenSource};
 use crate::encode::{EncodeError, VideoEncoder};
@@ -34,6 +35,8 @@ pub struct View {
 pub enum Ctl {
     Select(u32),
     Keyframe,
+    /// Liga ou desliga o resumo por segundo da janela "Estatísticas".
+    Stats(bool),
     /// A escrita terminou de mandar o lote anterior.
     Drained {
         at: Instant,
@@ -71,6 +74,17 @@ pub struct Batch {
     pub items: Vec<Out>,
 }
 
+/// O segundo corrente da janela "Estatísticas".
+#[derive(Default)]
+struct Second {
+    captured: u32,
+    encoded: u32,
+    keys: u32,
+    enc: Spread,
+    /// `LatestSlot::skipped` no começo do segundo.
+    skipped_base: u64,
+}
+
 /// Números que a conexão e os testes leem.
 #[derive(Default)]
 pub struct Stats {
@@ -93,7 +107,16 @@ pub struct Video<S: ScreenSource, E: VideoEncoder> {
     kbps_set: u32,
     idle: IdleTracker,
     last_encode: Option<Instant>,
-    want_key: bool,
+    /// Pedido de quadro completo, com o motivo.
+    want_key: Option<KeyReason>,
+    /// O motivo que o próximo compressor novo leva.
+    next_reason: KeyReason,
+    /// O quadro completo foi forçado por este motivo e ainda não saiu.
+    pending_key: Option<KeyReason>,
+    last_key: Option<KeyReason>,
+    stats_on: bool,
+    last_stats: Option<Instant>,
+    sec: Second,
     hello_sent: bool,
     config_sent: bool,
     monitors_changed: bool,
@@ -203,7 +226,13 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
             rate,
             idle: IdleTracker::new(now),
             last_encode: None,
-            want_key: false,
+            want_key: None,
+            next_reason: KeyReason::Conexao,
+            pending_key: None,
+            last_key: None,
+            stats_on: false,
+            last_stats: None,
+            sec: Second::default(),
             hello_sent: false,
             config_sent: false,
             monitors_changed: false,
@@ -316,12 +345,20 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
         match c {
             Ctl::Select(id) => {
                 if self.src.select(id).is_ok() {
-                    self.restart_encoder();
+                    self.restart_encoder(KeyReason::Monitor);
                     lock(&self.view).monitor = id;
                     self.monitors_changed = true;
                 }
             }
-            Ctl::Keyframe => self.want_key = true,
+            Ctl::Keyframe => self.want_key = Some(KeyReason::Pagina),
+            Ctl::Stats(on) => {
+                self.stats_on = on;
+                self.last_stats = None;
+                self.sec = Second {
+                    skipped_base: self.slot.skipped(),
+                    ..Second::default()
+                };
+            }
             Ctl::Drained { at } => {
                 let took = self.gate.on_drained(at);
                 if std::mem::take(&mut self.in_flight_video) {
@@ -338,7 +375,8 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
         }
     }
 
-    fn restart_encoder(&mut self) {
+    fn restart_encoder(&mut self, why: KeyReason) {
+        self.next_reason = why;
         self.enc = None;
         self.config_sent = false;
         let _ = self.slot.take();
@@ -357,6 +395,7 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
     pub fn poll(&mut self, wait: Duration, now: Instant) -> Result<(), String> {
         match self.src.next(wait).map_err(|e| e.to_string())? {
             Captured::Frame(f, p) => {
+                self.sec.captured = self.sec.captured.saturating_add(1);
                 self.slot.put(f);
                 self.stats
                     .skipped
@@ -369,7 +408,7 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
             Captured::Nothing => {}
             Captured::Lost => {
                 // o compressor só volta quando a captura nova existir (no próximo quadro)
-                self.restart_encoder();
+                self.restart_encoder(KeyReason::Captura);
                 let layout = self.src.layout();
                 let mut v = lock(&self.view);
                 // a mesma regra da captura: o monitor que sumiu dá lugar ao principal
@@ -449,7 +488,7 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
         if due {
             let frame = match self.slot.take() {
                 Some(f) => Some(f),
-                None if self.want_key => self.src.last(),
+                None if self.want_key.is_some() => self.src.last(),
                 None => None,
             };
             if let Some(f) = frame {
@@ -477,6 +516,14 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
                 IdleStep::Nothing => {}
             }
         }
+        if self.stats_on
+            && self
+                .last_stats
+                .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1))
+        {
+            self.last_stats = Some(now);
+            items.push(self.stats_item());
+        }
         if items.is_empty() {
             return None;
         }
@@ -500,15 +547,24 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
             let e = (self.make)(&mut self.src, self.rate.kbps()).ok()?;
             self.enc = Some(e);
             self.kbps_set = self.rate.kbps();
-            self.want_key = true;
+            self.want_key = Some(self.next_reason);
         }
         let enc = self.enc.as_mut()?;
-        if std::mem::take(&mut self.want_key) {
+        if let Some(why) = self.want_key.take() {
             enc.force_keyframe();
+            self.pending_key = Some(why);
         }
-        match enc.encode(f) {
+        let started = Instant::now();
+        let result = enc.encode(f);
+        self.sec.enc.add(started.elapsed().as_micros() as u64);
+        match result {
             Ok(e) => {
                 self.stats.encoded.fetch_add(1, Ordering::Relaxed);
+                self.sec.encoded = self.sec.encoded.saturating_add(1);
+                if e.key {
+                    self.sec.keys = self.sec.keys.saturating_add(1);
+                    self.last_key = Some(self.pending_key.take().unwrap_or(KeyReason::Intervalo));
+                }
                 let mut out = Vec::new();
                 if !self.config_sent {
                     match enc.config() {
@@ -518,7 +574,7 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
                         }
                         // sem o quadro completo a página não consegue começar: pede outro
                         _ => {
-                            self.want_key = true;
+                            self.want_key = Some(KeyReason::Incompleto);
                             return None;
                         }
                     }
@@ -532,11 +588,45 @@ impl<S: ScreenSource, E: VideoEncoder> Video<S, E> {
             }
             Err(EncodeError::Timeout) => None,
             Err(EncodeError::Windows(_)) => {
+                self.next_reason = KeyReason::Compressor;
                 self.enc = None;
                 self.config_sent = false;
                 None
             }
         }
+    }
+
+    /// O resumo do segundo que passou, e começa outro.
+    fn stats_item(&mut self) -> Out {
+        let skipped_now = self.slot.skipped();
+        let sec = std::mem::replace(
+            &mut self.sec,
+            Second {
+                skipped_base: skipped_now,
+                ..Second::default()
+            },
+        );
+        let (w, h) = self
+            .enc
+            .as_ref()
+            .and_then(|e| e.config())
+            .map(|(_, w, h)| (w, h))
+            .unwrap_or((0, 0));
+        let info = self.enc.as_ref().map(|e| e.info()).unwrap_or_default();
+        text(&ServerMsg::VideoStats {
+            captured: sec.captured,
+            encoded: sec.encoded,
+            skipped: skipped_now.saturating_sub(sec.skipped_base).min(u64::from(u32::MAX)) as u32,
+            enc_avg_ms: sec.enc.avg_ms(),
+            enc_max_ms: sec.enc.max_ms(),
+            kbps: self.kbps_set,
+            keys: sec.keys,
+            last_key: self.last_key,
+            gop: info.gop,
+            encoder: info.name,
+            w,
+            h,
+        })
     }
 }
 
@@ -1164,6 +1254,88 @@ mod tests {
                 Out::ClipProbe => "probe".into(),
             })
             .collect()
+    }
+
+    /// O `video_stats` do lote, se houver.
+    fn stats_of(b: &Batch) -> Option<serde_json::Value> {
+        b.items.iter().find_map(|o| match o {
+            Out::Text(s) => {
+                let v: serde_json::Value = serde_json::from_str(s).unwrap();
+                (v["t"] == "video_stats").then_some(v)
+            }
+            _ => None,
+        })
+    }
+
+    /// Quadro novo e lote no instante `at`, com o resumo dele (se saiu).
+    fn frame_and_stats(t: &mut T, at: u64) -> Option<serde_json::Value> {
+        push_frame(t, at);
+        batch_at(t, at).as_ref().and_then(stats_of)
+    }
+
+    #[test]
+    fn estatistica_so_com_pedido() {
+        let mut t = setup();
+        let mut at = 0;
+        for _ in 0..125 {
+            assert!(frame_and_stats(&mut t, at).is_none(), "sem pedido, nada");
+            at += 16;
+        }
+        t.v.control(Ctl::Stats(true), ms(&t, at));
+        assert!(frame_and_stats(&mut t, at).is_some(), "ligou: o próximo lote traz");
+        t.v.control(Ctl::Stats(false), ms(&t, at));
+        for _ in 0..125 {
+            at += 16;
+            assert!(frame_and_stats(&mut t, at).is_none(), "desligou: para");
+        }
+    }
+
+    #[test]
+    fn estatistica_uma_vez_por_segundo() {
+        let mut t = setup();
+        t.v.control(Ctl::Stats(true), ms(&t, 0));
+        let mut got = Vec::new();
+        let mut at = 0;
+        while at <= 2500 {
+            got.extend(frame_and_stats(&mut t, at));
+            at += 16;
+        }
+        assert!((2..=3).contains(&got.len()), "{}", got.len());
+        assert!(got
+            .iter()
+            .any(|v| v["captured"].as_u64() > Some(0) && v["encoded"].as_u64() > Some(0)));
+    }
+
+    #[test]
+    fn estatistica_com_tela_parada_zera() {
+        let mut t = setup();
+        t.v.control(Ctl::Stats(true), ms(&t, 0));
+        let first = frame_and_stats(&mut t, 0).expect("primeiro resumo");
+        assert_eq!(first["encoded"], 1);
+        let second = batch_at(&mut t, 1000)
+            .as_ref()
+            .and_then(stats_of)
+            .expect("segundo resumo sem quadro novo");
+        assert_eq!((second["captured"].as_u64(), second["encoded"].as_u64()), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn motivo_do_quadro_completo() {
+        let mut t = setup();
+        t.v.control(Ctl::Stats(true), ms(&t, 0));
+        let why = |v: Option<serde_json::Value>| v.expect("resumo")["last_key"].clone();
+        assert_eq!(why(frame_and_stats(&mut t, 0)), "conexao");
+        t.v.control(Ctl::Keyframe, ms(&t, 1000));
+        assert_eq!(why(frame_and_stats(&mut t, 1000)), "pagina");
+        t.v.control(Ctl::Select(1), ms(&t, 2000));
+        assert_eq!(why(frame_and_stats(&mut t, 2000)), "monitor");
+        t.v.src.script.push_back(Captured::Lost);
+        t.v.poll(Duration::ZERO, ms(&t, 3000)).unwrap();
+        assert_eq!(why(frame_and_stats(&mut t, 3000)), "captura");
+        // a placa manda um quadro completo sozinha (o intervalo dela)
+        t.v.enc.as_mut().expect("compressor").key_next = true;
+        let v = frame_and_stats(&mut t, 4000).expect("resumo");
+        assert_eq!((v["last_key"].clone(), v["keys"].as_u64()), ("intervalo".into(), Some(1)));
     }
 
     /// Abre o portão (o lote anterior saiu) e pede um lote neste instante.

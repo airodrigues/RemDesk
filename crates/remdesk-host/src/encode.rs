@@ -48,7 +48,19 @@ impl From<windows::core::Error> for EncodeError {
     }
 }
 
+/// O que a janela "Estatísticas" mostra do compressor.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EncoderInfo {
+    pub name: String,
+    /// O intervalo entre quadros completos que a placa diz usar (`None`: não disse).
+    pub gop: Option<u32>,
+}
+
 pub trait VideoEncoder {
+    /// Nome e intervalo de quadros completos, para as estatísticas.
+    fn info(&self) -> EncoderInfo {
+        EncoderInfo::default()
+    }
     /// Codec (para o navegador), largura e altura; só depois do primeiro quadro completo.
     fn config(&self) -> Option<(String, u32, u32)>;
     fn set_kbps(&mut self, kbps: u32);
@@ -208,6 +220,8 @@ pub struct MfEncoder {
     codec: Option<String>,
     /// Nome do compressor que o Windows escolheu.
     pub name: String,
+    /// O intervalo de quadros completos que a placa disse usar.
+    gop: Option<u32>,
 }
 
 fn set(api: &ICodecAPI, key: &windows::core::GUID, v: VARIANT) -> bool {
@@ -276,25 +290,37 @@ impl MfEncoder {
             manager.ResetDevice(&gpu.device, token)?;
             transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
             let codec_api: Option<ICodecAPI> = transform.cast().ok();
-            let tune = |api: &ICodecAPI| {
-                set(api, &CODECAPI_AVLowLatencyMode, VARIANT::from(true));
-                // o compressor da NVIDIA recusa este ajuste, mas não produz quadro B (G1)
-                set(
-                    api,
-                    &CODECAPI_AVEncMPVDefaultBPictureCount,
-                    VARIANT::from(0u32),
-                );
-                set(
-                    api,
-                    &CODECAPI_AVEncCommonRateControlMode,
-                    VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
-                );
-                set(
-                    api,
-                    &CODECAPI_AVEncCommonMeanBitRate,
-                    VARIANT::from(kbps * 1000),
-                );
-                set(api, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps * 60));
+            // devolve os nomes dos ajustes que a placa recusou
+            let tune = |api: &ICodecAPI| -> Vec<&'static str> {
+                let tries: [(&'static str, &windows::core::GUID, VARIANT); 5] = [
+                    ("baixo atraso", &CODECAPI_AVLowLatencyMode, VARIANT::from(true)),
+                    // o compressor da NVIDIA recusa este ajuste, mas não produz quadro B (G1)
+                    (
+                        "sem quadro B",
+                        &CODECAPI_AVEncMPVDefaultBPictureCount,
+                        VARIANT::from(0u32),
+                    ),
+                    (
+                        "taxa constante",
+                        &CODECAPI_AVEncCommonRateControlMode,
+                        VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
+                    ),
+                    (
+                        "taxa média",
+                        &CODECAPI_AVEncCommonMeanBitRate,
+                        VARIANT::from(kbps * 1000),
+                    ),
+                    (
+                        "intervalo de quadros completos",
+                        &CODECAPI_AVEncMPVGOPSize,
+                        VARIANT::from(fps * 60),
+                    ),
+                ];
+                tries
+                    .into_iter()
+                    .filter(|(_, key, v)| !set(api, key, v.clone()))
+                    .map(|(name, _, _)| name)
+                    .collect()
             };
             if let Some(api) = &codec_api {
                 tune(api);
@@ -322,8 +348,18 @@ impl MfEncoder {
             let in_t = MFCreateMediaType()?;
             common(&in_t, &MFVideoFormat_NV12)?;
             transform.SetInputType(0, &in_t, 0)?;
+            let mut gop = None;
             if let Some(api) = &codec_api {
-                tune(api);
+                let refused = tune(api);
+                gop = api
+                    .GetValue(&CODECAPI_AVEncMPVGOPSize)
+                    .ok()
+                    .and_then(|v| u32::try_from(&v).ok());
+                crate::log(&format!(
+                    "compressor {name}: ajustes recusados: {}; intervalo de quadros completos lido da placa: {}",
+                    if refused.is_empty() { "nenhum".to_string() } else { refused.join(", ") },
+                    gop.map_or("não informado".to_string(), |g| g.to_string())
+                ));
             }
 
             let credits = Arc::new(AtomicI64::new(0));
@@ -355,6 +391,7 @@ impl MfEncoder {
                 h: gpu.h,
                 codec: None,
                 name,
+                gop,
             })
         }
     }
@@ -389,6 +426,13 @@ impl Drop for MfEncoder {
 }
 
 impl VideoEncoder for MfEncoder {
+    fn info(&self) -> EncoderInfo {
+        EncoderInfo {
+            name: self.name.clone(),
+            gop: self.gop,
+        }
+    }
+
     fn config(&self) -> Option<(String, u32, u32)> {
         self.codec.clone().map(|c| (c, self.w, self.h))
     }

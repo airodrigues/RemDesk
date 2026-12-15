@@ -578,6 +578,7 @@ async fn pump(
                 Some(Ctl::Keyframe) => {
                     hub.send_for(id, &ToHelper::Keyframe);
                 }
+                Some(Ctl::Stats(_)) => {} // ligado na Tarefa 3
                 Some(Ctl::Drained { .. }) => {
                     // a confirmação de um lote do ajudante anterior não abre o portão do novo
                     if in_page.pop_front() == Some(link) && link != 0 {
