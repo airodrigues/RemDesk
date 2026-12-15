@@ -85,10 +85,14 @@
 
   #diag { position: absolute; right: .75rem; bottom: .75rem; z-index: 4; padding: .5rem .75rem; background: rgba(26, 30, 35, .9); border: 1px solid var(--linha); border-radius: 6px; font-variant-numeric: tabular-nums; font-size: .85rem; }
   #diag div { white-space: nowrap; }
+  #diag canvas { display: block; width: 100%; height: 28px; margin: .1rem 0 .25rem; }
+  #diag .parte { color: var(--apagado); padding-left: .75rem; }
 
   #digitar { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; }
 
   @media (max-width: 40rem) {
+    #diag { font-size: .7rem; right: .4rem; bottom: .4rem; padding: .35rem .5rem; max-width: calc(100vw - .8rem); box-sizing: border-box; }
+    #diag div { white-space: normal; }
     #barra .nome span { display: none; }
     #barra { gap: .1rem; }
     #barra button, #barra select { padding: .25rem .45rem; }
@@ -129,7 +133,7 @@
     <button role="menuitemradio" data-tamanho="150">Ampliar 150%</button>
     <button role="menuitemcheckbox" id="m-escala">Escala do notebook: ligada</button>
     <hr>
-    <button role="menuitemcheckbox" id="m-diag">Diagnóstico</button>
+    <button role="menuitemcheckbox" id="m-diag">Estatísticas</button>
     <button role="menuitem" id="m-prtsc">Print Screen no desktop</button>
     <button role="menuitem" id="m-mover" hidden>Mover janela para o outro monitor</button>
     <button role="menuitem" id="m-teclado">Abrir o teclado</button>
@@ -149,10 +153,17 @@
     <div id="faixa" role="status" hidden></div>
     <div id="diag" hidden>
       <div id="d-atraso">Atraso: —</div>
-      <div id="d-qps">Quadros por segundo: —</div>
+      <canvas id="g-atraso" width="240" height="28" aria-hidden="true"></canvas>
+      <div id="d-partes" class="parte">—</div>
       <div id="d-net">Internet: —</div>
-      <div id="d-env">Enviado: —</div>
+      <canvas id="g-net" width="240" height="28" aria-hidden="true"></canvas>
+      <div id="d-qps">Quadros: —</div>
+      <div id="d-completos">Completos: —</div>
+      <div id="d-completos2" class="parte">—</div>
+      <div id="d-comp">Compressor: —</div>
+      <div id="d-arq">Arquivo: —</div>
       <div id="d-som">Som: desligado</div>
+      <div id="d-env">Enviado: —</div>
     </div>
   </div>
 </div>
@@ -349,6 +360,8 @@ setInterval(() => {
 function texto(m) {
   switch (m.t) {
     case "hello":
+      // conexão nova (ou ajudante novo) com a janela aberta: pede de novo
+      if (!$("diag").hidden) enviar({ t: "stats", on: true });
       monitores = m.monitors; monitor = m.monitor;
       $("cad").hidden = !m.ctrl_alt_del;
       if (m.position_only) tiraOferta();
@@ -386,6 +399,15 @@ function texto(m) {
     }
     case "taken_over":
       assumida = true;
+      break;
+    case "video_stats":
+      estVideo = m; estVideoEm = performance.now();
+      if (m.keys > 0) ultimoCompleto = performance.now();
+      completosMin.push(m.keys);
+      if (completosMin.length > 60) completosMin.shift();
+      break;
+    case "link_stats":
+      estLink = m; estLinkEm = performance.now();
       break;
     case "scale_state":
       escalaPct = m.pct;
@@ -1200,21 +1222,67 @@ $("m-diag").addEventListener("click", () => {
   const liga = $("diag").hidden;
   $("diag").hidden = !liga;
   $("m-diag").setAttribute("aria-checked", String(liga));
+  enviar({ t: "stats", on: liga });
+  if (!liga) { estVideo = null; estLink = null; histAtraso.length = 0; histNet.length = 0; completosMin.length = 0; }
   fechaMenu();
 });
 
-// ---------- diagnóstico ----------
+// ---------- estatísticas ----------
+let estVideo = null, estVideoEm = 0, estLink = null, estLinkEm = 0, ultimoCompleto = null;
+const histAtraso = [], histNet = [], completosMin = [];
+const MOTIVOS = { conexao: "conexão", monitor: "troca de monitor", captura: "captura voltou", pagina: "a página pediu", incompleto: "primeiro não era completo", compressor: "compressor reiniciado", intervalo: "intervalo normal" };
+function guarda(h, v) { h.push(v); if (h.length > 60) h.shift(); }
+function grafico(id, pontos) {
+  const c = $(id), g = c.getContext("2d");
+  g.clearRect(0, 0, c.width, c.height);
+  const vals = pontos.filter((v) => v !== null);
+  if (!vals.length) return;
+  const max = Math.max(1, ...vals);
+  g.strokeStyle = "#5aa9e6"; g.lineWidth = 1.5; g.beginPath();
+  let comecou = false;
+  pontos.forEach((v, i) => {
+    if (v === null) { comecou = false; return; }
+    const x = (60 - pontos.length + i) * (c.width - 1) / 59;
+    const y = c.height - 1 - (v / max) * (c.height - 3);
+    if (comecou) g.lineTo(x, y); else { g.moveTo(x, y); comecou = true; }
+  });
+  g.stroke();
+}
+const ms = (v) => Math.round(v) + " ms";
+const mbit = (b) => (b * 8 / 1e6).toFixed(1) + " Mbit/s";
 setInterval(() => {
   if ($("diag").hidden) { quadros = 0; bytes = 0; return; }
+  const agora = performance.now();
   const ordenados = [...atrasos].sort((a, b) => a - b);
   const volta = ordenados.length ? ordenados[ordenados.length >> 1] : null;
   const ida = idaEVolta === null ? null : idaEVolta / 2;
+  const total = volta === null || ida === null ? null : ida + volta;
+  const v = estVideo && agora - estVideoEm < 3000 ? estVideo : null;
+  const l = estLink && agora - estLinkEm < 3000 ? estLink : null;
   const a = atrasoSom();
+  guarda(histAtraso, total);
+  guarda(histNet, bytes * 8 / 1e6);
+  $("d-atraso").textContent = "Atraso: " + (total === null ? "—" : ms(total) + " (comando " + Math.round(ida) + " + imagem " + Math.round(volta) + ")");
+  grafico("g-atraso", histAtraso);
+  if (v && l && volta !== null) {
+    const fila = Math.max(0, l.desk_avg_ms - v.enc_avg_ms);
+    const rede = Math.max(0, volta - l.desk_avg_ms);
+    $("d-partes").textContent = "compressão " + Math.round(v.enc_avg_ms) + " · fila " + Math.round(fila) + " · rede+tela " + Math.round(rede) + " (aprox.) · ping " + Math.round(idaEVolta);
+  } else $("d-partes").textContent = idaEVolta === null ? "—" : "ping ida e volta " + ms(idaEVolta);
+  $("d-net").textContent = "Internet: " + mbit(bytes) + (v ? " · pedido " + (v.kbps / 1000).toFixed(1) : "");
+  grafico("g-net", histNet);
+  $("d-qps").textContent = "Quadros: " + quadros + "/s desenhados" + (v ? " · " + v.captured + " capturados · " + v.encoded + " comprimidos · " + v.skipped + " descartados" : "");
+  if (v) {
+    const noMinuto = completosMin.reduce((s, k) => s + k, 0);
+    $("d-completos").textContent = "Completos: " + noMinuto + " no último minuto" + (ultimoCompleto === null ? "" : " · último há " + Math.round((agora - ultimoCompleto) / 1000) + " s");
+    $("d-completos2").textContent = (v.last_key ? "motivo: " + (MOTIVOS[v.last_key] || v.last_key) + " · " : "") + "placa: " + (v.gop === null ? "não informado" : v.gop + " quadros");
+    $("d-comp").textContent = "Compressor: " + (v.encoder || "—") + (v.w ? " · " + v.w + "×" + v.h : "");
+  } else {
+    $("d-completos").textContent = "Completos: —"; $("d-completos2").textContent = "—"; $("d-comp").textContent = "Compressor: —";
+  }
+  $("d-arq").textContent = "Arquivo: " + (!l ? "—" : l.up_bytes > 0 ? "subindo " + mbit(l.up_bytes) : l.down_bytes > 0 ? "descendo " + mbit(l.down_bytes) : "nenhum");
   $("d-som").textContent = !somLigado ? "Som: desligado" : a === null ? "Som: esperando o desktop" :
     "Som: " + Math.round(a) + " ms (reserva " + Math.round(somEstado.reserva) + " ms, " + somEstado.faltas + " falhas)";
-  $("d-atraso").textContent = "Atraso: " + (volta === null || ida === null ? "—" : Math.round(ida + volta) + " ms (comando " + Math.round(ida) + " + imagem " + Math.round(volta) + ")");
-  $("d-qps").textContent = "Quadros por segundo: " + quadros;
-  $("d-net").textContent = "Internet: " + (bytes * 8 / 1e6).toFixed(1) + " Mbit/s";
   $("d-env").textContent = "Enviado: " + (enviados.mouse_button || 0) + " cliques, " + (enviados.key || 0) + " teclas, " + (enviados.text || 0) + " textos";
   quadros = 0; bytes = 0;
   // só conta o atraso dos quadros recentes (tela mudando)
