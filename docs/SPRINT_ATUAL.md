@@ -1,10 +1,10 @@
 # Sprint atual
 
-Atualizado em 2026-12-15. Ramo `fase2-controle`; o `main` está igual a ele desde 2026-12-13 (`336aeab`).
+Atualizado em 2026-12-15. Ramo `fase2-controle`; o `main` está igual a ele desde 2026-12-15.
 
 ## Em andamento
 
-Nada. A janela de estatísticas foi concluída e aceita em 2026-12-15 (`docs/fase2-extras.md`). Falta perguntar ao dono se avança o `main` (`git fetch . fase2-controle:main`, só com o ok dele).
+Nada. A janela de estatísticas foi concluída e aceita em 2026-12-15 (`docs/fase2-extras.md`), e o `main` avançou até ela com o ok do dono.
 
 ## Ocorrências de 2026-12-15 (fora do código)
 
