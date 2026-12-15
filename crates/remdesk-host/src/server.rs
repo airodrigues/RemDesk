@@ -1832,7 +1832,7 @@ mod tests {
             "Não foi possível ajustar a escala do desktop.",
             "Ampliar 125%",
             "Ampliar 150%",
-            "Diagnóstico",
+            "Estatísticas",
             "Abrir o teclado",
             "Colar no desktop",
             "Copiar do desktop",
