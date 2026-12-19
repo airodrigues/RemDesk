@@ -110,4 +110,4 @@ fun watchdogText(
     return "$status\n$history"
 }
 
-private fun times(n: Int): String = if (n == 1) "1 vez" else "$n vezes"
+internal fun times(n: Int): String = if (n == 1) "1 vez" else "$n vezes"
