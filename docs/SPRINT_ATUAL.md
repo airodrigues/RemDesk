@@ -8,7 +8,7 @@ Nada. A janela de estatísticas foi concluída e aceita em 2026-12-15 (`docs/fas
 
 ## Ocorrência de 2026-12-19 (S22)
 
-- **De manhã o S25 não conseguiu ligar o PC pelo S22.** O dono achou o S22 com a tela que só acendia pelo botão lateral, o ícone do Tailscale sumido ("Connected" com aviso "out of sync") e a depuração sem fio desligada, o que indica um reinício (não provado). Às 08:47 a página voltou a funcionar e ligou o desktop. **O `adb` não entra: o S22 perdeu o pareamento com este desktop.** A causa está em aberto até parear de novo, com autorização do dono, e ler o aparelho. Detalhes e o que ler: `docs/fase1-agente-s22.md`, aceite 6.
+- **O S22 ficou sem Wi-Fi de 2026-12-15 22:42 a 2026-12-19 08:45, depois de uma falta de energia.** O roteador caiu e voltou, mas o S22, de tela apagada, não reconectou; voltou dois segundos depois de o dono acender a tela pelo botão lateral. Não houve reinício nem atualização. O app do RemDesk nunca caiu (mesmo processo desde 2026-12-10). O pareamento do `adb` tinha sumido do S22 (causa não explicada) e foi refeito com o código do dono. Detalhes: `docs/fase1-agente-s22.md`, aceite 6; regra: erro 13 de `docs/ERROS_E_CORRECOES.md`. **Para decidir com o dono:** como fazer o S22 voltar sozinho ao Wi-Fi (pede investigação e design; nada foi mudado no aparelho).
 
 ## Ocorrências de 2026-12-15 (fora do código)
 
@@ -19,7 +19,7 @@ Nada. A janela de estatísticas foi concluída e aceita em 2026-12-15 (`docs/fas
 
 ## Pendências com data
 
-- **Fase 1, aceite 6 (sete dias do S22 na tomada, de 2026-12-10 13:33 a 2026-12-17 13:35): a leitura do fim não foi feita.** Ela depende de parear o `adb` de novo (ocorrência de 2026-12-19). O histórico de mortes do Android (`exit-info`) sobrevive a reinícios. Números do começo e o que ler, na ordem: `docs/fase1-agente-s22.md`, seção final. A queda do Tailscale de 13 a 15/12 já pesa contra o aceite.
+- **Fase 1, aceite 6 (sete dias do S22 na tomada, de 2026-12-10 13:33 a 2026-12-17 13:35): lido em 2026-12-19.** O app passou (nenhuma morte, nenhum reinício); o S22 ficou sem rede cerca de 85 das 168 h (Tailscale de 13 a 15/12; Wi-Fi depois da falta de energia de 15/12). A decisão é do dono. Detalhes: `docs/fase1-agente-s22.md`, seção final.
 - **Fase 2, etapa 3 (S22: link "Conectar" e correção do filtro de acesso): só depois de 2026-12-17 13:35 e do aceite 6.** Começa pelo teste do ataque (seção 8.7 do design da fase 2).
 
 ## Pendências sem data
