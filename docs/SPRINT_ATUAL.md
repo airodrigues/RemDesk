@@ -19,7 +19,7 @@ Nada. A janela de estatísticas foi concluída e aceita em 2026-12-15 (`docs/fas
 
 ## Pendências com data
 
-- **Fase 1, aceite 6 (sete dias do S22 na tomada, de 2026-12-10 13:33 a 2026-12-17 13:35): lido em 2026-12-19.** O app passou (nenhuma morte, nenhum reinício); o S22 ficou sem rede cerca de 85 das 168 h (Tailscale de 13 a 15/12; Wi-Fi depois da falta de energia de 15/12). A decisão é do dono. Detalhes: `docs/fase1-agente-s22.md`, seção final.
+- **Fase 1, aceite 6 (sete dias do S22 na tomada, de 2026-12-10 13:33 a 2026-12-17 13:35): lido em 2026-12-19.** Pela regra escrita, passou (mesmo processo, nenhum reinício); ressalva: o S22 ficou sem rede cerca de 85 das 168 h (Tailscale de 13 a 15/12; Wi-Fi depois da falta de energia de 15/12). A decisão é do dono. Detalhes: `docs/fase1-agente-s22.md`, seção final.
 - **Fase 2, etapa 3 (S22: link "Conectar" e correção do filtro de acesso): só depois de 2026-12-17 13:35 e do aceite 6.** Começa pelo teste do ataque (seção 8.7 do design da fase 2).
 
 ## Pendências sem data
