@@ -41,7 +41,25 @@ class WatchdogStore(context: Context) {
     /** 0 se o alarme nunca tocou. */
     fun lastTickMillis(): Long = prefs.getLong(LAST_TICK, 0)
 
+    /** O que o vigia guarda sobre a falta de Wi-Fi (ver `WifiWake.kt`). */
+    fun loadWifiWake(): WifiWakeState = WifiWakeState(
+        lostSinceMillis = prefs.getLong(WIFI_LOST_SINCE, 0),
+        lastWakeMillis = prefs.getLong(WIFI_LAST_WAKE, 0),
+        wakes = prefs.getInt(WIFI_WAKES, 0),
+    )
+
+    fun saveWifiWake(state: WifiWakeState) {
+        prefs.edit()
+            .putLong(WIFI_LOST_SINCE, state.lostSinceMillis)
+            .putLong(WIFI_LAST_WAKE, state.lastWakeMillis)
+            .putInt(WIFI_WAKES, state.wakes)
+            .commit()
+    }
+
     private companion object {
+        const val WIFI_LOST_SINCE = "sem_wifi_desde"
+        const val WIFI_LAST_WAKE = "ultima_tela"
+        const val WIFI_WAKES = "telas_acesas"
         val LOCK = Any()
         const val REVIVALS = "religamentos"
         const val LAST_REVIVAL = "ultimo_religamento"

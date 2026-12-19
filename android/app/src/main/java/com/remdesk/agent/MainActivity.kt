@@ -167,13 +167,15 @@ class MainActivity : Activity() {
         val lastTick = watchdogStore.lastTickMillis()
         // Nunca negativa: o relógio do aparelho pode ter sido acertado para trás.
         val age = if (lastTick == 0L) null else (System.currentTimeMillis() - lastTick).coerceAtLeast(0)
-        return watchdogText(
+        val lines = watchdogText(
             WatchdogReceiver.isExempt(this),
             watchdogStore.armedExact(),
             age,
             watchdogStore.load(),
             ::dateTime,
         )
+        val wifi = wifiWakeText(watchdogStore.loadWifiWake(), ::dateTime)
+        return if (wifi == null) lines else "$lines\n$wifi"
     }
 
     private fun dateTime(millis: Long): String =

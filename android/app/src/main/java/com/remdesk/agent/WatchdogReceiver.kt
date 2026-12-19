@@ -5,6 +5,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
@@ -55,6 +58,48 @@ class WatchdogReceiver : BroadcastReceiver() {
                 }
             }
             WatchdogAction.NOTHING -> Unit
+        }
+
+        try {
+            checkWifi(context, store)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "vigia: não foi possível conferir o Wi-Fi: ${e.message ?: e}")
+        }
+    }
+
+    /**
+     * Se o Wi-Fi sumiu e não volta, acende a tela por alguns segundos: com a
+     * tela acesa o Android procura a rede ele mesmo (ver `WifiWake.kt`).
+     * Lê o Wi-Fi direto do Android, sem depender do serviço do agente.
+     */
+    private fun checkWifi(context: Context, store: WatchdogStore) {
+        val power = context.getSystemService(PowerManager::class.java)
+        val now = System.currentTimeMillis()
+        val step = wifiWakeStep(
+            store.loadWifiWake(),
+            wifiEnabled = context.getSystemService(WifiManager::class.java).isWifiEnabled,
+            wifiConnected = hasWifi(context),
+            screenOn = power.isInteractive,
+            nowMillis = now,
+        )
+        store.saveWifiWake(step.state)
+        if (!step.wake) return
+        val minutes = (now - step.state.lostSinceMillis) / 60_000
+        Log.i(TAG, "vigia: sem Wi-Fi há $minutes min; acendendo a tela")
+        // Só acende com a permissão TURN_SCREEN_ON, concedida pelo adb.
+        @Suppress("DEPRECATION")
+        power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "remdesk:sem-wifi")
+            .acquire(WIFI_WAKE_HOLD_MS)
+    }
+
+    /** Há uma rede Wi-Fi que não é a VPN? O mesmo critério de `AgentService.snapshotWifi`. */
+    private fun hasWifi(context: Context): Boolean {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        return connectivity.allNetworks.any { network ->
+            val capabilities = connectivity.getNetworkCapabilities(network) ?: return@any false
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         }
     }
 
