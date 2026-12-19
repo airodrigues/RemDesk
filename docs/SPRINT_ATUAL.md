@@ -1,10 +1,14 @@
 # Sprint atual
 
-Atualizado em 2026-12-15. Ramo `fase2-controle`; o `main` está igual a ele desde 2026-12-15.
+Atualizado em 2026-12-19. Ramo `fase2-controle`; o `main` está igual a ele desde 2026-12-15.
 
 ## Em andamento
 
 Nada. A janela de estatísticas foi concluída e aceita em 2026-12-15 (`docs/fase2-extras.md`), e o `main` avançou até ela com o ok do dono.
+
+## Ocorrência de 2026-12-19 (S22)
+
+- **De manhã o S25 não conseguiu ligar o PC pelo S22.** O dono achou o S22 com a tela que só acendia pelo botão lateral, o ícone do Tailscale sumido ("Connected" com aviso "out of sync") e a depuração sem fio desligada, o que indica um reinício (não provado). Às 08:47 a página voltou a funcionar e ligou o desktop. **O `adb` não entra: o S22 perdeu o pareamento com este desktop.** A causa está em aberto até parear de novo, com autorização do dono, e ler o aparelho. Detalhes e o que ler: `docs/fase1-agente-s22.md`, aceite 6.
 
 ## Ocorrências de 2026-12-15 (fora do código)
 
@@ -15,7 +19,7 @@ Nada. A janela de estatísticas foi concluída e aceita em 2026-12-15 (`docs/fas
 
 ## Pendências com data
 
-- **Fase 1, aceite 6 (sete dias do S22 na tomada): a partir de 2026-12-17, 13:35.** Números do começo e o que ler, na ordem: `docs/fase1-agente-s22.md`, seção final. Até lá não reinstalar o app, não reiniciar nem atualizar o S22.
+- **Fase 1, aceite 6 (sete dias do S22 na tomada, de 2026-12-10 13:33 a 2026-12-17 13:35): a leitura do fim não foi feita.** Ela depende de parear o `adb` de novo (ocorrência de 2026-12-19). O histórico de mortes do Android (`exit-info`) sobrevive a reinícios. Números do começo e o que ler, na ordem: `docs/fase1-agente-s22.md`, seção final. A queda do Tailscale de 13 a 15/12 já pesa contra o aceite.
 - **Fase 2, etapa 3 (S22: link "Conectar" e correção do filtro de acesso): só depois de 2026-12-17 13:35 e do aceite 6.** Começa pelo teste do ataque (seção 8.7 do design da fase 2).
 
 ## Pendências sem data
