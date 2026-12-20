@@ -29,10 +29,13 @@ Fatos medidos sobre as máquinas do dono e ferramentas instaladas.
 - "Wake on Magic Packet" e "Shutdown Wake-On-Lan" ligados no driver. Inicialização Rápida desligada. A placa está autorizada a acordar a máquina.
 - Regra de resposta a ping (eco ICMPv4) ativa no perfil Público; testada a partir do S22 em 2026-12-09 e responde.
 - O link de rede está em 100 Mbps, embora a placa seja de 2.5 Gbps. Provável cabo ou porta do roteador. Não afeta a fase 1.
+- **BIOS, "Restore AC Power Loss" = "Power On" (ajustado pelo dono em 2026-12-20):** o desktop liga sozinho quando a energia volta, mesmo se estava desligado. Sem isso, depois de faltar energia ele não liga pela rede (R6).
 - Este desktop é tanto a máquina de desenvolvimento quanto a máquina a ser ligada remotamente (confirmado pelo dono).
 - **Lido em 2026-12-10, para a fase 2:** Windows 11 Pro versão 10.0.26300; processador AMD Ryzen 7 5800X3D; 128 GB de memória; placa de vídeo NVIDIA GeForce RTX 4080 SUPER (driver 32.0.16.2147). Dois monitores: o principal, 2560×1440 a 143 Hz, e um segundo, 1920×1200, à esquerda (coordenadas negativas: x de −1920 a 0). Há dois drivers de monitor virtual instalados por programas de realidade virtual, sem tela ativa. Teclado no layout Estados Unidos (Internacional). Suspensão S3 disponível, hibernação desligada; o tempo de ociosidade até suspender não foi lido. Tailscale 1.106.4.
 
 ### Ferramentas de desenvolvimento neste desktop
+
+- **Pasta `backups/` (fora do git), criada em 2026-12-20 na limpeza da pasta:** `remdesk-s22-0.1.1.apk` (o app instalado no S22), `remdesk-s22-0.1.0.apk` (a versão anterior, reserva) e `remdesk-desktop.exe` (idêntico ao instalado em `C:\Program Files\RemDesk`). Servem para reinstalar sem compilar. As compilações (`target/`, `android/app/build`, `android/.gradle`) e o histórico das sessões (`.superpowers/`) foram apagados; a primeira compilação depois disso demora mais.
 
 - **Instaladas:** Rust 1.100.1 (alvos `x86_64-pc-windows-msvc` e `aarch64-linux-android`), `cargo-ndk` 4.1.2, Flutter (`D:\src\flutter`), Java 21, Node, git, gh, SDK do Android em `%LOCALAPPDATA%\Android\Sdk` (plataformas 33 e 36, build-tools, platform-tools, NDK 30.0.16248370).
 - O `adb` existe no SDK mas não está no PATH.
