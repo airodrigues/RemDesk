@@ -25,6 +25,7 @@ Nada. A janela de estatísticas foi concluída e aceita em 2026-12-15 (`docs/fas
 ## Pendências sem data
 
 - Fase 2, aceite 19: desinstalar (`remdesk uninstall`, elevado).
+- **Relato do dono em 2026-12-21, já em viagem:** o RemDesk funcionou "perfeitamente", primeiro na estrada, só com o celular no 5G, e depois numa internet de banda larga fora de casa.
 - **R6 falhou em 2026-12-20:** depois de tirar o desktop da tomada, o "Ligar" não o acordou. Corrigido no mesmo dia: o dono ajustou a BIOS ("Restore AC Power Loss" = "Power On") e o desktop passou a ligar sozinho quando a energia volta, testado (detalhes em `docs/fase1-agente-s22.md`, "Pendências do dono", item 4).
 - Fase 1, testes que só o dono faz: aceites 2 e 5 (roteiro em `docs/fase1-agente-s22.md`, "Pendências do dono"). O aceite 1 passou em 2026-12-11.
 - Achados menores adiados: fase 1 (lista na Tarefa 10 de `docs/fase1-agente-s22.md`), escala (`docs/fase2-extras.md`). Corrigir só se o dono pedir.
