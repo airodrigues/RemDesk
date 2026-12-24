@@ -1,4 +1,4 @@
-# RemDesk
+# ![RemDesk](./.github/capa.jpg)
 
 O RemDesk usa um celular Android que fica em casa para ligar um PC Windows à distância. Depois, você pode abrir a sessão em um navegador no notebook ou no celular e controlar o computador pela rede privada do Tailscale.
 
