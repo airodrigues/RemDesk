@@ -1,13 +1,16 @@
 # RemDesk
 
-Acesso remoto ao desktop de casa, escrito em Rust do zero. São duas partes:
+O RemDesk usa um celular Android que fica em casa para ligar um PC Windows à distância. Depois, você pode abrir a sessão em um navegador no notebook ou no celular e controlar o computador pela rede privada do Tailscale.
 
-1. **Ligar o desktop de longe.** Um Android antigo fica em casa, na tomada. Pelo Tailscale, você manda um comando a ele, e ele envia o pacote de Wake-on-LAN que liga o desktop.
-2. **Usar o desktop de longe.** Pelo navegador (Chrome ou Edge) do notebook ou do celular, você vê a tela e controla o mouse e o teclado, com som, área de transferência e arquivos nas duas direções.
+**Rust · Kotlin · Wake-on-LAN · WebSocket · WebCodecs**
 
-Tudo passa só pela rede privada do [Tailscale](https://tailscale.com): nada fica aberto para a internet.
+## Como a conexão funciona
 
-> O [RustDesk](https://github.com/rustdesk/rustdesk) serviu só de referência de funcionalidades. Nenhum código dele foi copiado (ele é AGPL-3.0).
+1. **Ligar** — O [agente no Android](android/) recebe o pedido pela rede privada e usa o [núcleo em Rust](crates/remdesk-agent/) para enviar o pacote de Wake-on-LAN.
+2. **Controlar** — O [programa no Windows](crates/remdesk-host/) transmite a tela e o áudio para o navegador e recebe comandos de teclado e mouse.
+3. **Transferir** — A sessão permite copiar e colar e enviar arquivos nas duas direções.
+
+O [RustDesk](https://github.com/rustdesk/rustdesk) serviu como referência de funcionalidades. O código do RemDesk foi escrito do zero.
 
 ## Situação
 
@@ -70,3 +73,7 @@ Para desinstalar: `& "C:\Program Files\RemDesk\remdesk.exe" uninstall`, também 
 ## Como o projeto é feito
 
 Cada funcionalidade passa por conversa, design escrito e aprovado, plano e código com testes. Os designs e planos ficam em `docs/superpowers/`, e as decisões, em `docs/decisoes.md`.
+
+---
+
+[Mais projetos de Alexandre Iglesias Rodrigues](https://github.com/airodrigues)
